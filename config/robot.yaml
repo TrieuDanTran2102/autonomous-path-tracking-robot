@@ -1,0 +1,13 @@
+schema_version: 1
+robot:
+  drive_type: skid_steer_4wd
+  motor_count: 4
+  wheel_diameter_m: null       # TODO: đo đường kính thực tế
+  wheel_base_m: null           # TODO: khoảng cách trục trước-sau
+  track_width_m: null          # TODO: khoảng cách tâm bánh trái-phải
+  encoder_pulses_per_rev: null # TODO: xác nhận PPR tại trục bánh
+  gear_ratio: null             # TODO: xác nhận tỉ số truyền
+limits:
+  max_linear_speed_mps: 0.30
+  max_angular_speed_radps: 1.20
+  max_pwm_normalized: 0.80

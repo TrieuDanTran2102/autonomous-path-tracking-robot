@@ -1,0 +1,13 @@
+schema_version: 1
+control_loop:
+  frequency_hz: 100
+wheel_pid:
+  front_left:  {kp: 0.0, ki: 0.0, kd: 0.0}
+  front_right: {kp: 0.0, ki: 0.0, kd: 0.0}
+  rear_left:   {kp: 0.0, ki: 0.0, kd: 0.0}
+  rear_right:  {kp: 0.0, ki: 0.0, kd: 0.0}
+pure_pursuit:
+  lookahead_m: 0.25
+  goal_tolerance_m: 0.10
+  nominal_speed_mps: 0.20
+  minimum_speed_mps: 0.08

@@ -1,0 +1,4 @@
+timestamp_ms,x_m,y_m,heading_rad,target_x_m,target_y_m,cross_track_error_m,speed_mps,min_obstacle_mm,safety_state
+0,0.000,0.000,0.000,0.500,0.000,0.000,0.000,2000,SAFE_IDLE
+100,0.020,0.001,0.003,0.500,0.000,0.001,0.180,1980,RUNNING
+200,0.040,0.002,0.005,0.500,0.000,0.002,0.195,1950,RUNNING

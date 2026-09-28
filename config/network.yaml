@@ -1,0 +1,12 @@
+schema_version: 1
+pc_to_esp32:
+  transport: tcp
+  esp32_host: 192.168.4.1
+  port: 9000
+  connect_timeout_ms: 2000
+uart_esp32_to_stm32:
+  baud_rate: 921600
+  data_bits: 8
+  parity: none
+  stop_bits: 1
+  crc: crc16_modbus

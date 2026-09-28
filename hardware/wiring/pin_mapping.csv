@@ -1,0 +1,12 @@
+signal,source,source_pin,destination,destination_pin,voltage,status,notes
+MOTOR_FL_PWM,STM32,TBD,Motor driver FL,TBD,3.3V,unassigned,Confirm timer channel
+MOTOR_FR_PWM,STM32,TBD,Motor driver FR,TBD,3.3V,unassigned,Confirm timer channel
+MOTOR_RL_PWM,STM32,TBD,Motor driver RL,TBD,3.3V,unassigned,Confirm timer channel
+MOTOR_RR_PWM,STM32,TBD,Motor driver RR,TBD,3.3V,unassigned,Confirm timer channel
+ENC_FL_A,Encoder FL,TBD,STM32,TBD,3.3V,unassigned,Confirm level compatibility
+ENC_FL_B,Encoder FL,TBD,STM32,TBD,3.3V,unassigned,Confirm level compatibility
+ESP_UART_TX,ESP32-S3,TBD,STM32,TBD,3.3V,unassigned,Cross to STM32 RX
+ESP_UART_RX,ESP32-S3,TBD,STM32,TBD,3.3V,unassigned,Cross to STM32 TX
+TOF_I2C_SCL,STM32,TBD,ToF bus,SCL,3.3V,unassigned,Shared bus with pull-ups
+TOF_I2C_SDA,STM32,TBD,ToF bus,SDA,3.3V,unassigned,Use XSHUT to assign unique addresses
+COMMON_GND,System,GND,All modules,GND,0V,required,Common reference for all logic

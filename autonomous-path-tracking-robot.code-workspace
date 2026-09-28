@@ -1,0 +1,16 @@
+{
+    "folders": [
+        {
+            "name": "autonomous-path-tracking-robot",
+            "path": "."
+        }
+    ],
+    "settings": {
+        "files.exclude": {
+            "**/__pycache__": true
+        },
+        "python.analysis.extraPaths": [
+            "pc_software/src"
+        ]
+    }
+}

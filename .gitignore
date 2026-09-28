@@ -1,0 +1,54 @@
+# Build output
+build/
+dist/
+out/
+Debug/
+Release/
+*.elf
+*.hex
+*.bin
+*.map
+*.o
+*.obj
+
+# STM32CubeIDE generated local metadata
+.metadata/
+.settings/
+.project
+.cproject
+
+# ESP-IDF
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test artifacts and large captures
+test_data/raw/*
+test_data/processed/*
+test_data/runs/*
+!test_data/raw/.gitkeep
+!test_data/processed/.gitkeep
+!test_data/runs/.gitkeep
+
+# Local secrets and overrides
+.env
+.env.*
+config/*_local.yaml
+config/secrets*.yaml

@@ -1,0 +1,13 @@
+id,category,item,quantity,required,status,notes
+HW-001,mechanical,4-wheel chassis with motors and encoders,1,yes,planned,Purchased complete; no chassis design
+HW-002,controller,STM32F407VET6 development board,1,yes,available,Real-time motor control
+HW-003,gateway,ESP32-S3 N16R8 development board,1,yes,available,Wi-Fi to UART gateway
+HW-004,motor_driver,Dual H-bridge motor driver,2,yes,planned,Select from measured motor stall current
+HW-005,distance_sensor,VL53L1X ToF module,3,yes,planned,Left center right obstacle detection
+HW-006,camera,Overhead USB camera,1,yes,planned,Minimum stable 1080p 30 FPS preferred
+HW-007,marker,Printed ArUco marker with rigid mount,1,yes,planned,Mount flat and visible from camera
+HW-008,power,Traction battery pack,1,yes,planned,Voltage must match motor/driver
+HW-009,power,Buck converter for 5 V logic rail,1,yes,planned,Size with margin for ESP32 sensors and boards
+HW-010,safety,Physical emergency-stop switch,1,yes,planned,Cut motor power or driver enable
+HW-011,assembly,Perfboard connectors fuses and wiring set,1,yes,planned,Use strain relief and labelled connectors
+HW-012,debug,USB logic analyzer,1,recommended,planned,UART PWM and timing verification

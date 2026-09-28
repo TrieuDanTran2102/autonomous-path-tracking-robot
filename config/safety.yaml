@@ -1,0 +1,13 @@
+schema_version: 1
+heartbeat_period_ms: 200
+communication_timeout_ms: 1000
+pose_timeout_ms: 300
+obstacle:
+  warning_distance_mm: 500
+  stop_distance_mm: 300
+  clear_distance_mm: 600
+  clear_hold_ms: 500
+motion:
+  require_arm_before_start: true
+  stop_on_invalid_frame: true
+  stop_on_sensor_fault: true
