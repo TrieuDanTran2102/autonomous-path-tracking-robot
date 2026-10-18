@@ -1,18 +1,119 @@
 #include "encoder.h"
+#include "main.h"
+#include <math.h>
 
-void encoder_init(void)
+extern TIM_HandleTypeDef htim2;
+extern TIM_HandleTypeDef htim4;
+
+typedef struct
 {
-    /* TODO: bind quadrature timers and reset counters. */
+    TIM_HandleTypeDef *timer;
+    uint32_t previous;
+    int32_t delta;
+    int64_t total;
+    float counts_per_rev;
+    float rpm;
+    uint8_t inverted;
+} encoder_state_t;
+
+static encoder_state_t rear_left;
+static encoder_state_t rear_right;
+static float wheel_diameter_m;
+static uint8_t initialized;
+
+static encoder_state_t *state_for(motor_id_t motor)
+{
+    if (motor == MOTOR_REAR_LEFT) return &rear_left;
+    if (motor == MOTOR_REAR_RIGHT) return &rear_right;
+    return 0;
+}
+
+int encoder_init(void)
+{
+    initialized = 0U;
+    rear_left.timer = &htim2;
+    rear_right.timer = &htim4;
+    __HAL_TIM_SET_COUNTER(&htim2, 0U);
+    __HAL_TIM_SET_COUNTER(&htim4, 0U);
+    rear_left.previous = 0U;
+    rear_right.previous = 0U;
+    rear_left.delta = rear_right.delta = 0;
+    rear_left.total = rear_right.total = 0;
+    rear_left.rpm = rear_right.rpm = 0.0F;
+
+    if (HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL) != HAL_OK ||
+        HAL_TIM_Encoder_Start(&htim4, TIM_CHANNEL_ALL) != HAL_OK) return -1;
+
+    initialized = 1U;
+    return 0;
+}
+
+static void update_one(encoder_state_t *state, float dt_s, uint8_t is_16_bit)
+{
+    uint32_t current = __HAL_TIM_GET_COUNTER(state->timer);
+    int32_t delta;
+    if (is_16_bit != 0U)
+        delta = (int16_t)(uint16_t)(current - state->previous);
+    else
+        delta = (int32_t)(uint32_t)(current - state->previous);
+
+    state->previous = current;
+    if (state->inverted != 0U) delta = -delta;
+    state->delta = delta;
+    state->total += delta;
+    state->rpm = (state->counts_per_rev > 0.0F)
+        ? ((float)delta * 60.0F) / (state->counts_per_rev * dt_s)
+        : 0.0F;
 }
 
 void encoder_update(float dt_s)
 {
-    (void)dt_s;
-    /* TODO: convert counter delta to wheel speed using calibrated PPR. */
+    if (initialized == 0U || !isfinite(dt_s) || dt_s <= 0.0F) return;
+    update_one(&rear_left, dt_s, 0U);  /* TIM2: 32-bit counter */
+    update_one(&rear_right, dt_s, 1U); /* TIM4: 16-bit counter */
+}
+
+int encoder_set_counts_per_wheel_rev(motor_id_t motor, float counts)
+{
+    encoder_state_t *state = state_for(motor);
+    if (state == 0 || !isfinite(counts) || counts <= 0.0F) return -1;
+    state->counts_per_rev = counts;
+    return 0;
+}
+
+int encoder_set_wheel_diameter_m(float diameter_m)
+{
+    if (!isfinite(diameter_m) || diameter_m <= 0.0F) return -1;
+    wheel_diameter_m = diameter_m;
+    return 0;
+}
+
+void encoder_set_inverted(motor_id_t motor, int inverted)
+{
+    encoder_state_t *state = state_for(motor);
+    if (state != 0) state->inverted = (inverted != 0) ? 1U : 0U;
+}
+
+int32_t encoder_get_delta_counts(motor_id_t motor)
+{
+    encoder_state_t *state = state_for(motor);
+    return state != 0 ? state->delta : 0;
+}
+
+int64_t encoder_get_total_counts(motor_id_t motor)
+{
+    encoder_state_t *state = state_for(motor);
+    return state != 0 ? state->total : 0;
+}
+
+float encoder_get_rpm(motor_id_t motor)
+{
+    encoder_state_t *state = state_for(motor);
+    return state != 0 ? state->rpm : 0.0F;
 }
 
 float encoder_get_speed_mps(motor_id_t motor)
 {
-    (void)motor;
-    return 0.0F;
+    /* wheel_diameter_m and CPR must be set before this is meaningful. */
+    return encoder_get_rpm(motor) * (3.14159265F * wheel_diameter_m / 60.0F);
 }

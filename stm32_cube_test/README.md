@@ -1,5 +1,67 @@
 # STM32 Cube Test
 
+## Nạp firmware qua UART — STM32 F4VE V2.0
+
+Phần này dùng USB-to-UART TTL **mức logic 3.3 V** (CH340, CP2102 hoặc FTDI) để nạp
+firmware cho STM32F407VET6 qua bootloader có sẵn trong chip. Không cần ST-Link.
+
+### 1. Đấu dây
+
+Dùng header serial `J6` trên board F4VE V2.0. Nối chéo TX/RX và bắt buộc nối chung GND:
+
+| USB-to-UART | Board F4VE V2.0 (J6) | Chân STM32 |
+| --- | --- | --- |
+| `GND` | `GND` | GND |
+| `TXD` | `RX` | PA10 / USART1_RX |
+| `RXD` | `TX` | PA9 / USART1_TX |
+| `VCC` | **Không nối** | - |
+
+`VCC` trên J6 là 5 V. Không nối chân này khi board đang được cấp nguồn qua USB hoặc
+nguồn ngoài. Không dùng USB-to-UART chuẩn RS-232 hoặc loại xuất mức logic 5 V.
+
+### 2. Đưa STM32 vào chế độ nạp UART
+
+1. Tắt nguồn board.
+2. Nối tạm chân `BT0` (BOOT0) với một chân `3V3` trên board.
+3. Giữ `BT1` ở trạng thái mặc định/mức 0; không nối `BT1` lên 3V3.
+4. Cấp nguồn lại rồi nhấn nút `RST` một lần. STM32 lúc này chạy bootloader UART,
+   chưa chạy firmware xe.
+
+### 3. Nạp từ Terminal trong VS Code
+
+Mở PowerShell tại thư mục gốc repository. Nếu đây là Terminal mới, thêm công cụ STM32
+CubeProgrammer vào PATH cho Terminal hiện tại:
+
+```powershell
+$env:Path += ";C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin"
+```
+
+Kiểm tra STM32 đã vào bootloader (thay `COM13` bằng cổng của USB-to-UART):
+
+```powershell
+STM32_Programmer_CLI -c port=COM13 br=115200 P=EVEN
+```
+
+Khi kết nối thành công, ghi và kiểm tra file firmware:
+
+```powershell
+STM32_Programmer_CLI -c port=COM13 br=115200 P=EVEN -w stm32_cube_test\build\stm32_cube_test.bin 0x08000000 -v
+```
+
+Nếu báo `Timeout error occured while waiting for acknowledgement`, kiểm tra theo thứ tự:
+`BT0` đã nối 3V3 trước khi reset, `TXD`/`RXD` đã nối chéo, GND chung, đúng COM, và
+USB-to-UART dùng mức 3.3 V.
+
+### 4. Sau khi nạp thành công
+
+1. Tháo dây `BT0` — `3V3`.
+2. Nhấn `RST` hoặc tắt/bật nguồn board.
+3. STM32 sẽ boot từ Flash tại `0x08000000` và chạy firmware vừa nạp.
+
+Firmware hiện tại để chế độ thử bánh xe trong comment, do đó xe sẽ không tự chạy ngay
+sau lần nạp mặc định. Xem `App/Src/app_main.c` khi muốn bật thử lần lượt một, hai hoặc
+bốn bánh.
+
 ## 1. Tổng quan
 
 Đây là project firmware được tạo bằng STM32CubeMX cho vi điều khiển
@@ -175,17 +237,28 @@ Tài liệu định hướng cho các nhóm kiểm thử:
 
 ### 3.5. `build/`
 
-Chứa các file sinh ra sau khi build:
+Ba firmware đầu ra nằm ngay ở thư mục `build/`:
 
 | File | Ý nghĩa |
 | --- | --- |
-| `*.o` | Object file sau khi compile |
-| `*.d` | Dependency file |
-| `*.lst` | Listing/assembly output |
-| `*.elf` | Firmware kèm symbol debug |
-| `*.hex` | Firmware dạng Intel HEX |
-| `*.bin` | Firmware binary để flash |
-| `*.map` | Báo cáo phân bố code, data và symbol |
+| `stm32_cube_test.elf` | Firmware kèm symbol debug |
+| `stm32_cube_test.hex` | Firmware dạng Intel HEX |
+| `stm32_cube_test.bin` | Firmware binary để flash |
+
+Các file trung gian được tách riêng:
+
+```text
+build/
+├── stm32_cube_test.elf
+├── stm32_cube_test.hex
+├── stm32_cube_test.bin
+├── objects/       # *.o
+├── dependencies/  # *.d
+├── listings/      # *.lst
+└── maps/          # *.map
+```
+
+Thư mục `build/legacy/` giữ các file trung gian từ cách build cũ, nếu có. CubeMX có thể tạo lại `Makefile` mặc định khi Generate Code; lúc đó cần khôi phục phần tách thư mục và các dòng `App/Src` trong Makefile.
 
 ### 3.6. Các file ở thư mục gốc
 
@@ -392,25 +465,28 @@ Stack  : 0x400 bytes
 
 ## 8. Trạng thái triển khai hiện tại
 
-Project hiện mới dừng ở mức skeleton:
+Phần điều khiển động cơ đã được tích hợp:
 
-- `app_main.c` chưa gọi các module application.
-- `Core/Src/main.c` chưa gọi `app_init()` và `app_step()`.
-- `motor_control.c` chưa nối PWM và GPIO direction.
-- `encoder.c` chưa nối timer encoder.
+- `Core/Src/main.c` gọi `app_init()` và `app_step()`.
+- `motor_control.c` điều khiển 4 motor qua TIM1/TIM3, 2 PWM input cho mỗi motor DRV8833.
+- `encoder.c` đọc TIM2/TIM4 ở chế độ TI12, tính delta, tổng xung và RPM.
+- Firmware khởi động với hai DRV8833 ở chế độ sleep; phải gọi `motor_control_enable()` sau khi đã kiểm tra điều kiện an toàn. Lệnh chạy phải được cập nhật trong 250 ms.
+
+Các phần khác vẫn là skeleton:
+
+- PID tốc độ, Pure Pursuit và điều hướng chưa được nối với lệnh motor.
 - `tof_manager.c` chưa nối I2C và driver ToF.
 - `uart_protocol.c` chưa triển khai DMA ring buffer, parser và CRC.
 - `pure_pursuit.c` chưa tính lookahead point và curvature.
 - `safety_manager.c` chưa đọc các điều kiện an toàn thực tế.
-- Các module HAL cho UART, Timer, I2C, ADC hoặc SPI chưa được cấu hình
-  đầy đủ trong `.ioc`.
+- Chưa có lệnh chuyển động tự động khi vừa flash; xem `App/README.md` để kiểm tra từng bánh.
 
-Ngoài ra, cần kiểm tra và cập nhật `Makefile` để:
+`Makefile` đã thêm ba nguồn `App/Src` cần cho phần motor và encoder, cùng đường dẫn `App/Inc`. Khi Generate Code lại từ CubeMX, kiểm tra các dòng này vì Makefile có thể bị ghi đè.
 
-1. Thêm toàn bộ file `.c` trong `app/Src/` vào `C_SOURCES`.
-2. Thêm `-Iapp/Inc` vào `C_INCLUDES`.
-3. Gọi `app_init()` sau khi khởi tạo HAL/peripheral.
-4. Gọi `app_step()` bên trong vòng lặp `while (1)`.
+Để tích hợp các module ứng dụng còn lại về sau:
+
+1. Thêm file `.c` tương ứng trong `App/Src/` vào `C_SOURCES`.
+2. Gọi module trong `app_init()` hoặc `app_step()` theo thứ tự phụ thuộc.
 
 Flow thực tế hiện tại là:
 
@@ -418,10 +494,13 @@ Flow thực tế hiện tại là:
 main()
   ├── HAL_Init()
   ├── SystemClock_Config()
-  └── while (1) rỗng
+  ├── MX peripheral init
+  ├── app_init() → PWM duty 0, hai encoder chạy, DRV8833 ngủ
+  └── while (1)
+          └── app_step() → lấy mẫu encoder, kiểm tra timeout motor
 ```
 
-Flow mục tiêu sau khi tích hợp `app` là:
+Flow mục tiêu sau khi tích hợp điều hướng và an toàn là:
 
 ```text
 main()
