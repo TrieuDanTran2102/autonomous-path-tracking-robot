@@ -16,6 +16,7 @@ typedef struct
 
 void uart_protocol_init(void);
 void uart_protocol_process(void);
+int uart_protocol_receive(const robot_frame_t *frame);
 int uart_protocol_send(const robot_frame_t *frame);
 
 #endif

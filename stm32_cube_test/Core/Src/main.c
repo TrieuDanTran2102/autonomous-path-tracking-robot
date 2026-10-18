@@ -25,6 +25,8 @@
 #include "debug_log.h"
 #include "system_error.h"
 
+#include "string.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -58,7 +60,9 @@ DMA_HandleTypeDef hdma_usart3_tx;
 DMA_HandleTypeDef hdma_usart3_rx;
 
 /* USER CODE BEGIN PV */
-
+uint8_t uart_rx_buffer[4];
+uint8_t uart_tx_buffer[256];
+volatile int loop = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -78,6 +82,19 @@ static void MX_TIM3_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
+  if (huart->Instance == USART3) {
+    // Process the received data in uart_rx_buffer
+    // uart_protocol_process();
+    // sprintf((char *)uart_tx_buffer, "Hello, UART DMA!\n");
+    // HAL_UART_Transmit(&huart3, uart_tx_buffer, sizeof(uart_tx_buffer), 100);
+    // HAL_UART_Transmit(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer), 100);
+
+    loop = 1;
+    // Restart the DMA reception for the next data
+    HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
+  }
+}
 
 /* USER CODE END 0 */
 
@@ -124,6 +141,9 @@ int main(void)
   (void)DEBUG_LOG_INFO("boot: STM32 motor controller starting");
   app_init();
 
+  HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
+  sprintf((char *)uart_tx_buffer, "Hello, UART DMA!\n");
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -133,7 +153,10 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    app_step();
+    if (loop) {
+      loop = 0;
+      HAL_UART_Transmit(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer), 100);
+    }
   }
   /* USER CODE END 3 */
 }
