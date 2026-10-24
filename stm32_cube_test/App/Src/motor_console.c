@@ -10,15 +10,16 @@
 #define MOTOR_CONSOLE_LINE_SIZE       32U
 #define MOTOR_CONSOLE_RX_PER_STEP     16U
 #define MOTOR_CONSOLE_REPORT_PERIOD_MS 100U
+#define MOTOR_CONSOLE_TURN_INNER_SCALE  0.80F
 
 /*
  * Per-wheel open-loop calibration.  Change only these values while testing
  * until the wheels have approximately the same physical speed.  The left
  * rear wheel currently appears faster, so it starts at a lower duty.
  */
-#define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.95F
+#define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.96F
 #define MOTOR_CONSOLE_DUTY_FRONT_RIGHT  1.00F
-#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.95F
+#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.96F
 #define MOTOR_CONSOLE_DUTY_REAR_RIGHT   1.00F
 
 typedef enum
@@ -32,7 +33,14 @@ typedef enum
     MOTOR_CONSOLE_GROUP_LEFT,
     MOTOR_CONSOLE_GROUP_RIGHT,
     MOTOR_CONSOLE_ALL_FORWARD,
-    MOTOR_CONSOLE_ALL_REVERSE
+    MOTOR_CONSOLE_ALL_REVERSE,
+    MOTOR_CONSOLE_TURN_LEFT,
+    MOTOR_CONSOLE_TURN_RIGHT,
+    MOTOR_CONSOLE_ROTATE_LEFT,
+    MOTOR_CONSOLE_ROTATE_RIGHT,
+    MOTOR_CONSOLE_RAMP_STOP,
+    MOTOR_CONSOLE_COAST,
+    MOTOR_CONSOLE_BRAKE
 } motor_console_mode_t;
 
 static UART_HandleTypeDef *console_uart;
@@ -74,7 +82,11 @@ static void print_help(void)
     (void)DEBUG_LOG_INFO(
         "groups: start group left | start group right | forward | reverse | stop | duty | help");
     (void)DEBUG_LOG_INFO(
+        "maneuvers: turn left | turn right | rotate left | rotate right");
+    (void)DEBUG_LOG_INFO(
         "set duty: duty fl 0..100 | duty fr 0..100 | duty rl 0..100 | duty rr 0..100");
+    (void)DEBUG_LOG_INFO(
+        "safety/test: stop (immediate sleep) | ramp stop | coast | brake | limit 0..100 | limit");
 }
 
 static void start_mode(motor_console_mode_t mode, uint32_t now_ms)
@@ -162,6 +174,28 @@ static int execute_duty_command(const char *command)
     return 1;
 }
 
+static int execute_limit_command(const char *command)
+{
+    char *end;
+    unsigned long percent;
+    if (strcmp(command, "limit") == 0)
+    {
+        (void)DEBUG_LOG_INFO("limit: %lu%%",
+                             duty_percent(motor_control_get_test_pwm_limit()));
+        return 1;
+    }
+    if (strncmp(command, "limit ", 6U) != 0) return 0;
+    percent = strtoul(command + 6U, &end, 10);
+    if ((end == command + 6U) || (*end != '\0') || (percent > 100UL) ||
+        (motor_control_set_test_pwm_limit((float)percent * 0.01F) != 0))
+    {
+        (void)DEBUG_LOG_WARNING("invalid PWM limit; use 0..100");
+        return 1;
+    }
+    (void)DEBUG_LOG_INFO("limit updated: %lu%%", percent);
+    return 1;
+}
+
 static void execute_command(uint32_t now_ms)
 {
     char *command = console_line;
@@ -177,7 +211,11 @@ static void execute_command(uint32_t now_ms)
             command[index] = (char)(command[index] - 'A' + 'a');
     }
 
-    if (execute_duty_command(command) != 0)
+    if (execute_limit_command(command) != 0)
+    {
+        /* A lower cap clamps the physical PWM immediately. */
+    }
+    else if (execute_duty_command(command) != 0)
     {
         /* Duty is applied by apply_motor_command() in this same app cycle. */
     }
@@ -215,11 +253,48 @@ static void execute_command(uint32_t now_ms)
             duty_percent(duty_front_left), duty_percent(duty_front_right),
             duty_percent(duty_rear_left), duty_percent(duty_rear_right));
     }
+    else if ((strcmp(command, "turn left") == 0) ||
+             (strcmp(command, "turn right") == 0) ||
+             (strcmp(command, "rotate left") == 0) ||
+             (strcmp(command, "rotate right") == 0))
+    {
+        if (strcmp(command, "turn left") == 0)
+            console_mode = MOTOR_CONSOLE_TURN_LEFT;
+        else if (strcmp(command, "turn right") == 0)
+            console_mode = MOTOR_CONSOLE_TURN_RIGHT;
+        else if (strcmp(command, "rotate left") == 0)
+            console_mode = MOTOR_CONSOLE_ROTATE_LEFT;
+        else
+            console_mode = MOTOR_CONSOLE_ROTATE_RIGHT;
+
+        motor_control_enable();
+        reset_report_baseline(now_ms);
+        (void)DEBUG_LOG_INFO("command accepted: %s", command);
+    }
     else if (strcmp(command, "stop") == 0)
     {
         motor_control_stop_all();
         console_mode = MOTOR_CONSOLE_STOPPED;
         (void)DEBUG_LOG_INFO("command accepted: stop; all wheels disabled");
+    }
+    else if (strcmp(command, "ramp stop") == 0)
+    {
+        console_mode = MOTOR_CONSOLE_RAMP_STOP;
+        motor_control_set_left_group(0.0F, 0.0F);
+        motor_control_set_right_group(0.0F, 0.0F);
+        (void)DEBUG_LOG_INFO("command accepted: ramp stop");
+    }
+    else if (strcmp(command, "coast") == 0)
+    {
+        motor_control_coast_all();
+        console_mode = MOTOR_CONSOLE_COAST;
+        (void)DEBUG_LOG_INFO("command accepted: coast");
+    }
+    else if (strcmp(command, "brake") == 0)
+    {
+        motor_control_brake_all();
+        console_mode = MOTOR_CONSOLE_BRAKE;
+        (void)DEBUG_LOG_INFO("command accepted: brake");
     }
     else if ((strcmp(command, "help") == 0) || (strcmp(command, "?") == 0))
         print_help();
@@ -263,53 +338,86 @@ static void read_commands(uint32_t now_ms)
 
 static void apply_motor_command(void)
 {
+    float fl = 0.0F, fr = 0.0F, rl = 0.0F, rr = 0.0F;
+    if ((console_mode == MOTOR_CONSOLE_STOPPED) ||
+        (console_mode == MOTOR_CONSOLE_RAMP_STOP) ||
+        (console_mode == MOTOR_CONSOLE_COAST) ||
+        (console_mode == MOTOR_CONSOLE_BRAKE)) return;
     if (console_mode == MOTOR_CONSOLE_REAR_BOTH)
     {
-        motor_control_set_normalized(MOTOR_REAR_LEFT, duty_rear_left);
-        motor_control_set_normalized(MOTOR_REAR_RIGHT, duty_rear_right);
+        rl = duty_rear_left;
+        rr = duty_rear_right;
     }
     else if (console_mode == MOTOR_CONSOLE_REAR_LEFT)
-        motor_control_set_normalized(MOTOR_REAR_LEFT, duty_rear_left);
+        rl = duty_rear_left;
     else if (console_mode == MOTOR_CONSOLE_REAR_RIGHT)
-        motor_control_set_normalized(MOTOR_REAR_RIGHT, duty_rear_right);
+        rr = duty_rear_right;
     else if (console_mode == MOTOR_CONSOLE_FRONT_LEFT)
-        motor_control_set_normalized(MOTOR_FRONT_LEFT, duty_front_left);
+        fl = duty_front_left;
     else if (console_mode == MOTOR_CONSOLE_FRONT_RIGHT)
-        motor_control_set_normalized(MOTOR_FRONT_RIGHT, duty_front_right);
+        fr = duty_front_right;
     else if (console_mode == MOTOR_CONSOLE_GROUP_LEFT)
     {
-        motor_control_set_normalized(MOTOR_FRONT_LEFT, duty_front_left);
-        motor_control_set_normalized(MOTOR_REAR_LEFT, duty_rear_left);
+        fl = duty_front_left;
+        rl = duty_rear_left;
     }
     else if (console_mode == MOTOR_CONSOLE_GROUP_RIGHT)
     {
-        motor_control_set_normalized(MOTOR_FRONT_RIGHT, duty_front_right);
-        motor_control_set_normalized(MOTOR_REAR_RIGHT, duty_rear_right);
+        fr = duty_front_right;
+        rr = duty_rear_right;
     }
     else if (console_mode == MOTOR_CONSOLE_ALL_FORWARD)
     {
-        motor_control_set_normalized(MOTOR_FRONT_LEFT, duty_front_left);
-        motor_control_set_normalized(MOTOR_FRONT_RIGHT, duty_front_right);
-        motor_control_set_normalized(MOTOR_REAR_LEFT, duty_rear_left);
-        motor_control_set_normalized(MOTOR_REAR_RIGHT, duty_rear_right);
+        fl = duty_front_left; rl = duty_rear_left;
+        fr = duty_front_right; rr = duty_rear_right;
     }
     else if (console_mode == MOTOR_CONSOLE_ALL_REVERSE)
     {
-        motor_control_set_normalized(MOTOR_FRONT_LEFT, -duty_front_left);
-        motor_control_set_normalized(MOTOR_FRONT_RIGHT, -duty_front_right);
-        motor_control_set_normalized(MOTOR_REAR_LEFT, -duty_rear_left);
-        motor_control_set_normalized(MOTOR_REAR_RIGHT, -duty_rear_right);
+        fl = -duty_front_left; rl = -duty_rear_left;
+        fr = -duty_front_right; rr = -duty_rear_right;
     }
+    else if (console_mode == MOTOR_CONSOLE_TURN_LEFT)
+    {
+        fl = duty_front_left * MOTOR_CONSOLE_TURN_INNER_SCALE;
+        rl = duty_rear_left * MOTOR_CONSOLE_TURN_INNER_SCALE;
+        fr = duty_front_right; rr = duty_rear_right;
+    }
+    else if (console_mode == MOTOR_CONSOLE_TURN_RIGHT)
+    {
+        fl = duty_front_left; rl = duty_rear_left;
+        fr = duty_front_right * MOTOR_CONSOLE_TURN_INNER_SCALE;
+        rr = duty_rear_right * MOTOR_CONSOLE_TURN_INNER_SCALE;
+    }
+    else if (console_mode == MOTOR_CONSOLE_ROTATE_LEFT)
+    {
+        fl = -duty_front_left; rl = -duty_rear_left;
+        fr = duty_front_right; rr = duty_rear_right;
+    }
+    else if (console_mode == MOTOR_CONSOLE_ROTATE_RIGHT)
+    {
+        fl = duty_front_left; rl = duty_rear_left;
+        fr = -duty_front_right; rr = -duty_rear_right;
+    }
+    motor_control_set_left_group(fl, rl);
+    motor_control_set_right_group(fr, rr);
 }
 
 static void report_encoder(uint32_t now_ms)
 {
-    if ((console_mode == MOTOR_CONSOLE_STOPPED) || ((int32_t)(now_ms - next_report_ms) < 0)) return;
+    if ((console_mode == MOTOR_CONSOLE_STOPPED) ||
+        (console_mode == MOTOR_CONSOLE_COAST) ||
+        (console_mode == MOTOR_CONSOLE_BRAKE) ||
+        ((int32_t)(now_ms - next_report_ms) < 0)) return;
     next_report_ms = now_ms + MOTOR_CONSOLE_REPORT_PERIOD_MS;
 
     if ((console_mode == MOTOR_CONSOLE_REAR_BOTH) ||
         (console_mode == MOTOR_CONSOLE_ALL_FORWARD) ||
-        (console_mode == MOTOR_CONSOLE_ALL_REVERSE))
+        (console_mode == MOTOR_CONSOLE_ALL_REVERSE) ||
+        (console_mode == MOTOR_CONSOLE_TURN_LEFT) ||
+        (console_mode == MOTOR_CONSOLE_TURN_RIGHT) ||
+        (console_mode == MOTOR_CONSOLE_ROTATE_LEFT) ||
+        (console_mode == MOTOR_CONSOLE_ROTATE_RIGHT) ||
+        (console_mode == MOTOR_CONSOLE_RAMP_STOP))
     {
         int64_t left_total = encoder_get_total_counts(MOTOR_REAR_LEFT);
         int64_t right_total = encoder_get_total_counts(MOTOR_REAR_RIGHT);
@@ -361,6 +469,19 @@ void motor_console_process(uint32_t now_ms)
     if (console_uart == NULL) return;
 
     read_commands(now_ms);
+    if ((console_mode != MOTOR_CONSOLE_STOPPED) &&
+        (console_mode != MOTOR_CONSOLE_RAMP_STOP) &&
+        !motor_control_is_enabled())
+    {
+        console_mode = MOTOR_CONSOLE_STOPPED;
+        (void)DEBUG_LOG_WARNING("motor disabled; command state reset");
+    }
     apply_motor_command();
+    if ((console_mode == MOTOR_CONSOLE_RAMP_STOP) && motor_control_is_idle())
+    {
+        motor_control_coast_all();
+        console_mode = MOTOR_CONSOLE_COAST;
+        (void)DEBUG_LOG_INFO("ramp stop complete; coast");
+    }
     report_encoder(now_ms);
 }

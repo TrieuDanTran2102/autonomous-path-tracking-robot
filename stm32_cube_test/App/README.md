@@ -17,19 +17,20 @@ Nối **PD5 tới `nSLEEP` của cả hai module** và thêm điện trở kéo 
 
 - `app_init()` khởi động 8 PWM ở duty 0 và hai timer encoder. `nSLEEP` vẫn ở mức LOW, nên xe đứng yên sau khi flash.
 - `motor_control_enable()` cho phép hai driver hoạt động; chỉ gọi sau khi kiểm tra nguồn, hướng bánh và khu vực thử.
-- `motor_control_set_normalized(motor, -1.0F ... 1.0F)` đặt chiều và duty; giá trị 0 thả trôi. `motor_control_set_inverted()` đổi quy ước chiều motor bị lắp ngược.
+- `motor_control_set_normalized(motor, -1.0F ... 1.0F)` đặt duty đích; `motor_control_update()` thay đổi PWM theo ramp. Giá trị 0 giảm dần về coast. `motor_control_set_inverted()` đổi quy ước chiều motor bị lắp ngược.
 - `app_step()` lấy mẫu encoder khoảng 10 ms/lần. Nếu một motor đã chạy mà không được cập nhật lệnh trong 250 ms, `motor_control_update()` kéo `nSLEEP` xuống và dừng toàn bộ xe. Cần gọi `motor_control_enable()` lại sau timeout.
 - `motor_control_stop_all()` đặt 8 input về 0 và cho cả hai driver ngủ.
 
+## Điều khiển motor vòng hở: giới hạn, ramp và dừng
+
+- Duty khởi động của UART console: FL/RL 96%, FR/RR 100%. Trần PWM thử nghiệm mặc định 100% để giữ cấu hình đã hiệu chỉnh; trước một lần thử mới, gửi `limit 30` (hoặc mức thấp phù hợp). `limit` đọc lại trần hiện tại; `limit 100` bỏ giới hạn thử. Trần áp dụng cho cả bốn bánh, kể cả lệnh rẽ/đảo chiều. Giảm trần khi bánh đang chạy sẽ kẹp PWM đầu ra ngay. Đây là giới hạn **duty**, không thay cho giới hạn dòng điện của driver.
+- Ramp tăng duty ở 2.0 đơn vị chuẩn hóa/giây (0→100% khoảng 0,5 s), giảm ở 3.0/giây (100→0 khoảng 0,33 s). Đảo chiều đi qua 0 và có ít nhất một chu kỳ cập nhật ở 0 trước khi quay chiều mới. `ramp stop` giảm duty về 0 rồi chuyển sang coast; `stop` và watchdog 250 ms bỏ qua ramp để tắt driver ngay.
+- `coast`: `IN1=IN2=0`, `nSLEEP` HIGH, bánh thả trôi. `brake`: `IN1=IN2=1`, `nSLEEP` HIGH, hai đầu motor được nối về mức thấp qua cầu H. `stop`: `IN1=IN2=0`, `nSLEEP` LOW, driver ngủ. `coast` và `brake` có hiệu lực ngay, không đi qua ramp; dùng `stop` cho dừng an toàn/tắt nguồn driver.
+- Lệnh UART kết thúc bằng CRLF. Ví dụ thử khi đã nhấc bánh khỏi mặt đất: `limit 30` → `forward` → `ramp stop` → `brake` → `coast` → `stop`. Theo dõi log `limit updated`, `command accepted`, `ramp stop complete` và đo PWM/nhiệt/dòng trên phần cứng. Giá trị 96%/100% chỉ trở thành PWM thực tế sau ramp nếu trần thử là 100%.
+
 ## Thử lần lượt 1, 2 rồi 4 bánh
 
-Khối `THU BANH XE` ở cuối `app_step()` trong `App/Src/app_main.c` đang nằm trong `/* ... */`, nên firmware mặc định **không làm bánh quay**. Khi thử, nhấc cả bốn bánh khỏi mặt đất, kiểm tra nguồn và dây trước; chỉ xóa hai dấu `/*` và `*/` bao quanh **khối lệnh thử** (không xóa dấu của phần hướng dẫn ở ngay phía trên). Chọn một phép thử, build và nạp lại:
-
-- `WHEEL_TEST_MODE = 1`: thử một bánh; đổi `WHEEL_TEST_MOTOR` qua `MOTOR_FRONT_LEFT`, `MOTOR_REAR_LEFT`, `MOTOR_FRONT_RIGHT`, `MOTOR_REAR_RIGHT` để thử từng bánh.
-- `WHEEL_TEST_MODE = 2`: thử hai bánh cùng bên; `WHEEL_TEST_PAIR_LEFT = 1` là bên trái, `0` là bên phải.
-- `WHEEL_TEST_MODE = 4`: thử cả bốn bánh. Chỉ thử khi từng bánh và hai cặp đã đúng chiều.
-
-Mặc định duty là `0.20F` (20%), thời gian chạy là `1500U` ms. Code gửi lại lệnh ở mỗi vòng lặp để không hết hạn watchdog 250 ms; hết thời gian sẽ kéo `nSLEEP` xuống và **không tự chạy lại**, trừ khi reset MCU. Nếu motor không khởi động ở 20%, tăng duty từng chút một sau khi kiểm tra dây và nguồn. Sau khi thử, thêm lại hai dấu comment, build và nạp lại để trở về firmware đứng yên. Không thử cả bốn bánh khi xe đặt trên mặt đất.
+Firmware khởi động ở trạng thái `stop`; không tự chạy. Dùng UART1 ở 921600 baud, 8N1. Nhấc cả bốn bánh khỏi mặt đất trước khi thử và gửi `limit 30` trước lệnh chạy. Dùng `start front left`, `start front right`, `start left`, `start right` để thử riêng từng bánh; sau đó `start group left`, `start group right`, cuối cùng `forward` để thử cả bốn bánh. `stop` tắt driver ngay. Chỉ nâng trần PWM sau khi đã kiểm tra chiều quay, dòng, nhiệt và nguồn trên phần cứng.
 
 ## Encoder và RPM
 
@@ -45,4 +46,4 @@ encoder_set_wheel_diameter_m(measured_diameter_m);
 
 Sau đó đọc `encoder_get_rpm(MOTOR_REAR_LEFT/RIGHT)` và `encoder_get_speed_mps(...)`. Trước khi đặt counts/vòng và đường kính, RPM và m/s sẽ trả 0 để tránh dùng giá trị tự đoán. Nếu đẩy xe tiến mà tổng xung giảm, gọi `encoder_set_inverted(motor, 1)` cho bánh đó. TIM4 là 16 bit: giữ chu kỳ đọc đủ ngắn để chênh lệch dưới 32768 count mỗi lần lấy mẫu.
 
-Vòng PID tốc độ, UART và cảm biến vật cản chưa được nối vào lớp này; không dùng bản build này để chạy tự hành ngoài thử nghiệm từng bánh.
+UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.

@@ -1,7 +1,9 @@
 # STM32 Rear Wheel Encoder Monitor (`com_gui.py`)
 
-Ứng dụng desktop đọc log UART từ STM32 và vẽ **tốc độ thời gian thực** của 2 encoder bánh sau:
-**RL (REAR_LEFT)** và **RR (REAR_RIGHT)**. Giao diện dark theme kiểu Saleae Logic. Không cần sửa firmware.
+Ứng dụng desktop đọc log UART từ STM32, vẽ **tốc độ thời gian thực** của 2 encoder bánh sau
+**RL (REAR_LEFT)** và **RR (REAR_RIGHT)**, và hiển thị mô phỏng chuyển động robot 4 bánh.
+FL/FR không có encoder; chuyển động của chúng chỉ là ước lượng từ duty và lệnh đã được firmware xác nhận.
+Duty mặc định khi khởi động: FL 96%, FR 100%, RL 96%, RR 100%.
 
 ## 1. Cài đặt
 
@@ -17,7 +19,7 @@ Linux: nếu Qt báo lỗi `xcb` khi khởi động, cài thêm `sudo apt instal
 
 ```bash
 python3 com_gui.py                      # đọc UART thật (mặc định COM13, 921600, 8N1)
-python3 com_gui.py --demo               # dữ liệu mô phỏng, không cần board
+python3 com_gui.py --demo               # stop → forward → turn left → turn right → rotate left → rotate right → reverse → stop
 python3 com_gui.py --port /dev/ttyUSB0 --baud 921600
 ```
 
@@ -48,14 +50,15 @@ Lỗi thường gặp: *Permission denied* hoặc *Access is denied* nghĩa là 
 
 - Số trong `[...]` là timestamp firmware (ms), dùng làm trục thời gian.
 - `total`: tổng số count tích lũy. `period`: số count phát sinh trong chu kỳ log (có dấu, âm là quay ngược).
-- Mọi dòng khác (ví dụ `command accepted: ...`), dòng bị cắt hoặc ký tự rác đều bị bỏ qua, chương trình không crash.
+- Log `command accepted: ...`, `duty updated: fl=96%` và `duties: FL=96%, FR=100%, RL=96%, RR=100%`
+  đồng bộ mô hình xe và các ô duty. Dòng bị cắt hoặc ký tự rác được bỏ qua.
 
 ## 5. Ý nghĩa các chỉ số
 
 | Chỉ số | Công thức |
 |---|---|
 | Tốc độ (counts/s) | `period * 1000 / (timestamp_hiện_tại - timestamp_trước)` |
-| Tốc độ dự phòng | `period * 2` (tương đương chu kỳ 500 ms), dùng cho mẫu đầu tiên, khi timestamp trùng nhau hoặc khoảng cách quá lớn (> 10 s) |
+| Tốc độ dự phòng | `period * 10` (tương đương chu kỳ 100 ms), dùng cho mẫu đầu tiên, khi timestamp trùng nhau hoặc khoảng cách quá lớn (> 10 s) |
 | Difference | `RL_speed - RR_speed` (counts/s) |
 | Speed mismatch % | `abs(RL - RR) / max(abs(RL), abs(RR), 1) * 100` |
 
@@ -78,6 +81,7 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
 - Checkbox **RL** và **RR** ở khung bên trái bật hoặc tắt từng đường.
 - **Crosshair**: rê chuột lên đồ thị để xem timestamp, tốc độ RL, RR và chênh lệch tại mẫu gần nhất.
 - **Pause / Resume**: khi Pause, UART vẫn được đọc và dữ liệu vẫn được lưu (CSV vẫn đầy đủ), chỉ có **đồ thị bị đóng băng** tại thời điểm bấm. Các ô số liệu bên trái vẫn cập nhật. Bấm Resume để quay lại dữ liệu trực tiếp.
+- **ROBOT MOTION**: mô hình vẫn cập nhật live khi đồ thị Pause. Kéo thanh chia ngang để đổi kích thước mô hình và đồ thị. Mỗi bánh có tên, chiều quay, duty đặt và duty hiệu dụng; RL/RR có counts/s đo được, FL/FR gắn nhãn `ESTIMATED`.
 - **Clear**: xóa dữ liệu đồ thị và đặt lại thống kê.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng (200 dòng gần nhất, tự cuộn).
 
@@ -97,3 +101,16 @@ rr_total, rr_period, rr_speed_counts_s, difference_counts_s, mismatch_percent
 - Rút cáp USB khi đang chạy: ứng dụng chuyển sang **Disconnected**, hiện thông báo ở thanh trạng thái và console. Cắm lại, bấm Refresh rồi Connect.
 - Cổng không tồn tại hoặc không có quyền: hiện hộp thoại báo lỗi, ứng dụng vẫn chạy bình thường.
 - Không thấy dữ liệu dù LIVE xanh ở console: kiểm tra baudrate và xem dòng log có đúng định dạng ở mục 4 không.
+
+## 9. Đồng bộ mô phỏng chuyển động
+
+- Bấm lệnh chỉ tạo trạng thái `COMMAND PENDING`. Mô hình đổi chế độ sau khi firmware gửi `INFO: command accepted: ...`. Sau 1 giây không có ACK, panel báo `NO ACK` và giữ chế độ đã xác nhận trước đó.
+- Khi mất COM, panel báo `DISCONNECTED` và dừng mô phỏng. Firmware reset (timestamp giảm) đưa mô hình về `UNKNOWN / WAITING`, chờ lệnh mới.
+- RL/RR dùng tốc độ đo `counts/s` nếu mẫu encoder mới trong 1 giây. Quá hạn sẽ báo `STALE / NO SENSOR DATA` và hiệu ứng quay trở về ước lượng theo lệnh. FL/FR luôn là ước lượng. Nét bánh đứt biểu thị ước lượng; RL/RR có dữ liệu mới dùng nét liền.
+- `turn left/right` áp hệ số 80% cho cặp bánh trong, `rotate left/right` cho hai phía quay ngược nhau. Giá trị hiển thị dạng có dấu trong `Commanded wheel state`: dương là tiến, âm là lùi.
+- Có thể gõ `limit 30` để giới hạn PWM thử nghiệm ở 30%, `limit` để đọc và `limit 100` để trả về trần 100%. Firmware kẹp PWM thực tế ngay khi giảm trần. Panel hiển thị duty đích sau trần giới hạn; trong lúc ramp, PWM thực tế còn đang thay đổi và không được đo trực tiếp trên GUI.
+- `ramp stop` giảm duty dần về 0 rồi coast; `coast` thả trôi ngay; `brake` phanh điện ngay; `stop` tắt driver ngay bằng `nSLEEP`. Panel nhận ACK và log `ramp stop complete; coast` để cập nhật chế độ.
+- Độ nhanh của nan hoa là hiệu ứng minh họa, không phải RPM hay km/h. Chưa biết số count mỗi vòng bánh nên ứng dụng không suy ra các đơn vị đó. CSV và đồ thị vẫn giữ giá trị encoder thô.
+- `--demo` tự chạy mỗi chế độ khoảng 3 giây theo thứ tự ở mục 2; không cần bo mạch.
+
+Kiểm tra parser: `python -m unittest test_motion_model.py` trong thư mục `software_read_encoder`.

@@ -1,0 +1,178 @@
+"""UART-derived robot state. No Qt dependency; safe to exercise with sample logs."""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+
+WHEELS = ("FL", "FR", "RL", "RR")
+DEFAULT_DUTIES = {"FL": 96, "FR": 100, "RL": 96, "RR": 100}
+MOTION_COMMANDS = (
+    "start front left", "start front right", "start group left",
+    "start group right", "start left", "start right", "start all",
+    "rotate left", "rotate right", "turn left", "turn right",
+    "ramp stop", "forward", "reverse", "coast", "brake", "start", "stop",
+)
+ACK_RE = re.compile(
+    r"\bcommand accepted:\s*(" + "|".join(re.escape(command) for command in MOTION_COMMANDS)
+    + r")(?=\s*(?:[,;(]|$))", re.I
+)
+DUTY_RE = re.compile(r"\bduty updated:\s*(fl|fr|rl|rr)=(\d{1,3})%", re.I)
+DUTIES_RE = re.compile(
+    r"\bduties:\s*FL=(\d{1,3})%,\s*FR=(\d{1,3})%,\s*"
+    r"RL=(\d{1,3})%,\s*RR=(\d{1,3})%", re.I
+)
+TIMESTAMP_RE = re.compile(r"^\[\s*(\d+)\]")
+LIMIT_RE = re.compile(r"\blimit(?: updated)?:\s*(\d{1,3})%", re.I)
+
+
+def normalize_command(command: str) -> str | None:
+    command = command.strip().lower()
+    if command == "start all":
+        return "forward"
+    return command if command in MOTION_COMMANDS else None
+
+
+def wheel_factors(mode: str) -> dict[str, float]:
+    factors = dict.fromkeys(WHEELS, 0.0)
+    groups = {
+        "start": ("RL", "RR"), "start left": ("RL",),
+        "start right": ("RR",), "start front left": ("FL",),
+        "start front right": ("FR",), "start group left": ("FL", "RL"),
+        "start group right": ("FR", "RR"),
+    }
+    if mode in groups:
+        for wheel in groups[mode]:
+            factors[wheel] = 1.0
+    elif mode in ("forward", "reverse", "turn left", "turn right",
+                  "rotate left", "rotate right"):
+        factors = dict.fromkeys(WHEELS, 1.0)
+        if mode == "reverse":
+            factors = dict.fromkeys(WHEELS, -1.0)
+        elif mode == "turn left":
+            factors["FL"] = factors["RL"] = 0.8
+        elif mode == "turn right":
+            factors["FR"] = factors["RR"] = 0.8
+        elif mode == "rotate left":
+            factors["FL"] = factors["RL"] = -1.0
+        elif mode == "rotate right":
+            factors["FR"] = factors["RR"] = -1.0
+    return factors
+
+
+@dataclass
+class RobotState:
+    connected: bool = False
+    mode: str = "stop"
+    status: str = "DISCONNECTED"
+    duties: dict[str, int] = field(default_factory=lambda: DEFAULT_DUTIES.copy())
+    pwm_limit: int = 100
+    pending: str | None = None
+    pending_since: float = 0.0
+    last_encoder_at: float | None = None
+    encoder_speeds: dict[str, float] = field(default_factory=dict)
+    last_fw_timestamp: int | None = None
+    ramp_start_effective: dict[str, float] = field(default_factory=dict)
+    ramp_started_at: float = 0.0
+
+    def connection(self, connected: bool) -> None:
+        self.connected = connected
+        self.mode = "stop"
+        self.pending = None
+        self.encoder_speeds.clear()
+        self.last_encoder_at = None
+        self.last_fw_timestamp = None
+        self.pwm_limit = 100
+        self.ramp_start_effective.clear()
+        self.status = "UNKNOWN / WAITING" if connected else "DISCONNECTED"
+
+    def sent(self, command: str, now: float | None = None) -> None:
+        mode = normalize_command(command)
+        if mode is not None and self.connected:
+            self.pending = mode
+            self.pending_since = time.monotonic() if now is None else now
+            self.status = "COMMAND PENDING"
+
+    def ingest(self, line: str, now: float | None = None) -> bool:
+        """Apply firmware confirmations; return True if a timestamp reset was seen."""
+        now = time.monotonic() if now is None else now
+        stamp = TIMESTAMP_RE.search(line)
+        reboot = False
+        if stamp:
+            timestamp = int(stamp[1])
+            if self.last_fw_timestamp is not None and timestamp < self.last_fw_timestamp:
+                self.mode = "stop"
+                self.pending = None
+                self.encoder_speeds.clear()
+                self.last_encoder_at = None
+                self.pwm_limit = 100
+                self.ramp_start_effective.clear()
+                self.status = "UNKNOWN / WAITING"
+                reboot = True
+            self.last_fw_timestamp = timestamp
+
+        duty = DUTY_RE.search(line)
+        if duty and int(duty[2]) <= 100:
+            self.duties[duty[1].upper()] = int(duty[2])
+        duties = DUTIES_RE.search(line)
+        if duties:
+            values = [int(value) for value in duties.groups()]
+            if all(value <= 100 for value in values):
+                self.duties.update(zip(WHEELS, values))
+        limit = LIMIT_RE.search(line)
+        if limit and int(limit[1]) <= 100:
+            self.pwm_limit = int(limit[1])
+
+        if "ramp stop complete; coast" in line.lower() and self.connected:
+            self.mode = "coast"
+            self.ramp_start_effective.clear()
+            self.status = "LIVE"
+        if ("system error: MOTOR_COMMAND_TIMEOUT" in line or
+                "motor disabled; command state reset" in line) and self.connected:
+            self.mode = "stop"
+            self.pending = None
+            self.status = "SAFETY STOP"
+
+        ack = ACK_RE.search(line)
+        if ack and self.connected:
+            mode = normalize_command(ack[1])
+            if mode is not None:
+                if mode == "ramp stop":
+                    self.ramp_start_effective = {
+                        wheel: self.effective(wheel, now) for wheel in WHEELS}
+                    self.ramp_started_at = now
+                else:
+                    self.ramp_start_effective.clear()
+                self.mode = mode
+                self.pending = None
+                self.status = "RAMPING TO STOP" if mode == "ramp stop" else "LIVE"
+        return reboot
+
+    def encoder(self, rl_speed: float, rr_speed: float, now: float | None = None) -> None:
+        self.encoder_speeds = {"RL": rl_speed, "RR": rr_speed}
+        self.last_encoder_at = time.monotonic() if now is None else now
+
+    def tick(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        if self.connected and self.pending is not None and now - self.pending_since >= 1.0:
+            self.pending = None
+            self.status = "NO ACK"
+
+    def encoder_status(self, now: float | None = None) -> str:
+        now = time.monotonic() if now is None else now
+        if self.last_encoder_at is None:
+            return "NO SENSOR DATA"
+        if now - self.last_encoder_at > 1.0:
+            return "STALE / NO SENSOR DATA"
+        return "MEASURED"
+
+    def effective(self, wheel: str, now: float | None = None) -> float:
+        if self.mode == "ramp stop":
+            now = time.monotonic() if now is None else now
+            start = self.ramp_start_effective.get(wheel, 0.0)
+            magnitude = max(0.0, abs(start) - (now - self.ramp_started_at) * 300.0)
+            return magnitude if start >= 0 else -magnitude
+        value = self.duties[wheel] * wheel_factors(self.mode)[wheel]
+        return max(-self.pwm_limit, min(self.pwm_limit, value))

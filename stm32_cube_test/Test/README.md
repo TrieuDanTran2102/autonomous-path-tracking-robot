@@ -10,3 +10,16 @@ Các nhóm test dự kiến:
 - `path_tracking_hil`: hardware-in-the-loop cho Pure Pursuit.
 
 Mỗi lần chạy phải lưu cấu hình, firmware version và log trong `test_data/runs/`.
+
+## Kiểm tra điều khiển vòng hở trên máy tính
+
+Hai chương trình C dùng HAL giả để kiểm tra code thật trong `App/Src`, gồm ramp, trần PWM, đảo chiều qua 0, coast/brake, watchdog và lệnh UART `limit`/`ramp stop`/`stop`. Từ thư mục `stm32_cube_test`, khi có GCC trên PATH:
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c Test/motor_control_open_loop_test.c -lm -o motor_control_test.exe
+.\motor_control_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c App/Src/motor_console.c Test/motor_console_open_loop_test.c -lm -o motor_console_test.exe
+.\motor_console_test.exe
+```
+
+Đây là kiểm tra logic, chưa thay cho thử trên xe thật. Khi thử phần cứng, ghi lại PWM, dòng, nhiệt driver, thời gian tăng/giảm và hành vi coast/brake cho từng bánh.
