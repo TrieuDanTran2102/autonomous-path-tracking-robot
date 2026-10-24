@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import math
 import random
 import re
 import sys
@@ -43,6 +42,9 @@ import serial
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from serial.tools import list_ports
+
+from motion_model import RobotState
+from motion_widget import MotionPanel
 
 # --------------------------------------------------------------------------- #
 # Constants
@@ -374,9 +376,10 @@ class SerialReader(LineSource):
 
 
 class DemoSource(LineSource):
-    """Generates fake log lines in the same format as the firmware."""
+    """Runs a repeatable tour of the motion modes with matching encoder signs."""
 
     INTERVAL_S = 0.2
+    STEP_S = 3.0
 
     def run(self) -> None:
         self.opened.emit("DEMO")
@@ -387,29 +390,34 @@ class DemoSource(LineSource):
         rl_total = 0
         rr_total = 0
         iteration = 0
-        self.lines_received.emit([
-            f"[{ts0:>10}] INFO: command accepted: start (RL=75%, RR=90%)"
-        ])
+        modes = ("stop", "forward", "turn left", "turn right",
+                 "rotate left", "rotate right", "reverse", "stop")
+        previous_mode = None
         while not self._stop_event.wait(self.INTERVAL_S):
             iteration += 1
             elapsed = time.monotonic() - start
             ts = int(ts0 + elapsed * 1000)
             dt = (ts - prev_ts) / 1000.0
             prev_ts = ts
-
-            ramp = min(1.0, elapsed / 3.0)
-            base = 900.0 * ramp
-            rl_speed = base * (1.0 + 0.03 * math.sin(elapsed * 0.8)) + rng.gauss(0, 14)
-            rr_speed = base * 1.04 * (1.0 + 0.03 * math.sin(elapsed * 0.6 + 1.0)) + rng.gauss(0, 14)
+            mode = modes[min(int(elapsed // self.STEP_S), len(modes) - 1)]
+            lines = []
+            if mode != previous_mode:
+                lines.append(f"[{ts:>10}] INFO: command accepted: {mode}")
+                previous_mode = mode
+            scale = {"stop": (0, 0), "forward": (1, 1),
+                     "turn left": (0.8, 1), "turn right": (1, 0.8),
+                     "rotate left": (-1, 1), "rotate right": (1, -1),
+                     "reverse": (-1, -1)}[mode]
+            rl_speed = (900 * scale[0] + rng.gauss(0, 9)) if scale[0] else 0
+            rr_speed = (900 * scale[1] + rng.gauss(0, 9)) if scale[1] else 0
             rl_period = int(round(rl_speed * dt))
             rr_period = int(round(rr_speed * dt))
             rl_total += rl_period
             rr_total += rr_period
 
-            lines = [
+            lines.append(
                 f"[{ts:>10}] INFO: encoder rear: RL total={rl_total}, period={rl_period}; "
-                f"RR total={rr_total}, period={rr_period}"
-            ]
+                f"RR total={rr_total}, period={rr_period}")
             if iteration % 17 == 0:
                 lines.append(f"[{ts:>10}] INFO: heartbeat ok")
             if iteration % 41 == 0:
@@ -660,6 +668,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # data state
         self._builder = SampleBuilder()
+        self.robot = RobotState()
         self._samples: deque[EncoderSample] = deque()
         self._latest: EncoderSample | None = None
         self._total_count = 0
@@ -710,8 +719,12 @@ class MainWindow(QtWidgets.QMainWindow):
         body.setChildrenCollapsible(False)
         body.addWidget(self._build_left_panel())
         body.addWidget(self._build_plot_panel())
+        self.motion_panel = MotionPanel(self.robot)
+        body.addWidget(self.motion_panel)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
+        body.setStretchFactor(2, 0)
+        body.setSizes([280, 620, 440])
 
         self.console_frame = self._build_console()
         vertical = QtWidgets.QSplitter(Qt.Orientation.Vertical)
@@ -804,7 +817,10 @@ class MainWindow(QtWidgets.QMainWindow):
         row3.addWidget(command_caption)
         row3.addWidget(self.command_input, 1)
         row3.addWidget(self.send_button)
+        outer.addLayout(row3)
 
+        quick_row = QtWidgets.QHBoxLayout()
+        quick_row.setSpacing(6)
         self.command_buttons: list[QtWidgets.QPushButton] = []
         for label, command in (
             ("Start rear", "start"),
@@ -822,10 +838,30 @@ class MainWindow(QtWidgets.QMainWindow):
                 lambda _checked=False, value=command: self._send_command(value)
             )
             self.command_buttons.append(button)
-            row3.addWidget(button)
-        outer.addLayout(row3)
+            quick_row.addWidget(button)
+        quick_row.addStretch(1)
+        outer.addLayout(quick_row)
 
-        # row 4: runtime PWM duty tuning
+        maneuver_row = QtWidgets.QHBoxLayout()
+        maneuver_caption = QtWidgets.QLabel("Maneuvers")
+        maneuver_caption.setObjectName("muted")
+        maneuver_row.addWidget(maneuver_caption)
+        for label, command in (
+            ("Turn left", "turn left"),
+            ("Turn right", "turn right"),
+            ("Rotate left", "rotate left"),
+            ("Rotate right", "rotate right"),
+        ):
+            button = QtWidgets.QPushButton(label)
+            button.setToolTip(f"Send: {command}")
+            button.clicked.connect(
+                lambda _checked=False, value=command: self._send_command(value)
+            )
+            self.command_buttons.append(button)
+            maneuver_row.addWidget(button)
+        maneuver_row.addStretch(1)
+
+        # Runtime PWM duty tuning
         row4 = QtWidgets.QHBoxLayout()
         row4.setSpacing(7)
         duty_caption = QtWidgets.QLabel("Wheel duty")
@@ -838,9 +874,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.duty_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
         self.duty_controls: list[QtWidgets.QWidget] = []
         for code, full_name, default in (
-            ("fl", "FRONT_LEFT", 0.95),
+            ("fl", "FRONT_LEFT", 0.96),
             ("fr", "FRONT_RIGHT", 1.00),
-            ("rl", "REAR_LEFT", 0.95),
+            ("rl", "REAR_LEFT", 0.96),
             ("rr", "REAR_RIGHT", 1.00),
         ):
             label = QtWidgets.QLabel(code.upper())
@@ -872,8 +908,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.read_duties_button = QtWidgets.QPushButton("Read duties")
         self.read_duties_button.clicked.connect(lambda: self._send_command("duty"))
         self.duty_controls.extend((self.send_all_duties_button, self.read_duties_button))
-        row4.addWidget(self.send_all_duties_button)
-        row4.addWidget(self.read_duties_button)
+        maneuver_row.addWidget(self.send_all_duties_button)
+        maneuver_row.addWidget(self.read_duties_button)
+        outer.addLayout(maneuver_row)
         row4.addStretch(1)
         outer.addLayout(row4)
         return frame
@@ -967,17 +1004,24 @@ class MainWindow(QtWidgets.QMainWindow):
         bar.addSpacing(8)
         bar.addWidget(self.autoscale_check)
         bar.addWidget(self.follow_check)
-        bar.addWidget(self.smooth_check)
-        bar.addWidget(self.zoom_in_button)
-        bar.addWidget(self.zoom_out_button)
-        bar.addWidget(self.reset_view_button)
         bar.addStretch(1)
-        bar.addWidget(self.pause_button)
-        bar.addWidget(self.clear_button)
-        bar.addWidget(self.export_button)
-        bar.addSpacing(8)
-        bar.addWidget(self.raw_check)
         layout.addLayout(bar)
+
+        actions = QtWidgets.QHBoxLayout()
+        actions.setSpacing(6)
+        for widget in (self.zoom_in_button, self.zoom_out_button,
+                       self.reset_view_button, self.pause_button,
+                       self.clear_button):
+            actions.addWidget(widget)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        output_bar = QtWidgets.QHBoxLayout()
+        output_bar.addWidget(self.export_button)
+        output_bar.addWidget(self.raw_check)
+        output_bar.addWidget(self.smooth_check)
+        output_bar.addStretch(1)
+        layout.addLayout(output_bar)
 
         # plot
         self.plot = PlotArea()
@@ -1096,6 +1140,8 @@ class MainWindow(QtWidgets.QMainWindow):
         source.finished.connect(self._on_worker_finished)
         self._worker = source
         self._conn_state = "connecting"
+        self.robot.connection(False)
+        self.motion_panel.refresh()
         self._apply_connection_ui()
         self._update_status()
         source.start()
@@ -1119,14 +1165,21 @@ class MainWindow(QtWidgets.QMainWindow):
             worker.deleteLater()
             self._log_system("Disconnected")
         self._conn_state = "disconnected"
+        self.robot.connection(False)
+        self.motion_panel.refresh()
         self._apply_connection_ui()
         self._update_status()
 
     def _on_opened(self, name: str) -> None:
         self._conn_state = "connected"
+        self.robot.connection(True)
+        self.motion_panel.refresh()
         self._log_system(f"Connected to {name}")
         self._apply_connection_ui()
         self._update_status()
+        if isinstance(self._worker, SerialReader):
+            self._send_command("duty")
+            self._send_command("limit")
 
     def _on_error(self, message: str, was_open: bool) -> None:
         self._log_system(message)
@@ -1140,6 +1193,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._worker = None
         self._conn_state = "disconnected"
+        self.robot.connection(False)
+        self.motion_panel.refresh()
         worker.deleteLater()
         self._apply_connection_ui()
         self._update_status()
@@ -1201,10 +1256,13 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
 
         self._enqueue_console(f"[TX] {command}")
+        self.robot.sent(command)
+        self.motion_panel.refresh()
         self.statusBar().showMessage(f"Sent: {command}", 3000)
         return True
 
     def _update_status(self) -> None:
+        self.motion_panel.refresh()
         if self._conn_state == "disconnected":
             color, text = COLOR_RED, "Disconnected"
         elif self._conn_state == "connecting":
@@ -1228,11 +1286,17 @@ class MainWindow(QtWidgets.QMainWindow):
         got_sample = False
         for line in lines:
             self._enqueue_console(line)
+            reboot = self.robot.ingest(line)
+            if reboot:
+                self._log_system("Firmware timestamp reset; motion state UNKNOWN")
             duty_match = DUTIES_RE.search(line)
             if duty_match is not None:
                 for wheel in ("fl", "fr", "rl", "rr"):
                     percent = min(100, int(duty_match[wheel]))
                     self.duty_spins[wheel].setValue(percent / 100.0)
+            if "duty updated:" in line.lower():
+                for wheel, percent in self.robot.duties.items():
+                    self.duty_spins[wheel.lower()].setValue(percent / 100.0)
             try:
                 sample = parse_encoder_line(line, self._builder)
             except Exception as exc:  # noqa: BLE001 - never crash on bad data
@@ -1241,7 +1305,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if sample is None:
                 continue
             self._append_sample(sample)
+            self.robot.encoder(sample.rl_speed, sample.rr_speed)
             got_sample = True
+
+        self.motion_panel.refresh()
 
         if got_sample and self._latest is not None:
             sample = self._latest

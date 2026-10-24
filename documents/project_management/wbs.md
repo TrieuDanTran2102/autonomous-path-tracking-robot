@@ -21,11 +21,22 @@
   - Lắp module lên khung mua sẵn, cố định dây và marker.
   - **Output:** xe cấp nguồn an toàn, không sụt áp/reset khi motor khởi động.
 - 2.2 Điều khiển hở bốn motor
-  - Gán pin PWM/direction/enable.
-  - Chạy riêng từng motor ở PWM thấp, kiểm tra nhiệt và dòng.
-  - Chuẩn hóa chiều dương: lệnh dương làm cả bốn bánh đẩy xe về trước.
-  - Thử STOP, E-stop và khởi động lại.
-  - **Output:** điều khiển độc lập bốn motor, chiều dương nhất quán.
+  - [x] Gán pin PWM/direction/enable cho bốn motor trong firmware.
+  - [ ] Chạy riêng từng motor ở PWM thấp, đo nhiệt và dòng trên xe thật.
+  - [x] Chuẩn hóa chiều dương của bốn motor (đã tích trong checklist hiện tại; cần giữ kết quả thử xe để đối chiếu).
+  - [x] Ghép hai motor bên trái thành một nhóm điều khiển (`start group left`).
+  - [x] Ghép hai motor bên phải thành một nhóm điều khiển (`start group right`).
+  - [x] Kiểm tra lệnh tiến (`forward`; đã tích trong checklist hiện tại, có kiểm tra bằng HAL giả).
+  - [x] Kiểm tra lệnh lùi (`reverse`; đã tích trong checklist hiện tại, có kiểm tra bằng HAL giả).
+  - [ ] Kiểm tra rẽ cong trái và phải trên xe thật (`turn left`, `turn right` đã có trong firmware).
+  - [ ] Kiểm tra xoay tại chỗ trên xe thật (`rotate left`, `rotate right` đã có trong firmware).
+  - [ ] Xác định PWM nhỏ nhất để từng motor bắt đầu quay bằng phép đo thực tế.
+  - [x] Giới hạn PWM tối đa cho giai đoạn thử nghiệm (`limit 0..100`); HAL giả xác nhận PWM không vượt trần và giảm trần có hiệu lực ngay.
+  - [x] Bổ sung ramp tăng/giảm PWM khi khởi động, đổi tốc độ và dừng thường; HAL giả xác nhận đảo chiều đi qua 0 và `stop` dừng ngay.
+  - [x] Tách API và trạng thái chân cho `coast`, `brake`, `stop`/nSLEEP; đã kiểm tra bằng HAL giả.
+  - [ ] Đo PWM đầu ra, dòng, nhiệt và quãng dừng trên cả bốn bánh; xác nhận coast/brake và STOP/E-stop trên xe thật.
+  - **Quy ước:** các mục tích thêm theo mã và HAL giả là hoàn thành ở mức firmware; kết quả thử trên xe thật được ghi riêng ở các mục chưa tích. Hai mục tiến/lùi và chiều dương giữ trạng thái đã tích trong checklist người dùng cung cấp.
+  - **Output:** điều khiển độc lập bốn motor đúng chiều; PWM thử nghiệm không vượt giới hạn, duty tăng/giảm theo ramp, coast/brake và dừng khẩn cấp hoạt động đúng sau khi xác nhận trên xe thật.
 
 ## 3. Encoder và PID tốc độ
 

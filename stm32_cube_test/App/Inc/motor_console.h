@@ -6,7 +6,7 @@
 /*
  * Simple human-operated console on the debug UART.
  * Commands include individual wheels, left/right groups, all-wheel movement,
- * runtime duty adjustment, stop, and help.
+ * turn/rotate maneuvers, runtime duty adjustment, stop, and help.
  */
 void motor_console_init(UART_HandleTypeDef *uart);
 void motor_console_process(uint32_t now_ms);
