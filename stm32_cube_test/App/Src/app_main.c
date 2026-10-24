@@ -24,6 +24,15 @@ void app_init(void)
         Error_Handler();
     }
 
+    /* Measured with two 10-wheel-revolution trials (TIM encoder in x4 mode). */
+    if ((encoder_set_counts_per_wheel_rev(MOTOR_REAR_LEFT, 2142.0F) != 0) ||
+        (encoder_set_counts_per_wheel_rev(MOTOR_REAR_RIGHT, 2142.0F) != 0) ||
+        (encoder_set_wheel_diameter_m(0.065F) != 0))
+    {
+        system_error_raise(SYSTEM_ERROR_ENCODER_INIT);
+        Error_Handler();
+    }
+
     /* Motors on the left side are physically mirrored relative to the right side. */
     motor_control_set_inverted(MOTOR_FRONT_LEFT, 1);
     motor_control_set_inverted(MOTOR_REAR_LEFT, 1);

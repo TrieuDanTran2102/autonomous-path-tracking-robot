@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-#define DEBUG_LOG_BUFFER_SIZE 192U
+#define DEBUG_LOG_BUFFER_SIZE 384U
 #define DEBUG_LOG_TX_TIMEOUT_MS 20U
 
 static UART_HandleTypeDef *debug_uart;

@@ -13,7 +13,9 @@ typedef struct
     int64_t total;
     float counts_per_rev;
     float rpm;
+    float filtered_rpm;
     uint8_t inverted;
+    uint8_t filter_initialized;
 } encoder_state_t;
 
 static encoder_state_t rear_left;
@@ -40,6 +42,8 @@ int encoder_init(void)
     rear_left.delta = rear_right.delta = 0;
     rear_left.total = rear_right.total = 0;
     rear_left.rpm = rear_right.rpm = 0.0F;
+    rear_left.filtered_rpm = rear_right.filtered_rpm = 0.0F;
+    rear_left.filter_initialized = rear_right.filter_initialized = 0U;
 
     if (HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL) != HAL_OK ||
         HAL_TIM_Encoder_Start(&htim4, TIM_CHANNEL_ALL) != HAL_OK) return -1;
@@ -115,5 +119,49 @@ float encoder_get_rpm(motor_id_t motor)
 float encoder_get_speed_mps(motor_id_t motor)
 {
     /* wheel_diameter_m and CPR must be set before this is meaningful. */
-    return encoder_get_rpm(motor) * (3.14159265F * wheel_diameter_m / 60.0F);
+    return encoder_rpm_to_speed_mps(encoder_get_rpm(motor));
+}
+
+float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s)
+{
+    encoder_state_t *state = state_for(motor);
+    if ((state == 0) || !isfinite(dt_s) || (dt_s <= 0.0F) ||
+        !isfinite(state->counts_per_rev) || (state->counts_per_rev <= 0.0F))
+        return 0.0F;
+    return ((float)counts * 60.0F) / (state->counts_per_rev * dt_s);
+}
+
+float encoder_counts_to_speed_mps(motor_id_t motor, int32_t counts, float dt_s)
+{
+    return encoder_rpm_to_speed_mps(encoder_counts_to_rpm(motor, counts, dt_s));
+}
+
+float encoder_filter_rpm(motor_id_t motor, float raw_rpm)
+{
+    encoder_state_t *state = state_for(motor);
+    if ((state == 0) || !isfinite(raw_rpm)) return 0.0F;
+    if (state->filter_initialized == 0U)
+    {
+        state->filtered_rpm = raw_rpm;
+        state->filter_initialized = 1U;
+    }
+    else
+    {
+        state->filtered_rpm += ENCODER_SPEED_EMA_ALPHA *
+                               (raw_rpm - state->filtered_rpm);
+    }
+    return state->filtered_rpm;
+}
+
+float encoder_rpm_to_rad_s(float rpm)
+{
+    if (!isfinite(rpm)) return 0.0F;
+    return rpm * (2.0F * 3.14159265F / 60.0F);
+}
+
+float encoder_rpm_to_speed_mps(float rpm)
+{
+    if (!isfinite(rpm) || !isfinite(wheel_diameter_m) ||
+        (wheel_diameter_m <= 0.0F)) return 0.0F;
+    return rpm * (3.14159265F * wheel_diameter_m / 60.0F);
 }

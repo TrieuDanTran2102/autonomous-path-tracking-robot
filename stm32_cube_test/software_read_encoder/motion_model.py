@@ -73,6 +73,8 @@ class RobotState:
     pending_since: float = 0.0
     last_encoder_at: float | None = None
     encoder_speeds: dict[str, float] = field(default_factory=dict)
+    encoder_rpm: dict[str, float] = field(default_factory=dict)
+    encoder_speed_mps: dict[str, float] = field(default_factory=dict)
     last_fw_timestamp: int | None = None
     ramp_start_effective: dict[str, float] = field(default_factory=dict)
     ramp_started_at: float = 0.0
@@ -82,6 +84,8 @@ class RobotState:
         self.mode = "stop"
         self.pending = None
         self.encoder_speeds.clear()
+        self.encoder_rpm.clear()
+        self.encoder_speed_mps.clear()
         self.last_encoder_at = None
         self.last_fw_timestamp = None
         self.pwm_limit = 100
@@ -106,6 +110,8 @@ class RobotState:
                 self.mode = "stop"
                 self.pending = None
                 self.encoder_speeds.clear()
+                self.encoder_rpm.clear()
+                self.encoder_speed_mps.clear()
                 self.last_encoder_at = None
                 self.pwm_limit = 100
                 self.ramp_start_effective.clear()
@@ -150,8 +156,13 @@ class RobotState:
                 self.status = "RAMPING TO STOP" if mode == "ramp stop" else "LIVE"
         return reboot
 
-    def encoder(self, rl_speed: float, rr_speed: float, now: float | None = None) -> None:
+    def encoder(self, rl_speed: float, rr_speed: float,
+                now: float | None = None, *,
+                rl_rpm: float = 0.0, rr_rpm: float = 0.0,
+                rl_speed_mps: float = 0.0, rr_speed_mps: float = 0.0) -> None:
         self.encoder_speeds = {"RL": rl_speed, "RR": rr_speed}
+        self.encoder_rpm = {"RL": rl_rpm, "RR": rr_rpm}
+        self.encoder_speed_mps = {"RL": rl_speed_mps, "RR": rr_speed_mps}
         self.last_encoder_at = time.monotonic() if now is None else now
 
     def tick(self, now: float | None = None) -> None:

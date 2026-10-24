@@ -45,11 +45,19 @@ Lỗi thường gặp: *Permission denied* hoặc *Access is denied* nghĩa là 
 ## 4. Log được phân tích
 
 ```text
-[      8781] INFO: encoder rear: RL total=95, period=18; RR total=1517, period=894
+[      8781] INFO: encoder rear: RL total=95, period=18, rpm_x100=504, rpm_ema_x100=420, rad_s_x1000=528, rad_s_ema_x1000=440, speed_mm_s=17, speed_ema_mm_s=14; RR total=1517, period=894, ...
 ```
 
 - Số trong `[...]` là timestamp firmware (ms), dùng làm trục thời gian.
 - `total`: tổng số count tích lũy. `period`: số count phát sinh trong chu kỳ log (có dấu, âm là quay ngược).
+- `rpm_x100`/`rpm_ema_x100`: raw/EMA RPM nhân 100.
+- `rad_s_x1000`/`rad_s_ema_x1000`: raw/EMA rad/s nhân 1000.
+- `speed_mm_s`/`speed_ema_mm_s`: raw/EMA tốc độ vành bánh theo mm/s; GUI chia 1000 để hiển thị m/s.
+- Firmware phát hai channel mỗi 100 ms ngay cả khi chưa gửi command hoặc đang `stop`. Quay RL/RR
+  bằng tay sẽ cập nhật card counts/s, `total` và đồ thị mà không cần chạy motor.
+- Firmware hiện gửi cùng định dạng hai channel khi chạy `start`, `start left`, `start right`
+  hoặc một group. GUI vẫn đọc được log firmware cũ dạng `encoder left/right: total=..., delta=...`;
+  với dạng cũ, mẫu đầu tiên dùng làm mốc và tốc độ bắt đầu cập nhật từ mẫu kế tiếp.
 - Log `command accepted: ...`, `duty updated: fl=96%` và `duties: FL=96%, FR=100%, RL=96%, RR=100%`
   đồng bộ mô hình xe và các ô duty. Dòng bị cắt hoặc ký tự rác được bỏ qua.
 
@@ -58,9 +66,15 @@ Lỗi thường gặp: *Permission denied* hoặc *Access is denied* nghĩa là 
 | Chỉ số | Công thức |
 |---|---|
 | Tốc độ (counts/s) | `period * 1000 / (timestamp_hiện_tại - timestamp_trước)` |
+| RPM | `counts/s * 60 / 2142` |
+| rad/s | `RPM * 2 * pi / 60` |
+| Tốc độ bánh (m/s) | `RPM * pi * 0.065 / 60` |
+| EMA firmware | `filtered = filtered + 0.20 * (raw - filtered)` |
 | Tốc độ dự phòng | `period * 10` (tương đương chu kỳ 100 ms), dùng cho mẫu đầu tiên, khi timestamp trùng nhau hoặc khoảng cách quá lớn (> 10 s) |
 | Difference | `RL_speed - RR_speed` (counts/s) |
 | Speed mismatch % | `abs(RL - RR) / max(abs(RL), abs(RR), 1) * 100` |
+
+Firmware hiện dùng `2142 count/vòng` và đường kính ngoài bánh `65 mm`. GUI ưu tiên raw/EMA RPM, rad/s và m/s có trong log UART mới; nếu mở log cũ, GUI tự suy ra và mô phỏng EMA bằng `alpha=0.20`. Tốc độ m/s là tốc độ tiếp tuyến của bánh, có thể khác tốc độ thật của thân xe khi bánh trượt hoặc lốp biến dạng dưới tải.
 
 Trạng thái mismatch: **OK** (xanh) nếu ≤ 5%, **WARN** (vàng) nếu > 5% và ≤ 10%, **HIGH** (đỏ) nếu > 10%.
 
@@ -81,8 +95,11 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
 - Checkbox **RL** và **RR** ở khung bên trái bật hoặc tắt từng đường.
 - **Crosshair**: rê chuột lên đồ thị để xem timestamp, tốc độ RL, RR và chênh lệch tại mẫu gần nhất.
 - **Pause / Resume**: khi Pause, UART vẫn được đọc và dữ liệu vẫn được lưu (CSV vẫn đầy đủ), chỉ có **đồ thị bị đóng băng** tại thời điểm bấm. Các ô số liệu bên trái vẫn cập nhật. Bấm Resume để quay lại dữ liệu trực tiếp.
-- **ROBOT MOTION**: mô hình vẫn cập nhật live khi đồ thị Pause. Kéo thanh chia ngang để đổi kích thước mô hình và đồ thị. Mỗi bánh có tên, chiều quay, duty đặt và duty hiệu dụng; RL/RR có counts/s đo được, FL/FR gắn nhãn `ESTIMATED`.
-- **Clear**: xóa dữ liệu đồ thị và đặt lại thống kê.
+- **CHANNELS**: mỗi card RL/RR hiển thị counts/s và ba cặp `raw / EMA`: RPM, rad/s, m/s; ngoài ra còn có period và total.
+- **ROBOT MOTION**: mô hình vẫn cập nhật live khi đồ thị Pause và dùng giá trị EMA để số hiển thị ổn định. Kéo thanh chia ngang để đổi kích thước mô hình và đồ thị. FL/FR vẫn gắn nhãn `ESTIMATED`.
+- **Clear** (hoặc gõ `clear` trong ô Command): bắt đầu một phiên đo mới bằng cách xóa dữ liệu
+  đồ thị, các dòng đang chờ xuất CSV, thống kê và Raw UART log. Lệnh này chỉ tác động trong
+  GUI, không gửi xuống STM32 và không xóa file CSV đã lưu trên ổ đĩa.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng (200 dòng gần nhất, tự cuộn).
 
 Bộ nhớ được giới hạn: chỉ giữ tối đa **10 phút** dữ liệu gần nhất.
@@ -92,9 +109,25 @@ Bộ nhớ được giới hạn: chỉ giữ tối đa **10 phút** dữ liệu
 Bấm **Export CSV**, chọn nơi lưu. File chứa toàn bộ dữ liệu đang giữ trong bộ nhớ (tối đa 10 phút gần nhất) với các cột:
 
 ```text
-timestamp_ms, time_s, rl_total, rl_period, rl_speed_counts_s,
-rr_total, rr_period, rr_speed_counts_s, difference_counts_s, mismatch_percent
+timestamp_ms, time_s, capture_time_s, mode, pwm_limit_pct,
+fl_duty_pct, fr_duty_pct, rl_duty_pct, rr_duty_pct,
+fl_target_pct, fr_target_pct, rl_target_pct, rr_target_pct,
+rl_total, rl_period, rl_speed_counts_s,
+rl_rpm_raw, rl_rpm_filtered, rl_rad_s_raw, rl_rad_s_filtered,
+rl_speed_m_s_raw, rl_speed_m_s_filtered,
+rr_total, rr_period, rr_speed_counts_s,
+rr_rpm_raw, rr_rpm_filtered, rr_rad_s_raw, rr_rad_s_filtered,
+rr_speed_m_s_raw, rr_speed_m_s_filtered,
+difference_counts_s, mismatch_percent
 ```
+
+- `capture_time_s` bắt đầu từ `0` sau mỗi lần Clear.
+- `*_duty_pct` là duty đã được STM32 xác nhận và lưu cho bánh đó.
+- `*_target_pct` là lệnh hiệu dụng có dấu sau khi xét chế độ chạy, hệ số rẽ và `pwm_limit`;
+  giá trị dương là tiến, âm là lùi, `0` là bánh không được điều khiển trong chế độ đó.
+- Mỗi dòng encoder giữ một ảnh chụp cấu hình đang có tại timestamp tương ứng. Khi thay duty,
+  các mẫu sau dòng ACK `duty updated` sẽ mang giá trị mới.
+- Các cột `*_raw` và `*_filtered` cùng timestamp cho phép đo độ nhiễu và độ trễ do EMA.
 
 ## 8. Xử lý sự cố
 
@@ -106,11 +139,11 @@ rr_total, rr_period, rr_speed_counts_s, difference_counts_s, mismatch_percent
 
 - Bấm lệnh chỉ tạo trạng thái `COMMAND PENDING`. Mô hình đổi chế độ sau khi firmware gửi `INFO: command accepted: ...`. Sau 1 giây không có ACK, panel báo `NO ACK` và giữ chế độ đã xác nhận trước đó.
 - Khi mất COM, panel báo `DISCONNECTED` và dừng mô phỏng. Firmware reset (timestamp giảm) đưa mô hình về `UNKNOWN / WAITING`, chờ lệnh mới.
-- RL/RR dùng tốc độ đo `counts/s` nếu mẫu encoder mới trong 1 giây. Quá hạn sẽ báo `STALE / NO SENSOR DATA` và hiệu ứng quay trở về ước lượng theo lệnh. FL/FR luôn là ước lượng. Nét bánh đứt biểu thị ước lượng; RL/RR có dữ liệu mới dùng nét liền.
+- RL/RR dùng RPM và m/s đo được nếu mẫu encoder mới trong 1 giây. Quá hạn sẽ báo `STALE / NO SENSOR DATA` và hiệu ứng quay trở về ước lượng theo lệnh. FL/FR luôn là ước lượng. Nét bánh đứt biểu thị ước lượng; RL/RR có dữ liệu mới dùng nét liền.
 - `turn left/right` áp hệ số 80% cho cặp bánh trong, `rotate left/right` cho hai phía quay ngược nhau. Giá trị hiển thị dạng có dấu trong `Commanded wheel state`: dương là tiến, âm là lùi.
 - Có thể gõ `limit 30` để giới hạn PWM thử nghiệm ở 30%, `limit` để đọc và `limit 100` để trả về trần 100%. Firmware kẹp PWM thực tế ngay khi giảm trần. Panel hiển thị duty đích sau trần giới hạn; trong lúc ramp, PWM thực tế còn đang thay đổi và không được đo trực tiếp trên GUI.
 - `ramp stop` giảm duty dần về 0 rồi coast; `coast` thả trôi ngay; `brake` phanh điện ngay; `stop` tắt driver ngay bằng `nSLEEP`. Panel nhận ACK và log `ramp stop complete; coast` để cập nhật chế độ.
-- Độ nhanh của nan hoa là hiệu ứng minh họa, không phải RPM hay km/h. Chưa biết số count mỗi vòng bánh nên ứng dụng không suy ra các đơn vị đó. CSV và đồ thị vẫn giữ giá trị encoder thô.
+- Độ nhanh của nan hoa là hiệu ứng minh họa; số RPM và m/s dạng chữ dùng giá trị EMA từ encoder. Đồ thị vẫn dùng counts/s và checkbox **Smooth** vẫn chỉ làm mượt hình vẽ, không thay đổi EMA firmware hoặc dữ liệu CSV.
 - `--demo` tự chạy mỗi chế độ khoảng 3 giây theo thứ tự ở mục 2; không cần bo mạch.
 
 Kiểm tra parser: `python -m unittest test_motion_model.py` trong thư mục `software_read_encoder`.

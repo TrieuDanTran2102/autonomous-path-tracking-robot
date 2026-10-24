@@ -19,8 +19,8 @@
  */
 #define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.96F
 #define MOTOR_CONSOLE_DUTY_FRONT_RIGHT  1.00F
-#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.96F
-#define MOTOR_CONSOLE_DUTY_REAR_RIGHT   1.00F
+#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.97F
+#define MOTOR_CONSOLE_DUTY_REAR_RIGHT   0.98F
 
 typedef enum
 {
@@ -48,6 +48,7 @@ static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
 static uint32_t console_line_length;
 static uint32_t next_report_ms;
+static uint32_t previous_report_ms;
 static int64_t previous_left_total;
 static int64_t previous_right_total;
 static float duty_front_left;
@@ -58,6 +59,12 @@ static float duty_rear_right;
 static unsigned long duty_percent(float duty)
 {
     return (unsigned long)((duty * 100.0F) + 0.5F);
+}
+
+static long scaled_long(float value, float scale)
+{
+    float scaled = value * scale;
+    return (long)(scaled + ((scaled >= 0.0F) ? 0.5F : -0.5F));
 }
 
 static void print_duties(void)
@@ -404,51 +411,70 @@ static void apply_motor_command(void)
 
 static void report_encoder(uint32_t now_ms)
 {
-    if ((console_mode == MOTOR_CONSOLE_STOPPED) ||
-        (console_mode == MOTOR_CONSOLE_COAST) ||
-        (console_mode == MOTOR_CONSOLE_BRAKE) ||
-        ((int32_t)(now_ms - next_report_ms) < 0)) return;
+    int64_t left_total;
+    int64_t right_total;
+    int32_t left_period_counts;
+    int32_t right_period_counts;
+    uint32_t report_dt_ms;
+    float report_dt_s;
+    float left_rpm;
+    float right_rpm;
+    float left_rpm_ema;
+    float right_rpm_ema;
+    float left_rad_s;
+    float right_rad_s;
+    float left_rad_s_ema;
+    float right_rad_s_ema;
+    float left_speed_mps;
+    float right_speed_mps;
+    float left_speed_mps_ema;
+    float right_speed_mps_ema;
+
+    if ((int32_t)(now_ms - next_report_ms) < 0) return;
     next_report_ms = now_ms + MOTOR_CONSOLE_REPORT_PERIOD_MS;
 
-    if ((console_mode == MOTOR_CONSOLE_REAR_BOTH) ||
-        (console_mode == MOTOR_CONSOLE_ALL_FORWARD) ||
-        (console_mode == MOTOR_CONSOLE_ALL_REVERSE) ||
-        (console_mode == MOTOR_CONSOLE_TURN_LEFT) ||
-        (console_mode == MOTOR_CONSOLE_TURN_RIGHT) ||
-        (console_mode == MOTOR_CONSOLE_ROTATE_LEFT) ||
-        (console_mode == MOTOR_CONSOLE_ROTATE_RIGHT) ||
-        (console_mode == MOTOR_CONSOLE_RAMP_STOP))
-    {
-        int64_t left_total = encoder_get_total_counts(MOTOR_REAR_LEFT);
-        int64_t right_total = encoder_get_total_counts(MOTOR_REAR_RIGHT);
-        int32_t left_period_counts = (int32_t)(left_total - previous_left_total);
-        int32_t right_period_counts = (int32_t)(right_total - previous_right_total);
+    /* Stream both rear encoders continuously, including while all motors are
+     * stopped. This supports manual wheel rotation and keeps the GUI channels
+     * live without requiring a motor command. */
+    left_total = encoder_get_total_counts(MOTOR_REAR_LEFT);
+    right_total = encoder_get_total_counts(MOTOR_REAR_RIGHT);
+    left_period_counts = (int32_t)(left_total - previous_left_total);
+    right_period_counts = (int32_t)(right_total - previous_right_total);
 
-        previous_left_total = left_total;
-        previous_right_total = right_total;
-        (void)DEBUG_LOG_INFO(
-            "encoder rear: RL total=%ld, period=%ld; RR total=%ld, period=%ld",
-            (long)left_total, (long)left_period_counts,
-            (long)right_total, (long)right_period_counts);
-    }
-    else if ((console_mode == MOTOR_CONSOLE_REAR_LEFT) ||
-             (console_mode == MOTOR_CONSOLE_GROUP_LEFT))
-    {
-        (void)DEBUG_LOG_INFO("encoder left: total=%ld, delta=%ld",
-                             (long)encoder_get_total_counts(MOTOR_REAR_LEFT),
-                             (long)encoder_get_delta_counts(MOTOR_REAR_LEFT));
-    }
-    else if ((console_mode == MOTOR_CONSOLE_REAR_RIGHT) ||
-             (console_mode == MOTOR_CONSOLE_GROUP_RIGHT))
-    {
-        (void)DEBUG_LOG_INFO("encoder right: total=%ld, delta=%ld",
-                             (long)encoder_get_total_counts(MOTOR_REAR_RIGHT),
-                             (long)encoder_get_delta_counts(MOTOR_REAR_RIGHT));
-    }
-    else
-    {
-        (void)DEBUG_LOG_INFO("front wheel is running; no encoder is configured for this wheel");
-    }
+    report_dt_ms = (previous_report_ms != 0U)
+        ? (uint32_t)(now_ms - previous_report_ms)
+        : MOTOR_CONSOLE_REPORT_PERIOD_MS;
+    if (report_dt_ms == 0U) report_dt_ms = MOTOR_CONSOLE_REPORT_PERIOD_MS;
+    report_dt_s = (float)report_dt_ms * 0.001F;
+    left_rpm = encoder_counts_to_rpm(MOTOR_REAR_LEFT, left_period_counts, report_dt_s);
+    right_rpm = encoder_counts_to_rpm(MOTOR_REAR_RIGHT, right_period_counts, report_dt_s);
+    left_rpm_ema = encoder_filter_rpm(MOTOR_REAR_LEFT, left_rpm);
+    right_rpm_ema = encoder_filter_rpm(MOTOR_REAR_RIGHT, right_rpm);
+    left_rad_s = encoder_rpm_to_rad_s(left_rpm);
+    right_rad_s = encoder_rpm_to_rad_s(right_rpm);
+    left_rad_s_ema = encoder_rpm_to_rad_s(left_rpm_ema);
+    right_rad_s_ema = encoder_rpm_to_rad_s(right_rpm_ema);
+    left_speed_mps = encoder_rpm_to_speed_mps(left_rpm);
+    right_speed_mps = encoder_rpm_to_speed_mps(right_rpm);
+    left_speed_mps_ema = encoder_rpm_to_speed_mps(left_rpm_ema);
+    right_speed_mps_ema = encoder_rpm_to_speed_mps(right_rpm_ema);
+
+    previous_left_total = left_total;
+    previous_right_total = right_total;
+    previous_report_ms = now_ms;
+    (void)DEBUG_LOG_INFO(
+        "encoder rear: RL total=%ld, period=%ld, rpm_x100=%ld, rpm_ema_x100=%ld, "
+        "rad_s_x1000=%ld, rad_s_ema_x1000=%ld, speed_mm_s=%ld, speed_ema_mm_s=%ld; "
+        "RR total=%ld, period=%ld, rpm_x100=%ld, rpm_ema_x100=%ld, "
+        "rad_s_x1000=%ld, rad_s_ema_x1000=%ld, speed_mm_s=%ld, speed_ema_mm_s=%ld",
+        (long)left_total, (long)left_period_counts,
+        scaled_long(left_rpm, 100.0F), scaled_long(left_rpm_ema, 100.0F),
+        scaled_long(left_rad_s, 1000.0F), scaled_long(left_rad_s_ema, 1000.0F),
+        scaled_long(left_speed_mps, 1000.0F), scaled_long(left_speed_mps_ema, 1000.0F),
+        (long)right_total, (long)right_period_counts,
+        scaled_long(right_rpm, 100.0F), scaled_long(right_rpm_ema, 100.0F),
+        scaled_long(right_rad_s, 1000.0F), scaled_long(right_rad_s_ema, 1000.0F),
+        scaled_long(right_speed_mps, 1000.0F), scaled_long(right_speed_mps_ema, 1000.0F));
 }
 
 void motor_console_init(UART_HandleTypeDef *uart)
@@ -461,6 +487,7 @@ void motor_console_init(UART_HandleTypeDef *uart)
     duty_rear_right = MOTOR_CONSOLE_DUTY_REAR_RIGHT;
     console_line_length = 0U;
     next_report_ms = 0U;
+    previous_report_ms = 0U;
     (void)DEBUG_LOG_INFO("motor console ready; type help");
 }
 
