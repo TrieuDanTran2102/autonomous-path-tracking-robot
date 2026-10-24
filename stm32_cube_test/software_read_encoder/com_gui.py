@@ -1,0 +1,1581 @@
+#!/usr/bin/env python3
+"""STM32 Rear Wheel Encoder Monitor.
+
+Desktop app that reads the STM32 UART log and plots the real-time speed of the
+two rear encoders (REAR_LEFT = RL, REAR_RIGHT = RR) in a Saleae-Logic-like
+dark UI.
+
+Run:
+    python3 com_gui.py                 # real UART (default COM13 @ 921600 8N1)
+    python3 com_gui.py --demo          # simulated data, no hardware needed
+    python3 com_gui.py --port /dev/ttyUSB0 --baud 921600
+
+Log line that is parsed (everything else is ignored):
+    [      8781] INFO: encoder rear: RL total=95, period=18; RR total=1517, period=894
+
+Speed [counts/s] = period * 1000 / (timestamp_now - timestamp_prev)
+(falls back to period * 10, i.e. a 100 ms log period, when no valid previous
+timestamp exists).
+
+Pause behaviour: while paused the UART is still read and every sample is still
+stored (so Export CSV contains everything), but the chart is frozen at the
+moment Pause was pressed. The channel read-outs and counters keep updating.
+Resume jumps the chart back to the live data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import random
+import re
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
+
+import numpy as np
+import pyqtgraph as pg
+import serial
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from serial.tools import list_ports
+
+# --------------------------------------------------------------------------- #
+# Constants
+# --------------------------------------------------------------------------- #
+APP_TITLE = "STM32 Rear Wheel Encoder Monitor"
+
+DEFAULT_PORT = "COM13"
+DEFAULT_BAUD = 921600
+BAUD_CHOICES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
+                1000000, 1500000, 2000000, 3000000]
+
+NOMINAL_LOG_PERIOD_MS = 100.0     # firmware log period, used as fallback
+MAX_VALID_DT_MS = 10_000.0        # larger gaps are treated as "unknown" -> fallback
+RETENTION_S = 600.0               # keep at most 10 minutes of samples
+MAX_SAMPLES = 300_000             # hard safety cap for very fast logs
+TIME_WINDOWS_S = (5, 10, 20, 30, 60)
+DEFAULT_WINDOW_S = 20
+CONSOLE_MAX_LINES = 200
+PLOT_REFRESH_MS = 16              # ~60 fps
+STATUS_REFRESH_MS = 250
+CONSOLE_FLUSH_MS = 100
+STALE_AFTER_S = 3.0               # no encoder line for this long -> "Waiting"
+MAX_LINE_BYTES = 65_536
+SERIAL_EMIT_INTERVAL_S = 0.02
+
+MISMATCH_OK_PCT = 5.0
+MISMATCH_WARN_PCT = 10.0
+DISPLAY_SMOOTHING_ALPHA = 0.30    # display only; CSV and numeric cards stay raw
+
+COLOR_BG = "#0b0d10"
+COLOR_PANEL = "#12161c"
+COLOR_BORDER = "#232a33"
+COLOR_TEXT = "#d7dde5"
+COLOR_MUTED = "#8b97a6"
+COLOR_RL = "#22d3ee"      # cyan
+COLOR_RR = "#ff9f1a"      # orange
+COLOR_GREEN = "#2ecc71"
+COLOR_YELLOW = "#f5c518"
+COLOR_RED = "#e5484d"
+
+LOG_RE = re.compile(
+    r"\[\s*(?P<timestamp>\d+)\]\s+INFO:\s+encoder rear:\s+"
+    r"RL total=(?P<rl_total>-?\d+), period=(?P<rl_period>-?\d+);\s+"
+    r"RR total=(?P<rr_total>-?\d+), period=(?P<rr_period>-?\d+)"
+)
+
+DUTIES_RE = re.compile(
+    r"duties:\s+FL=(?P<fl>\d+)%,\s+FR=(?P<fr>\d+)%,\s+"
+    r"RL=(?P<rl>\d+)%,\s+RR=(?P<rr>\d+)%"
+)
+
+CSV_COLUMNS = [
+    "timestamp_ms", "time_s",
+    "rl_total", "rl_period", "rl_speed_counts_s",
+    "rr_total", "rr_period", "rr_speed_counts_s",
+    "difference_counts_s", "mismatch_percent",
+]
+
+STYLESHEET = f"""
+QWidget {{
+    background-color: {COLOR_BG};
+    color: {COLOR_TEXT};
+    font-family: "Segoe UI", "Inter", "Helvetica Neue", "DejaVu Sans", Arial, sans-serif;
+    font-size: 13px;
+}}
+QLabel {{ background: transparent; }}
+QFrame#panel, QFrame#card {{
+    background-color: {COLOR_PANEL};
+    border: 1px solid {COLOR_BORDER};
+    border-radius: 6px;
+}}
+QLabel#title {{ font-size: 17px; font-weight: 600; letter-spacing: 0.3px; }}
+QLabel#sectionTitle {{ color: {COLOR_MUTED}; font-size: 11px; font-weight: 600; letter-spacing: 1.2px; }}
+QLabel#muted {{ color: {COLOR_MUTED}; }}
+QLabel#mono {{ font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace; }}
+QLabel#statusText {{ font-weight: 600; }}
+QPushButton {{
+    background-color: #1a2029; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 5px 14px; color: {COLOR_TEXT};
+}}
+QPushButton:hover {{ background-color: #222b36; border-color: #3a4757; }}
+QPushButton:pressed {{ background-color: #10151b; }}
+QPushButton:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
+QPushButton[role="connect"] {{ background-color: #1565c0; border-color: #1e7be0; color: white; font-weight: 600; }}
+QPushButton[role="connect"]:hover {{ background-color: #1976d2; }}
+QPushButton[role="disconnect"] {{ background-color: #8e2424; border-color: #b33333; color: white; font-weight: 600; }}
+QPushButton[role="disconnect"]:hover {{ background-color: #a82c2c; }}
+QPushButton[role="pause"]:checked {{ background-color: #7a5b00; border-color: #b58900; color: white; }}
+QComboBox {{
+    background-color: #0f1318; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 4px 8px; min-height: 20px;
+}}
+QComboBox:disabled {{ color: #566170; border-color: #1e252d; }}
+QComboBox::drop-down {{ border: none; width: 20px; }}
+QComboBox QAbstractItemView {{
+    background-color: {COLOR_PANEL}; border: 1px solid #2b3440;
+    selection-background-color: #1f6feb; selection-color: white; outline: none;
+}}
+QDoubleSpinBox {{
+    background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 4px 6px; color: {COLOR_TEXT};
+    font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace;
+}}
+QDoubleSpinBox:focus {{ border-color: #1f6feb; }}
+QDoubleSpinBox:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
+QLineEdit {{
+    background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 5px 8px; color: {COLOR_TEXT};
+    font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace;
+}}
+QLineEdit:focus {{ border-color: #1f6feb; }}
+QLineEdit:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
+QCheckBox {{ spacing: 7px; background: transparent; }}
+QCheckBox::indicator {{
+    width: 14px; height: 14px; border: 1px solid #3a4757; border-radius: 3px; background-color: #0f1318;
+}}
+QCheckBox::indicator:checked {{ background-color: #1f6feb; border-color: #1f6feb; }}
+QPlainTextEdit {{
+    background-color: #07090b; border: 1px solid {COLOR_BORDER}; border-radius: 4px;
+    color: #a9b4c1; font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace; font-size: 12px;
+    selection-background-color: #1f6feb;
+}}
+QSplitter::handle {{ background-color: #151a21; }}
+QStatusBar {{ background-color: #090b0e; color: {COLOR_MUTED}; }}
+QStatusBar::item {{ border: none; }}
+QScrollBar:vertical {{ background: #0b0d10; width: 10px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: #2b3440; border-radius: 5px; min-height: 24px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QToolTip {{ background-color: {COLOR_PANEL}; color: {COLOR_TEXT}; border: 1px solid #2b3440; }}
+"""
+
+
+# --------------------------------------------------------------------------- #
+# Data model + parsing
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True, slots=True)
+class EncoderSample:
+    """One parsed encoder log line with derived speeds."""
+
+    timestamp_ms: int          # raw firmware timestamp
+    time_s: float              # continuous time axis (survives firmware reboot)
+    dt_ms: float               # interval used for the speed computation
+    rl_total: int
+    rl_period: int
+    rl_speed: float            # counts/s
+    rr_total: int
+    rr_period: int
+    rr_speed: float            # counts/s
+    difference: float          # RL - RR, counts/s
+    mismatch_pct: float
+
+
+def mismatch_percent(rl_speed: float, rr_speed: float) -> float:
+    return abs(rl_speed - rr_speed) / max(abs(rl_speed), abs(rr_speed), 1.0) * 100.0
+
+
+def smooth_series(values: np.ndarray, alpha: float) -> np.ndarray:
+    """Return an exponential moving average used only for drawing the curves."""
+    if values.size < 2:
+        return values
+    output = values.copy()
+    for index in range(1, output.size):
+        output[index] = alpha * values[index] + (1.0 - alpha) * output[index - 1]
+    return output
+
+
+class SampleBuilder:
+    """Turns raw parsed numbers into EncoderSample, tracking the previous timestamp."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._prev_ts: int | None = None
+        self._prev_time_ms: float | None = None
+        self._offset_ms: float = 0.0
+
+    def build(self, ts: int, rl_total: int, rl_period: int,
+              rr_total: int, rr_period: int) -> EncoderSample:
+        dt_ms = NOMINAL_LOG_PERIOD_MS
+        if self._prev_ts is not None and self._prev_time_ms is not None:
+            delta = ts - self._prev_ts
+            if delta < 0:
+                # Firmware rebooted: keep the time axis continuous.
+                self._offset_ms = self._prev_time_ms + NOMINAL_LOG_PERIOD_MS - ts
+            elif 0 < delta <= MAX_VALID_DT_MS:
+                dt_ms = float(delta)
+            # delta == 0 or huge gap -> keep nominal period as fallback
+
+        time_ms = ts + self._offset_ms
+        self._prev_ts = ts
+        self._prev_time_ms = time_ms
+
+        rl_speed = rl_period * 1000.0 / dt_ms
+        rr_speed = rr_period * 1000.0 / dt_ms
+        return EncoderSample(
+            timestamp_ms=ts,
+            time_s=time_ms / 1000.0,
+            dt_ms=dt_ms,
+            rl_total=rl_total, rl_period=rl_period, rl_speed=rl_speed,
+            rr_total=rr_total, rr_period=rr_period, rr_speed=rr_speed,
+            difference=rl_speed - rr_speed,
+            mismatch_pct=mismatch_percent(rl_speed, rr_speed),
+        )
+
+
+def parse_encoder_line(line: str, builder: SampleBuilder) -> EncoderSample | None:
+    """Return a sample for a valid encoder line, None for anything else."""
+    match = LOG_RE.search(line)
+    if match is None:
+        return None
+    try:
+        return builder.build(
+            int(match["timestamp"]),
+            int(match["rl_total"]), int(match["rl_period"]),
+            int(match["rr_total"]), int(match["rr_period"]),
+        )
+    except (ValueError, OverflowError):
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# Line sources (run in worker threads, never touch the UI directly)
+# --------------------------------------------------------------------------- #
+class LineSource(QThread):
+    """Base class: emits batches of text lines from some source."""
+
+    lines_received = Signal(list)       # list[str]
+    opened = Signal(str)                # source name (port or "DEMO")
+    error = Signal(str, bool)           # message, was_open_before_error
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._stop_event = threading.Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
+
+    def send_command(self, command: str) -> str | None:
+        """Send a console command; return an error message on failure."""
+        return "This input source does not support sending commands"
+
+
+class SerialReader(LineSource):
+    """Reads a serial port (8N1, no flow control) and splits it into lines."""
+
+    def __init__(self, port: str, baudrate: int,
+                 parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._port = port
+        self._baudrate = baudrate
+        self._serial: serial.Serial | None = None
+        self._serial_lock = threading.Lock()
+
+    def send_command(self, command: str) -> str | None:
+        """Write one CRLF-terminated command without racing the reader."""
+        try:
+            payload = (command + "\r\n").encode("ascii", errors="strict")
+            with self._serial_lock:
+                if self._serial is None or not self._serial.is_open:
+                    return "Serial port is not connected"
+                self._serial.write(payload)
+                self._serial.flush()
+        except (UnicodeEncodeError, serial.SerialException, OSError, ValueError) as exc:
+            return f"Could not send command: {exc}"
+        return None
+
+    def run(self) -> None:
+        try:
+            ser = serial.Serial(
+                port=self._port,
+                baudrate=self._baudrate,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                xonxoff=False, rtscts=False, dsrdtr=False,
+                timeout=0.05,
+            )
+        except (serial.SerialException, OSError, ValueError) as exc:
+            self.error.emit(f"Cannot open {self._port}: {exc}", False)
+            return
+
+        with self._serial_lock:
+            self._serial = ser
+        self.opened.emit(self._port)
+        buf = bytearray()
+        pending: list[str] = []
+        last_emit = time.monotonic()
+        try:
+            try:
+                ser.reset_input_buffer()
+            except (serial.SerialException, OSError):
+                pass
+            while not self.stop_requested():
+                data = ser.read(ser.in_waiting or 1)
+                if data:
+                    buf.extend(data)
+                    while True:
+                        nl = buf.find(b"\n")
+                        if nl < 0:
+                            break
+                        raw = bytes(buf[:nl])
+                        del buf[:nl + 1]
+                        text = raw.decode("utf-8", errors="replace").strip()
+                        if text:
+                            pending.append(text)
+                    if len(buf) > MAX_LINE_BYTES:   # garbage without newline
+                        buf.clear()
+                now = time.monotonic()
+                if pending and now - last_emit >= SERIAL_EMIT_INTERVAL_S:
+                    self.lines_received.emit(pending)
+                    pending = []
+                    last_emit = now
+            if pending:
+                self.lines_received.emit(pending)
+        except (serial.SerialException, OSError, ValueError) as exc:
+            if not self.stop_requested():
+                self.error.emit(f"Serial connection lost: {exc}", True)
+        finally:
+            with self._serial_lock:
+                self._serial = None
+                try:
+                    ser.close()
+                except Exception:  # noqa: BLE001 - closing must never raise
+                    pass
+
+
+class DemoSource(LineSource):
+    """Generates fake log lines in the same format as the firmware."""
+
+    INTERVAL_S = 0.2
+
+    def run(self) -> None:
+        self.opened.emit("DEMO")
+        rng = random.Random()
+        start = time.monotonic()
+        ts0 = 5000
+        prev_ts = ts0
+        rl_total = 0
+        rr_total = 0
+        iteration = 0
+        self.lines_received.emit([
+            f"[{ts0:>10}] INFO: command accepted: start (RL=75%, RR=90%)"
+        ])
+        while not self._stop_event.wait(self.INTERVAL_S):
+            iteration += 1
+            elapsed = time.monotonic() - start
+            ts = int(ts0 + elapsed * 1000)
+            dt = (ts - prev_ts) / 1000.0
+            prev_ts = ts
+
+            ramp = min(1.0, elapsed / 3.0)
+            base = 900.0 * ramp
+            rl_speed = base * (1.0 + 0.03 * math.sin(elapsed * 0.8)) + rng.gauss(0, 14)
+            rr_speed = base * 1.04 * (1.0 + 0.03 * math.sin(elapsed * 0.6 + 1.0)) + rng.gauss(0, 14)
+            rl_period = int(round(rl_speed * dt))
+            rr_period = int(round(rr_speed * dt))
+            rl_total += rl_period
+            rr_total += rr_period
+
+            lines = [
+                f"[{ts:>10}] INFO: encoder rear: RL total={rl_total}, period={rl_period}; "
+                f"RR total={rr_total}, period={rr_period}"
+            ]
+            if iteration % 17 == 0:
+                lines.append(f"[{ts:>10}] INFO: heartbeat ok")
+            if iteration % 41 == 0:
+                lines.append(f"[{ts:>10}] INFO: encoder rear: RL total=")   # truncated line
+            self.lines_received.emit(lines)
+
+
+# --------------------------------------------------------------------------- #
+# Small widgets
+# --------------------------------------------------------------------------- #
+class StatusDot(QtWidgets.QWidget):
+    """Round status indicator with a soft glow."""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color = QtGui.QColor(COLOR_RED)
+        self.setFixedSize(20, 20)
+
+    def set_color(self, color: str) -> None:
+        self._color = QtGui.QColor(color)
+        self.update()
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        center = QtCore.QPointF(self.width() / 2, self.height() / 2)
+        glow = QtGui.QRadialGradient(center, 10)
+        inner = QtGui.QColor(self._color)
+        inner.setAlpha(120)
+        outer = QtGui.QColor(self._color)
+        outer.setAlpha(0)
+        glow.setColorAt(0.0, inner)
+        glow.setColorAt(0.5, inner)
+        glow.setColorAt(1.0, outer)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(center, 10, 10)
+        painter.setBrush(self._color)
+        painter.drawEllipse(center, 5.5, 5.5)
+        painter.end()
+
+
+class ChannelCard(QtWidgets.QFrame):
+    """Saleae-like channel entry: colour bar, enable checkbox, live values."""
+
+    visibility_changed = Signal(bool)
+
+    def __init__(self, code: str, name: str, color: str,
+                 parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setStyleSheet(f"QFrame#card {{ border-left: 4px solid {color}; }}")
+
+        self.checkbox = QtWidgets.QCheckBox(f"{code} \u2014 {name}")
+        self.checkbox.setChecked(True)
+        self.checkbox.setStyleSheet(
+            f"QCheckBox {{ font-weight: 700; color: {color}; }}"
+            f"QCheckBox::indicator:checked {{ background-color: {color}; border-color: {color}; }}"
+        )
+        self.checkbox.toggled.connect(self.visibility_changed)
+
+        self.speed_label = QtWidgets.QLabel("\u2014")
+        self.speed_label.setObjectName("mono")
+        self.speed_label.setStyleSheet(f"font-size: 26px; font-weight: 700; color: {color};")
+        unit = QtWidgets.QLabel("counts/s")
+        unit.setObjectName("muted")
+
+        self.period_label = QtWidgets.QLabel("\u2014")
+        self.period_label.setObjectName("mono")
+        self.total_label = QtWidgets.QLabel("\u2014")
+        self.total_label.setObjectName("mono")
+
+        speed_row = QtWidgets.QHBoxLayout()
+        speed_row.addWidget(self.speed_label)
+        speed_row.addWidget(unit, 0, Qt.AlignmentFlag.AlignBottom)
+        speed_row.addStretch(1)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(2)
+        for row, (caption, value) in enumerate((("Period", self.period_label),
+                                                ("Total", self.total_label))):
+            cap = QtWidgets.QLabel(caption)
+            cap.setObjectName("muted")
+            grid.addWidget(cap, row, 0)
+            grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignRight)
+        grid.setColumnStretch(1, 1)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
+        layout.addWidget(self.checkbox)
+        layout.addLayout(speed_row)
+        layout.addLayout(grid)
+
+    def is_enabled(self) -> bool:
+        return self.checkbox.isChecked()
+
+    def set_values(self, speed: float, period: int, total: int) -> None:
+        self.speed_label.setText(f"{speed:,.1f}")
+        self.period_label.setText(f"{period:,d}")
+        self.total_label.setText(f"{total:,d}")
+
+    def clear_values(self) -> None:
+        for label in (self.speed_label, self.period_label, self.total_label):
+            label.setText("\u2014")
+
+
+class DifferenceCard(QtWidgets.QFrame):
+    """RL - RR difference and speed mismatch with traffic-light status."""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("card")
+
+        title = QtWidgets.QLabel("DIFFERENCE")
+        title.setObjectName("sectionTitle")
+
+        self.diff_label = QtWidgets.QLabel("\u2014")
+        self.diff_label.setObjectName("mono")
+        self.diff_label.setStyleSheet("font-size: 20px; font-weight: 700;")
+        diff_unit = QtWidgets.QLabel("counts/s  (RL \u2212 RR)")
+        diff_unit.setObjectName("muted")
+
+        self.mismatch_label = QtWidgets.QLabel("\u2014")
+        self.mismatch_label.setObjectName("mono")
+        self.mismatch_label.setStyleSheet("font-size: 20px; font-weight: 700;")
+        mismatch_caption = QtWidgets.QLabel("Speed mismatch")
+        mismatch_caption.setObjectName("muted")
+
+        self.status_label = QtWidgets.QLabel("NO DATA")
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint = QtWidgets.QLabel(
+            f"OK \u2264 {MISMATCH_OK_PCT:g}%   \u2022   WARN \u2264 {MISMATCH_WARN_PCT:g}%   \u2022   HIGH > {MISMATCH_WARN_PCT:g}%"
+        )
+        hint.setObjectName("muted")
+        hint.setStyleSheet("font-size: 11px;")
+        self._set_status("NO DATA", COLOR_MUTED)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(3)
+        layout.addWidget(title)
+        layout.addWidget(self.diff_label)
+        layout.addWidget(diff_unit)
+        layout.addSpacing(6)
+        layout.addWidget(mismatch_caption)
+        layout.addWidget(self.mismatch_label)
+        layout.addSpacing(4)
+        layout.addWidget(self.status_label)
+        layout.addWidget(hint)
+
+    def _set_status(self, text: str, color: str) -> None:
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet(
+            f"background-color: {color}; color: #0b0d10; font-weight: 700; "
+            f"border-radius: 4px; padding: 4px;"
+        )
+        self.mismatch_label.setStyleSheet(
+            f"font-size: 20px; font-weight: 700; color: {color if color != COLOR_MUTED else COLOR_TEXT};"
+        )
+
+    def set_values(self, difference: float, mismatch_pct: float) -> None:
+        self.diff_label.setText(f"{difference:+,.1f}")
+        self.mismatch_label.setText(f"{mismatch_pct:.1f} %")
+        if mismatch_pct <= MISMATCH_OK_PCT:
+            self._set_status("OK", COLOR_GREEN)
+        elif mismatch_pct <= MISMATCH_WARN_PCT:
+            self._set_status("WARN", COLOR_YELLOW)
+        else:
+            self._set_status("HIGH", COLOR_RED)
+
+    def clear_values(self) -> None:
+        self.diff_label.setText("\u2014")
+        self.mismatch_label.setText("\u2014")
+        self._set_status("NO DATA", COLOR_MUTED)
+
+
+class DashedGridAxis(pg.AxisItem):
+    """Axis whose long grid lines are drawn dashed (short tick marks stay solid)."""
+
+    def drawPicture(self, p, axisSpec, tickSpecs, textSpecs) -> None:  # noqa: N802
+        try:
+            patched = []
+            for pen, p1, p2 in tickSpecs:
+                length = abs(p2.x() - p1.x()) + abs(p2.y() - p1.y())
+                if length > 30:   # grid line, not a tick mark
+                    pen = QtGui.QPen(pen)
+                    pen.setStyle(Qt.PenStyle.DashLine)
+                patched.append((pen, p1, p2))
+            tickSpecs = patched
+        except Exception:  # noqa: BLE001 - fall back to default drawing
+            pass
+        super().drawPicture(p, axisSpec, tickSpecs, textSpecs)
+
+
+class PlotArea(pg.PlotWidget):
+    """PlotWidget with two overlay labels (empty-state and crosshair read-out)."""
+
+    mouse_left = Signal()
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(
+            parent,
+            axisItems={"bottom": DashedGridAxis("bottom"), "left": DashedGridAxis("left")},
+        )
+        self.empty_label = QtWidgets.QLabel(self)
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.empty_label.setStyleSheet("background: transparent;")
+
+        self.hover_label = QtWidgets.QLabel(self)
+        self.hover_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hover_label.setStyleSheet(
+            "background-color: rgba(11, 13, 16, 215); border: 1px solid #2b3440;"
+            "border-radius: 4px; padding: 6px 8px;"
+        )
+        self.hover_label.hide()
+        self.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj: QtCore.QObject, event: QtCore.QEvent) -> bool:  # noqa: N802
+        if obj is self.viewport() and event.type() == QtCore.QEvent.Type.Leave:
+            self.mouse_left.emit()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # pyqtgraph calls resizeEvent(None) inside its own __init__, before our labels exist.
+        if "empty_label" in self.__dict__ and "hover_label" in self.__dict__:
+            self.empty_label.setGeometry(self.rect())
+            self.hover_label.move(72, 12)
+
+
+# --------------------------------------------------------------------------- #
+# Main window
+# --------------------------------------------------------------------------- #
+def _natural_key(text: str) -> list[object]:
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self, demo: bool, port: str, baud: int) -> None:
+        super().__init__()
+        self.setWindowTitle(APP_TITLE + ("  [DEMO]" if demo else ""))
+        self._demo = demo
+        self._initial_port = port
+        self._initial_baud = baud
+
+        # data state
+        self._builder = SampleBuilder()
+        self._samples: deque[EncoderSample] = deque()
+        self._latest: EncoderSample | None = None
+        self._total_count = 0
+        self._last_data_mono: float | None = None
+        self._dirty = False
+        self._paused = False
+        self._pause_t_end: float | None = None
+        self._vis_samples: list[EncoderSample] = []
+        self._vis_times = np.empty(0)
+        self._follow_target_end: float | None = None
+        self._view_end: float | None = None
+        self._auto_y_range: tuple[float, float] | None = None
+
+        # connection state
+        self._worker: LineSource | None = None
+        self._conn_state = "disconnected"      # disconnected | connecting | connected
+
+        # console state
+        self._console_buffer: deque[str] = deque(maxlen=CONSOLE_MAX_LINES)
+        self._console_pending: list[str] = []
+
+        self._build_ui()
+        self._refresh_ports()
+        self._apply_connection_ui()
+        self._update_status()
+
+        self._plot_timer = QTimer(self)
+        self._plot_timer.timeout.connect(self._on_plot_tick)
+        self._plot_timer.start(PLOT_REFRESH_MS)
+        self._status_timer = QTimer(self)
+        self._status_timer.timeout.connect(self._update_status)
+        self._status_timer.start(STATUS_REFRESH_MS)
+        self._console_timer = QTimer(self)
+        self._console_timer.timeout.connect(self._flush_console)
+        self._console_timer.start(CONSOLE_FLUSH_MS)
+
+        self._refresh_plot()
+
+    # ------------------------------------------------------------------ UI --
+    def _build_ui(self) -> None:
+        central = QtWidgets.QWidget()
+        root = QtWidgets.QVBoxLayout(central)
+        root.setContentsMargins(10, 10, 10, 6)
+        root.setSpacing(8)
+        root.addWidget(self._build_header())
+
+        body = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.addWidget(self._build_left_panel())
+        body.addWidget(self._build_plot_panel())
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+
+        self.console_frame = self._build_console()
+        vertical = QtWidgets.QSplitter(Qt.Orientation.Vertical)
+        vertical.setChildrenCollapsible(False)
+        vertical.addWidget(body)
+        vertical.addWidget(self.console_frame)
+        vertical.setStretchFactor(0, 1)
+        vertical.setStretchFactor(1, 0)
+        vertical.setSizes([660, 150])
+        root.addWidget(vertical, 1)
+
+        self.setCentralWidget(central)
+        self.setStatusBar(QtWidgets.QStatusBar())
+
+    def _build_header(self) -> QtWidgets.QFrame:
+        frame = QtWidgets.QFrame()
+        frame.setObjectName("panel")
+        outer = QtWidgets.QVBoxLayout(frame)
+        outer.setContentsMargins(12, 8, 12, 8)
+        outer.setSpacing(8)
+
+        # row 1: title + status
+        row1 = QtWidgets.QHBoxLayout()
+        title = QtWidgets.QLabel(APP_TITLE)
+        title.setObjectName("title")
+        self.status_dot = StatusDot()
+        self.status_text = QtWidgets.QLabel("Disconnected")
+        self.status_text.setObjectName("statusText")
+        self.count_label = QtWidgets.QLabel("Samples: 0")
+        self.count_label.setObjectName("mono")
+        self.ts_label = QtWidgets.QLabel("FW timestamp: \u2014")
+        self.ts_label.setObjectName("mono")
+        row1.addWidget(title)
+        row1.addStretch(1)
+        row1.addWidget(self.count_label)
+        row1.addSpacing(16)
+        row1.addWidget(self.ts_label)
+        row1.addSpacing(20)
+        row1.addWidget(self.status_dot)
+        row1.addWidget(self.status_text)
+        outer.addLayout(row1)
+
+        # row 2: serial controls
+        row2 = QtWidgets.QHBoxLayout()
+        row2.setSpacing(8)
+        self.port_combo = QtWidgets.QComboBox()
+        self.port_combo.setEditable(True)
+        self.port_combo.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
+        self.port_combo.setMinimumWidth(170)
+        self.port_combo.setToolTip("Serial port (you can also type a port name)")
+        self.baud_combo = QtWidgets.QComboBox()
+        self.baud_combo.setEditable(True)
+        self.baud_combo.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
+        for value in BAUD_CHOICES:
+            self.baud_combo.addItem(str(value))
+        self.baud_combo.setCurrentText(str(self._initial_baud))
+        self.baud_combo.setMinimumWidth(110)
+        self.refresh_button = QtWidgets.QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self._refresh_ports)
+        self.connect_button = QtWidgets.QPushButton("Connect")
+        self.connect_button.setMinimumWidth(110)
+        self.connect_button.clicked.connect(self._toggle_connection)
+
+        port_caption = QtWidgets.QLabel("Port")
+        port_caption.setObjectName("muted")
+        baud_caption = QtWidgets.QLabel("Baudrate")
+        baud_caption.setObjectName("muted")
+        fmt = QtWidgets.QLabel("8N1 \u2022 no flow control")
+        fmt.setObjectName("muted")
+        for widget in (port_caption, self.port_combo, baud_caption, self.baud_combo,
+                       self.refresh_button, self.connect_button, fmt):
+            row2.addWidget(widget)
+        row2.addStretch(1)
+        outer.addLayout(row2)
+
+        # row 3: STM32 motor-console command transmitter
+        row3 = QtWidgets.QHBoxLayout()
+        row3.setSpacing(8)
+        command_caption = QtWidgets.QLabel("Command")
+        command_caption.setObjectName("muted")
+        self.command_input = QtWidgets.QLineEdit()
+        self.command_input.setPlaceholderText(
+            "Type an STM32 command, for example: start, stop, forward, reverse"
+        )
+        self.command_input.setMaxLength(31)  # firmware console line buffer is 32 bytes
+        self.command_input.returnPressed.connect(self._send_typed_command)
+        self.send_button = QtWidgets.QPushButton("Send")
+        self.send_button.clicked.connect(self._send_typed_command)
+
+        row3.addWidget(command_caption)
+        row3.addWidget(self.command_input, 1)
+        row3.addWidget(self.send_button)
+
+        self.command_buttons: list[QtWidgets.QPushButton] = []
+        for label, command in (
+            ("Start rear", "start"),
+            ("Front left", "start front left"),
+            ("Left group", "start group left"),
+            ("Right group", "start group right"),
+            ("Stop", "stop"),
+            ("Forward", "forward"),
+            ("Start all", "start all"),
+            ("Reverse", "reverse"),
+        ):
+            button = QtWidgets.QPushButton(label)
+            button.setToolTip(f"Send: {command}")
+            button.clicked.connect(
+                lambda _checked=False, value=command: self._send_command(value)
+            )
+            self.command_buttons.append(button)
+            row3.addWidget(button)
+        outer.addLayout(row3)
+
+        # row 4: runtime PWM duty tuning
+        row4 = QtWidgets.QHBoxLayout()
+        row4.setSpacing(7)
+        duty_caption = QtWidgets.QLabel("Wheel duty")
+        duty_caption.setObjectName("muted")
+        duty_hint = QtWidgets.QLabel("0.00 – 1.00")
+        duty_hint.setObjectName("muted")
+        row4.addWidget(duty_caption)
+        row4.addWidget(duty_hint)
+
+        self.duty_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        self.duty_controls: list[QtWidgets.QWidget] = []
+        for code, full_name, default in (
+            ("fl", "FRONT_LEFT", 0.95),
+            ("fr", "FRONT_RIGHT", 1.00),
+            ("rl", "REAR_LEFT", 0.95),
+            ("rr", "REAR_RIGHT", 1.00),
+        ):
+            label = QtWidgets.QLabel(code.upper())
+            label.setObjectName("mono")
+            label.setToolTip(full_name)
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setRange(0.0, 1.0)
+            spin.setDecimals(2)
+            spin.setSingleStep(0.01)
+            spin.setValue(default)
+            spin.setKeyboardTracking(False)
+            spin.setFixedWidth(76)
+            spin.setToolTip(f"{full_name} normalized PWM duty")
+            send = QtWidgets.QPushButton("Set")
+            send.setFixedWidth(48)
+            send.setToolTip(f"Apply duty to {full_name} immediately")
+            send.clicked.connect(
+                lambda _checked=False, wheel=code: self._send_wheel_duty(wheel)
+            )
+            self.duty_spins[code] = spin
+            self.duty_controls.extend((spin, send))
+            row4.addWidget(label)
+            row4.addWidget(spin)
+            row4.addWidget(send)
+            row4.addSpacing(5)
+
+        self.send_all_duties_button = QtWidgets.QPushButton("Set all duties")
+        self.send_all_duties_button.clicked.connect(self._send_all_duties)
+        self.read_duties_button = QtWidgets.QPushButton("Read duties")
+        self.read_duties_button.clicked.connect(lambda: self._send_command("duty"))
+        self.duty_controls.extend((self.send_all_duties_button, self.read_duties_button))
+        row4.addWidget(self.send_all_duties_button)
+        row4.addWidget(self.read_duties_button)
+        row4.addStretch(1)
+        outer.addLayout(row4)
+        return frame
+
+    def _build_left_panel(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QWidget()
+        panel.setMinimumWidth(270)
+        panel.setMaximumWidth(340)
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 4, 0)
+        layout.setSpacing(8)
+
+        caption = QtWidgets.QLabel("CHANNELS")
+        caption.setObjectName("sectionTitle")
+        layout.addWidget(caption)
+
+        self.card_rl = ChannelCard("RL", "REAR_LEFT", COLOR_RL)
+        self.card_rr = ChannelCard("RR", "REAR_RIGHT", COLOR_RR)
+        self.card_rl.visibility_changed.connect(lambda _checked: self._refresh_plot())
+        self.card_rr.visibility_changed.connect(lambda _checked: self._refresh_plot())
+        layout.addWidget(self.card_rl)
+        layout.addWidget(self.card_rr)
+        self.diff_card = DifferenceCard()
+        layout.addWidget(self.diff_card)
+        layout.addStretch(1)
+        return panel
+
+    def _build_plot_panel(self) -> QtWidgets.QWidget:
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(container)
+        layout.setContentsMargins(4, 0, 0, 0)
+        layout.setSpacing(6)
+
+        # toolbar
+        bar = QtWidgets.QHBoxLayout()
+        bar.setSpacing(8)
+        window_caption = QtWidgets.QLabel("Time window")
+        window_caption.setObjectName("muted")
+        self.window_combo = QtWidgets.QComboBox()
+        for seconds in TIME_WINDOWS_S:
+            self.window_combo.addItem(f"{seconds} s", seconds)
+        self.window_combo.setCurrentIndex(TIME_WINDOWS_S.index(DEFAULT_WINDOW_S))
+        self.window_combo.currentIndexChanged.connect(self._on_window_changed)
+
+        self.autoscale_check = QtWidgets.QCheckBox("Autoscale Y")
+        self.autoscale_check.setChecked(True)
+        self.autoscale_check.toggled.connect(self._on_autoscale_toggled)
+
+        self.follow_check = QtWidgets.QCheckBox("Follow live")
+        self.follow_check.setChecked(True)
+        self.follow_check.setToolTip("Keep the newest samples at the right side of the chart")
+        self.follow_check.toggled.connect(self._on_follow_toggled)
+
+        self.smooth_check = QtWidgets.QCheckBox("Smooth")
+        self.smooth_check.setChecked(True)
+        self.smooth_check.setToolTip(
+            "Apply display-only exponential smoothing; raw values and CSV remain unchanged"
+        )
+        self.smooth_check.toggled.connect(lambda _checked: self._refresh_plot())
+
+        self.zoom_in_button = QtWidgets.QPushButton("Zoom +")
+        self.zoom_in_button.setToolTip(
+            "Zoom in. The mouse wheel also zooms; drag the graph to pan."
+        )
+        self.zoom_in_button.clicked.connect(lambda: self._zoom_plot(0.70))
+        self.zoom_out_button = QtWidgets.QPushButton("Zoom −")
+        self.zoom_out_button.setToolTip(
+            "Zoom out. Disable Autoscale Y to zoom the vertical axis too."
+        )
+        self.zoom_out_button.clicked.connect(lambda: self._zoom_plot(1.40))
+        self.reset_view_button = QtWidgets.QPushButton("Reset view")
+        self.reset_view_button.clicked.connect(self._reset_view)
+
+        self.pause_button = QtWidgets.QPushButton("Pause")
+        self.pause_button.setCheckable(True)
+        self.pause_button.setProperty("role", "pause")
+        self.pause_button.setToolTip(
+            "Freeze the chart. UART keeps being read and recorded; Resume returns to live."
+        )
+        self.pause_button.toggled.connect(self._on_pause_toggled)
+        self.clear_button = QtWidgets.QPushButton("Clear")
+        self.clear_button.clicked.connect(self._clear_data)
+        self.export_button = QtWidgets.QPushButton("Export CSV")
+        self.export_button.clicked.connect(self._export_csv)
+        self.raw_check = QtWidgets.QCheckBox("Raw UART log")
+        self.raw_check.setChecked(True)
+        self.raw_check.toggled.connect(self._on_raw_toggled)
+
+        bar.addWidget(window_caption)
+        bar.addWidget(self.window_combo)
+        bar.addSpacing(8)
+        bar.addWidget(self.autoscale_check)
+        bar.addWidget(self.follow_check)
+        bar.addWidget(self.smooth_check)
+        bar.addWidget(self.zoom_in_button)
+        bar.addWidget(self.zoom_out_button)
+        bar.addWidget(self.reset_view_button)
+        bar.addStretch(1)
+        bar.addWidget(self.pause_button)
+        bar.addWidget(self.clear_button)
+        bar.addWidget(self.export_button)
+        bar.addSpacing(8)
+        bar.addWidget(self.raw_check)
+        layout.addLayout(bar)
+
+        # plot
+        self.plot = PlotArea()
+        self.plot.setBackground("#090b0e")
+        self.plot.setMinimumHeight(260)
+        item = self.plot.getPlotItem()
+        item.setMenuEnabled(False)
+        item.hideButtons()
+        item.vb.disableAutoRange()
+        item.vb.setMouseEnabled(x=True, y=False)
+        item.vb.sigRangeChangedManually.connect(self._on_manual_range_changed)
+        item.showGrid(x=True, y=True, alpha=0.22)
+        item.setLabel("bottom", "Time (s)", color=COLOR_MUTED)
+        item.setLabel("left", "Speed (counts/s)", color=COLOR_MUTED)
+        for name in ("bottom", "left"):
+            axis = item.getAxis(name)
+            axis.setPen(pg.mkPen("#5b6674"))
+            axis.setTextPen(pg.mkPen(COLOR_MUTED))
+        item.addLegend(offset=(-12, 10), brush=pg.mkBrush(11, 13, 16, 200),
+                       pen=pg.mkPen("#2b3440"), labelTextColor=COLOR_TEXT)
+        self.curve_rl = item.plot(pen=pg.mkPen(COLOR_RL, width=2), name="RL \u2014 REAR_LEFT")
+        self.curve_rr = item.plot(pen=pg.mkPen(COLOR_RR, width=2), name="RR \u2014 REAR_RIGHT")
+        item.addItem(pg.InfiniteLine(pos=0, angle=0, movable=False,
+                                     pen=pg.mkPen("#7b8797", width=1,
+                                                  style=Qt.PenStyle.DashLine)),
+                     ignoreBounds=True)
+
+        # crosshair
+        cross_pen = pg.mkPen(QtGui.QColor(201, 209, 219, 130), width=1)
+        self.cross_v = pg.InfiniteLine(angle=90, movable=False, pen=cross_pen)
+        self.cross_h = pg.InfiniteLine(angle=0, movable=False, pen=cross_pen)
+        self.marker_rl = pg.ScatterPlotItem(size=9, pen=pg.mkPen("#0b0d10", width=1.5),
+                                            brush=pg.mkBrush(COLOR_RL))
+        self.marker_rr = pg.ScatterPlotItem(size=9, pen=pg.mkPen("#0b0d10", width=1.5),
+                                            brush=pg.mkBrush(COLOR_RR))
+        for obj in (self.cross_v, self.cross_h, self.marker_rl, self.marker_rr):
+            item.addItem(obj, ignoreBounds=True)
+            obj.hide()
+        self._mouse_proxy = pg.SignalProxy(self.plot.scene().sigMouseMoved,
+                                           rateLimit=60, slot=self._on_mouse_moved)
+        self.plot.mouse_left.connect(self._hide_hover)
+
+        layout.addWidget(self.plot, 1)
+        return container
+
+    def _build_console(self) -> QtWidgets.QFrame:
+        frame = QtWidgets.QFrame()
+        frame.setObjectName("panel")
+        layout = QtWidgets.QVBoxLayout(frame)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(4)
+        caption = QtWidgets.QLabel(f"RAW UART LOG  (last {CONSOLE_MAX_LINES} lines)")
+        caption.setObjectName("sectionTitle")
+        self.console = QtWidgets.QPlainTextEdit()
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(CONSOLE_MAX_LINES)
+        self.console.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(caption)
+        layout.addWidget(self.console, 1)
+        frame.setMinimumHeight(90)
+        return frame
+
+    # ------------------------------------------------------- serial ports ---
+    def _refresh_ports(self) -> None:
+        current = self.port_combo.currentText().strip() or self._initial_port
+        try:
+            ports = sorted(list_ports.comports(), key=lambda p: _natural_key(p.device))
+        except Exception as exc:  # noqa: BLE001
+            ports = []
+            self._log_system(f"Port scan failed: {exc}")
+        devices = [p.device for p in ports]
+        self.port_combo.clear()
+        for i, p in enumerate(ports):
+            self.port_combo.addItem(p.device)
+            self.port_combo.setItemData(i, p.description or p.device,
+                                        Qt.ItemDataRole.ToolTipRole)
+        if current in devices:
+            self.port_combo.setCurrentIndex(devices.index(current))
+        else:
+            self.port_combo.setEditText(current)
+        self.statusBar().showMessage(f"Found {len(devices)} serial port(s)", 4000)
+
+    # ---------------------------------------------------------- connection --
+    def start_connection(self) -> None:
+        if self._worker is None:
+            self._connect()
+
+    def _toggle_connection(self) -> None:
+        if self._worker is None:
+            self._connect()
+        else:
+            self._disconnect()
+
+    def _connect(self) -> None:
+        source: LineSource
+        if self._demo:
+            source = DemoSource(self)
+        else:
+            port = self.port_combo.currentText().strip()
+            if not port:
+                QtWidgets.QMessageBox.warning(self, APP_TITLE, "Please select or type a COM port.")
+                return
+            try:
+                baud = int(self.baud_combo.currentText().strip())
+                if baud <= 0:
+                    raise ValueError
+            except ValueError:
+                QtWidgets.QMessageBox.warning(self, APP_TITLE, "Baudrate must be a positive integer.")
+                return
+            source = SerialReader(port, baud, self)
+            self._log_system(f"Connecting to {port} @ {baud} 8N1 ...")
+
+        source.lines_received.connect(self._on_lines)
+        source.opened.connect(self._on_opened)
+        source.error.connect(self._on_error)
+        source.finished.connect(self._on_worker_finished)
+        self._worker = source
+        self._conn_state = "connecting"
+        self._apply_connection_ui()
+        self._update_status()
+        source.start()
+
+    def _disconnect(self) -> None:
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            for signal, slot in ((worker.lines_received, self._on_lines),
+                                 (worker.opened, self._on_opened),
+                                 (worker.error, self._on_error),
+                                 (worker.finished, self._on_worker_finished)):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            worker.request_stop()
+            if not worker.wait(3000):
+                worker.terminate()
+                worker.wait(1000)
+            worker.deleteLater()
+            self._log_system("Disconnected")
+        self._conn_state = "disconnected"
+        self._apply_connection_ui()
+        self._update_status()
+
+    def _on_opened(self, name: str) -> None:
+        self._conn_state = "connected"
+        self._log_system(f"Connected to {name}")
+        self._apply_connection_ui()
+        self._update_status()
+
+    def _on_error(self, message: str, was_open: bool) -> None:
+        self._log_system(message)
+        self.statusBar().showMessage(message, 10000)
+        if not was_open:
+            QtWidgets.QMessageBox.warning(self, "Serial error", message)
+
+    def _on_worker_finished(self) -> None:
+        worker = self.sender()
+        if worker is None or worker is not self._worker:
+            return
+        self._worker = None
+        self._conn_state = "disconnected"
+        worker.deleteLater()
+        self._apply_connection_ui()
+        self._update_status()
+
+    def _apply_connection_ui(self) -> None:
+        active = self._worker is not None
+        self.connect_button.setText("Disconnect" if active else "Connect")
+        self.connect_button.setProperty("role", "disconnect" if active else "connect")
+        self.connect_button.style().unpolish(self.connect_button)
+        self.connect_button.style().polish(self.connect_button)
+        for widget in (self.port_combo, self.baud_combo, self.refresh_button):
+            widget.setEnabled(not active)
+        command_enabled = (self._conn_state == "connected"
+                           and isinstance(self._worker, SerialReader))
+        self.command_input.setEnabled(command_enabled)
+        self.send_button.setEnabled(command_enabled)
+        for button in self.command_buttons:
+            button.setEnabled(command_enabled)
+        for widget in self.duty_controls:
+            widget.setEnabled(command_enabled)
+
+    def _send_wheel_duty(self, wheel: str) -> bool:
+        percent = int(round(self.duty_spins[wheel].value() * 100.0))
+        return self._send_command(f"duty {wheel} {percent}")
+
+    def _send_all_duties(self) -> None:
+        for wheel in ("fl", "fr", "rl", "rr"):
+            if not self._send_wheel_duty(wheel):
+                return
+        self.statusBar().showMessage("All four wheel duties were sent", 4000)
+
+    def _send_typed_command(self) -> None:
+        command = self.command_input.text().strip()
+        if self._send_command(command):
+            self.command_input.clear()
+
+    def _send_command(self, command: str) -> bool:
+        """Send one command to the STM32 console over the active UART."""
+        command = command.strip().lower()
+        if not command:
+            self.statusBar().showMessage("Enter a command before sending", 3000)
+            return False
+        if any(ord(char) < 0x20 or ord(char) > 0x7e for char in command):
+            message = "Commands must contain printable ASCII characters only"
+            self._log_system(message)
+            self.statusBar().showMessage(message, 5000)
+            return False
+        worker = self._worker
+        if self._conn_state != "connected" or not isinstance(worker, SerialReader):
+            message = "Connect to the STM32 serial port before sending commands"
+            self._log_system(message)
+            self.statusBar().showMessage(message, 5000)
+            return False
+
+        error = worker.send_command(command)
+        if error is not None:
+            self._log_system(error)
+            self.statusBar().showMessage(error, 7000)
+            return False
+
+        self._enqueue_console(f"[TX] {command}")
+        self.statusBar().showMessage(f"Sent: {command}", 3000)
+        return True
+
+    def _update_status(self) -> None:
+        if self._conn_state == "disconnected":
+            color, text = COLOR_RED, "Disconnected"
+        elif self._conn_state == "connecting":
+            color, text = COLOR_YELLOW, "Connecting..."
+        else:
+            fresh = (self._last_data_mono is not None
+                     and time.monotonic() - self._last_data_mono <= STALE_AFTER_S)
+            if fresh:
+                color = COLOR_GREEN
+                text = "Connected / LIVE" + (" (DEMO)" if self._demo else "")
+                if self._paused:
+                    text += " \u2022 chart paused"
+            else:
+                color, text = COLOR_YELLOW, "Waiting for encoder data"
+        self.status_dot.set_color(color)
+        self.status_text.setText(text)
+        self.status_text.setStyleSheet(f"color: {color};")
+
+    # ------------------------------------------------------------- data -----
+    def _on_lines(self, lines: list[str]) -> None:
+        got_sample = False
+        for line in lines:
+            self._enqueue_console(line)
+            duty_match = DUTIES_RE.search(line)
+            if duty_match is not None:
+                for wheel in ("fl", "fr", "rl", "rr"):
+                    percent = min(100, int(duty_match[wheel]))
+                    self.duty_spins[wheel].setValue(percent / 100.0)
+            try:
+                sample = parse_encoder_line(line, self._builder)
+            except Exception as exc:  # noqa: BLE001 - never crash on bad data
+                self._log_system(f"Parse error ignored: {exc}")
+                continue
+            if sample is None:
+                continue
+            self._append_sample(sample)
+            got_sample = True
+
+        if got_sample and self._latest is not None:
+            sample = self._latest
+            self._last_data_mono = time.monotonic()
+            self.card_rl.set_values(sample.rl_speed, sample.rl_period, sample.rl_total)
+            self.card_rr.set_values(sample.rr_speed, sample.rr_period, sample.rr_total)
+            self.diff_card.set_values(sample.difference, sample.mismatch_pct)
+            self.count_label.setText(f"Samples: {self._total_count:,}")
+            self.ts_label.setText(f"FW timestamp: {sample.timestamp_ms:,} ms")
+            self._dirty = True
+
+    def _append_sample(self, sample: EncoderSample) -> None:
+        self._samples.append(sample)
+        self._latest = sample
+        self._total_count += 1
+        oldest_allowed = sample.time_s - RETENTION_S
+        while self._samples and (len(self._samples) > MAX_SAMPLES
+                                 or self._samples[0].time_s < oldest_allowed):
+            self._samples.popleft()
+
+    def _clear_data(self) -> None:
+        self._samples.clear()
+        self._latest = None
+        self._total_count = 0
+        self._pause_t_end = None
+        self._builder.reset()
+        self._vis_samples = []
+        self._vis_times = np.empty(0)
+        self._follow_target_end = None
+        self._view_end = None
+        self._auto_y_range = None
+        self.card_rl.clear_values()
+        self.card_rr.clear_values()
+        self.diff_card.clear_values()
+        self.count_label.setText("Samples: 0")
+        self.ts_label.setText("FW timestamp: \u2014")
+        self._hide_hover()
+        self._refresh_plot()
+
+    def _export_csv(self) -> None:
+        if not self._samples:
+            QtWidgets.QMessageBox.information(self, APP_TITLE, "There is no data to export yet.")
+            return
+        default = f"encoder_{datetime.now():%Y%m%d_%H%M%S}.csv"
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export CSV", default, "CSV files (*.csv);;All files (*)")
+        if not path:
+            return
+        snapshot = list(self._samples)
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(CSV_COLUMNS)
+                for s in snapshot:
+                    writer.writerow([
+                        s.timestamp_ms, f"{s.time_s:.3f}",
+                        s.rl_total, s.rl_period, f"{s.rl_speed:.3f}",
+                        s.rr_total, s.rr_period, f"{s.rr_speed:.3f}",
+                        f"{s.difference:.3f}", f"{s.mismatch_pct:.3f}",
+                    ])
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, "Export failed", f"Could not write file:\n{exc}")
+            return
+        self.statusBar().showMessage(f"Exported {len(snapshot):,} rows to {path}", 8000)
+
+    # -------------------------------------------------------------- plot ----
+    def _on_plot_tick(self) -> None:
+        if self._dirty and not self._paused:
+            self._dirty = False
+            self._refresh_plot()
+        self._update_follow_view()
+
+    def _on_pause_toggled(self, paused: bool) -> None:
+        self._paused = paused
+        self.pause_button.setText("Resume" if paused else "Pause")
+        if paused:
+            self._pause_t_end = self._samples[-1].time_s if self._samples else None
+        else:
+            self._pause_t_end = None
+            self._refresh_plot()
+        self._update_status()
+
+    def _on_autoscale_toggled(self, enabled: bool) -> None:
+        self.plot.getPlotItem().vb.setMouseEnabled(x=True, y=not enabled)
+        if enabled:
+            self._auto_y_range = None
+        self._refresh_plot()
+
+    def _on_window_changed(self, _index: int) -> None:
+        self._view_end = None
+        self.follow_check.setChecked(True)
+        self._refresh_plot()
+
+    def _on_follow_toggled(self, enabled: bool) -> None:
+        if enabled:
+            self._view_end = None
+            self._refresh_plot()
+
+    def _on_manual_range_changed(self, *_args: object) -> None:
+        # A mouse-wheel zoom or drag means the user wants to inspect history.
+        if self.follow_check.isChecked():
+            self.follow_check.setChecked(False)
+
+    def _zoom_plot(self, factor: float) -> None:
+        self.follow_check.setChecked(False)
+        view_box = self.plot.getPlotItem().vb
+        if self.autoscale_check.isChecked():
+            view_box.scaleBy(x=factor)
+        else:
+            view_box.scaleBy(x=factor, y=factor)
+
+    def _reset_view(self) -> None:
+        self._view_end = None
+        self._auto_y_range = None
+        self.autoscale_check.setChecked(True)
+        self.follow_check.setChecked(True)
+        self._refresh_plot()
+
+    def _update_follow_view(self) -> None:
+        if (self._paused or not self.follow_check.isChecked()
+                or self._follow_target_end is None):
+            return
+        if self._view_end is None:
+            self._view_end = self._follow_target_end
+        else:
+            # Ease the X range towards the latest sample instead of jumping.
+            distance = self._follow_target_end - self._view_end
+            self._view_end += distance * 0.22
+            if abs(distance) < 0.001:
+                self._view_end = self._follow_target_end
+        window_s = float(self.window_combo.currentData() or DEFAULT_WINDOW_S)
+        self.plot.getPlotItem().vb.setXRange(
+            self._view_end - window_s, self._view_end, padding=0
+        )
+
+    def _refresh_plot(self) -> None:
+        window_s = float(self.window_combo.currentData() or DEFAULT_WINDOW_S)
+        show_rl = self.card_rl.is_enabled()
+        show_rr = self.card_rr.is_enabled()
+        self.curve_rl.setVisible(show_rl)
+        self.curve_rr.setVisible(show_rr)
+
+        if not self._samples:
+            self._vis_samples = []
+            self._vis_times = np.empty(0)
+            self.curve_rl.setData([], [])
+            self.curve_rr.setData([], [])
+            self._hide_hover()
+            self.plot.empty_label.setText(
+                "<div style='font-size:20px; color:#8b97a6;'>Waiting for encoder log data...</div>"
+                "<div style='font-size:12px; color:#566170; margin-top:6px;'>"
+                "Connect to the STM32 UART or run with <b>--demo</b></div>"
+            )
+            self.plot.empty_label.show()
+            self.plot.getPlotItem().vb.setXRange(0, window_s, padding=0)
+            self._follow_target_end = None
+            self._view_end = None
+            if self.autoscale_check.isChecked():
+                self.plot.getPlotItem().vb.setYRange(-1, 1, padding=0)
+            return
+
+        self.plot.empty_label.hide()
+        t_end = self._samples[-1].time_s
+        if self._paused and self._pause_t_end is not None:
+            t_end = min(t_end, self._pause_t_end)
+        t_start = t_end - window_s
+
+        visible: list[EncoderSample] = []
+        for sample in reversed(self._samples):
+            if sample.time_s > t_end:
+                continue
+            if sample.time_s < t_start:
+                break
+            visible.append(sample)
+        visible.reverse()
+        self._vis_samples = visible
+
+        n = len(visible)
+        times = np.fromiter((s.time_s for s in visible), dtype=float, count=n)
+        rl = np.fromiter((s.rl_speed for s in visible), dtype=float, count=n)
+        rr = np.fromiter((s.rr_speed for s in visible), dtype=float, count=n)
+        self._vis_times = times
+        if self.smooth_check.isChecked():
+            display_rl = smooth_series(rl, DISPLAY_SMOOTHING_ALPHA)
+            display_rr = smooth_series(rr, DISPLAY_SMOOTHING_ALPHA)
+        else:
+            display_rl = rl
+            display_rr = rr
+        self.curve_rl.setData(times, display_rl)
+        self.curve_rr.setData(times, display_rr)
+
+        vb = self.plot.getPlotItem().vb
+        # Until the window is full keep the left edge at t = 0 (no negative time axis).
+        view_end = max(t_end, window_s)
+        self._follow_target_end = view_end
+        if self.follow_check.isChecked() and self._view_end is None:
+            self._view_end = view_end
+            self._update_follow_view()
+        if self.autoscale_check.isChecked() and n > 0:
+            chunks = []
+            if show_rl:
+                chunks.append(display_rl)
+            if show_rr:
+                chunks.append(display_rr)
+            if chunks:
+                data = np.concatenate(chunks)
+                lo, hi = float(np.min(data)), float(np.max(data))
+                if hi - lo < 10.0:
+                    mid = (hi + lo) / 2.0
+                    lo, hi = mid - 5.0, mid + 5.0
+                span = hi - lo
+                # extra head-room at the top so the legend never hides the traces
+                target_lo = lo - span * 0.12
+                target_hi = hi + span * 0.32
+                if self._auto_y_range is None:
+                    self._auto_y_range = (target_lo, target_hi)
+                else:
+                    old_lo, old_hi = self._auto_y_range
+                    self._auto_y_range = (
+                        old_lo + (target_lo - old_lo) * 0.30,
+                        old_hi + (target_hi - old_hi) * 0.30,
+                    )
+                vb.setYRange(*self._auto_y_range, padding=0)
+
+    # ---------------------------------------------------------- crosshair --
+    def _nearest_index(self, x: float) -> int:
+        times = self._vis_times
+        i = int(np.searchsorted(times, x))
+        if i <= 0:
+            return 0
+        if i >= len(times):
+            return len(times) - 1
+        return i if (times[i] - x) < (x - times[i - 1]) else i - 1
+
+    def _on_mouse_moved(self, event: tuple) -> None:
+        if not self._vis_samples:
+            self._hide_hover()
+            return
+        pos = event[0]
+        vb = self.plot.getPlotItem().vb
+        if not vb.sceneBoundingRect().contains(pos):
+            self._hide_hover()
+            return
+        point = vb.mapSceneToView(pos)
+        s = self._vis_samples[self._nearest_index(point.x())]
+
+        self.cross_v.setPos(s.time_s)
+        self.cross_h.setPos(point.y())
+        self.cross_v.show()
+        self.cross_h.show()
+        self.marker_rl.setData([s.time_s], [s.rl_speed])
+        self.marker_rr.setData([s.time_s], [s.rr_speed])
+        self.marker_rl.setVisible(self.card_rl.is_enabled())
+        self.marker_rr.setVisible(self.card_rr.is_enabled())
+
+        html = (
+            "<div style='font-family:Consolas,\"DejaVu Sans Mono\",monospace; font-size:12px;'>"
+            f"<span style='color:{COLOR_MUTED}'>t = {s.time_s:.3f} s &nbsp;|&nbsp; FW {s.timestamp_ms:,} ms</span><br>"
+            f"<span style='color:{COLOR_RL}'><b>RL</b></span> {s.rl_speed:+,.1f} counts/s<br>"
+            f"<span style='color:{COLOR_RR}'><b>RR</b></span> {s.rr_speed:+,.1f} counts/s<br>"
+            f"<span style='color:{COLOR_TEXT}'><b>\u0394 RL\u2212RR</b></span> {s.difference:+,.1f} counts/s"
+            "</div>"
+        )
+        self.plot.hover_label.setText(html)
+        self.plot.hover_label.adjustSize()
+        self.plot.hover_label.show()
+
+    def _hide_hover(self) -> None:
+        for obj in (self.cross_v, self.cross_h, self.marker_rl, self.marker_rr):
+            obj.hide()
+        self.plot.hover_label.hide()
+
+    # ------------------------------------------------------------ console --
+    def _log_system(self, message: str) -> None:
+        self._enqueue_console(f"[GUI] {message}")
+
+    def _enqueue_console(self, line: str) -> None:
+        self._console_buffer.append(line)
+        if self.console_frame.isVisible():
+            self._console_pending.append(line)
+
+    def _flush_console(self) -> None:
+        if not self._console_pending:
+            return
+        lines = self._console_pending[-CONSOLE_MAX_LINES:]
+        self._console_pending = []
+        self.console.appendPlainText("\n".join(lines))
+        bar = self.console.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _on_raw_toggled(self, enabled: bool) -> None:
+        self.console_frame.setVisible(enabled)
+        if enabled:
+            self._console_pending = []
+            self.console.setPlainText("\n".join(self._console_buffer))
+            bar = self.console.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    # -------------------------------------------------------------- close --
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self._plot_timer.stop()
+        self._status_timer.stop()
+        self._console_timer.stop()
+        self._disconnect()
+        event.accept()
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    parser = argparse.ArgumentParser(description=APP_TITLE)
+    parser.add_argument("--demo", action="store_true",
+                        help="use simulated encoder data instead of a serial port")
+    parser.add_argument("--port", default=DEFAULT_PORT, help=f"default serial port (default: {DEFAULT_PORT})")
+    parser.add_argument("--baud", type=int, default=DEFAULT_BAUD,
+                        help=f"default baudrate (default: {DEFAULT_BAUD})")
+    return parser.parse_known_args(argv)
+
+
+def main() -> int:
+    args, qt_args = parse_args(sys.argv[1:])
+    pg.setConfigOptions(antialias=True, background="#090b0e", foreground=COLOR_MUTED)
+    app = QtWidgets.QApplication([sys.argv[0], *qt_args])
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLESHEET)
+
+    window = MainWindow(demo=args.demo, port=args.port, baud=args.baud)
+    window.resize(1360, 840)
+    window.show()
+    if args.demo:
+        QTimer.singleShot(0, window.start_connection)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
