@@ -100,6 +100,10 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
 - **Clear** (hoặc gõ `clear` trong ô Command): bắt đầu một phiên đo mới bằng cách xóa dữ liệu
   đồ thị, các dòng đang chờ xuất CSV, thống kê và Raw UART log. Lệnh này chỉ tác động trong
   GUI, không gửi xuống STM32 và không xóa file CSV đã lưu trên ổ đĩa.
+- **PI period**: chọn và gửi chu kỳ cố định của bộ lập lịch điều khiển tốc độ qua lệnh UART
+  `pi period <ms>`; phạm vi 10--100 ms, mặc định/khuyến nghị là **10 ms**. Khi vừa kết nối,
+  GUI tự gửi `pi period` để đồng bộ giá trị hiện có từ firmware. Ở giai đoạn này nó mới quyết
+  định nhịp cập nhật feedback cho hai phía, chưa thay đổi PWM vì P và I chưa được cài đặt.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng (200 dòng gần nhất, tự cuộn).
 
 Bộ nhớ được giới hạn: chỉ giữ tối đa **10 phút** dữ liệu gần nhất.

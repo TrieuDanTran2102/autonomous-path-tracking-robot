@@ -26,6 +26,7 @@ DUTIES_RE = re.compile(
 )
 TIMESTAMP_RE = re.compile(r"^\[\s*(\d+)\]")
 LIMIT_RE = re.compile(r"\blimit(?: updated)?:\s*(\d{1,3})%", re.I)
+PI_PERIOD_RE = re.compile(r"\bpi period(?: updated)?:\s*(\d{1,3})\s*ms", re.I)
 
 
 def normalize_command(command: str) -> str | None:
@@ -69,6 +70,7 @@ class RobotState:
     status: str = "DISCONNECTED"
     duties: dict[str, int] = field(default_factory=lambda: DEFAULT_DUTIES.copy())
     pwm_limit: int = 100
+    pi_period_ms: int = 10
     pending: str | None = None
     pending_since: float = 0.0
     last_encoder_at: float | None = None
@@ -89,6 +91,7 @@ class RobotState:
         self.last_encoder_at = None
         self.last_fw_timestamp = None
         self.pwm_limit = 100
+        self.pi_period_ms = 10
         self.ramp_start_effective.clear()
         self.status = "UNKNOWN / WAITING" if connected else "DISCONNECTED"
 
@@ -114,6 +117,7 @@ class RobotState:
                 self.encoder_speed_mps.clear()
                 self.last_encoder_at = None
                 self.pwm_limit = 100
+                self.pi_period_ms = 10
                 self.ramp_start_effective.clear()
                 self.status = "UNKNOWN / WAITING"
                 reboot = True
@@ -130,6 +134,9 @@ class RobotState:
         limit = LIMIT_RE.search(line)
         if limit and int(limit[1]) <= 100:
             self.pwm_limit = int(limit[1])
+        pi_period = PI_PERIOD_RE.search(line)
+        if pi_period and 10 <= int(pi_period[1]) <= 100:
+            self.pi_period_ms = int(pi_period[1])
 
         if "ramp stop complete; coast" in line.lower() and self.connected:
             self.mode = "coast"

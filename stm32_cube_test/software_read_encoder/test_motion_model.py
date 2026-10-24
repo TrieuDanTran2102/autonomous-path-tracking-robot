@@ -79,6 +79,17 @@ class MotionModelTests(unittest.TestCase):
         robot.ingest("[ 501] INFO: limit: 100%", 1.6)
         self.assertEqual(robot.pwm_limit, 100)
 
+    def test_pi_period_log(self):
+        robot = RobotState()
+        robot.connection(True)
+        self.assertEqual(robot.pi_period_ms, 10)
+        robot.ingest("[ 100] INFO: pi period updated: 20 ms", 1.0)
+        self.assertEqual(robot.pi_period_ms, 20)
+        robot.ingest("[ 101] INFO: pi period: 15 ms", 1.1)
+        self.assertEqual(robot.pi_period_ms, 15)
+        robot.ingest("[ 102] INFO: pi period updated: 101 ms", 1.2)
+        self.assertEqual(robot.pi_period_ms, 15)
+
 
 if __name__ == "__main__":
     unittest.main()

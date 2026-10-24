@@ -49,7 +49,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from serial.tools import list_ports
 
-from motion_model import RobotState
+from motion_model import PI_PERIOD_RE, RobotState
 from motion_widget import MotionPanel
 
 # --------------------------------------------------------------------------- #
@@ -169,13 +169,13 @@ QComboBox QAbstractItemView {{
     background-color: {COLOR_PANEL}; border: 1px solid #2b3440;
     selection-background-color: #1f6feb; selection-color: white; outline: none;
 }}
-QDoubleSpinBox {{
+QDoubleSpinBox, QSpinBox {{
     background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 4px 6px; color: {COLOR_TEXT};
     font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace;
 }}
-QDoubleSpinBox:focus {{ border-color: #1f6feb; }}
-QDoubleSpinBox:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
+QDoubleSpinBox:focus, QSpinBox:focus {{ border-color: #1f6feb; }}
+QDoubleSpinBox:disabled, QSpinBox:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
 QLineEdit {{
     background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 5px 8px; color: {COLOR_TEXT};
@@ -1030,7 +1030,7 @@ class MainWindow(QtWidgets.QMainWindow):
         command_caption.setObjectName("muted")
         self.command_input = QtWidgets.QLineEdit()
         self.command_input.setPlaceholderText(
-            "Type a command, for example: start, stop, forward, reverse, clear"
+            "Type a command, e.g. start, stop, clear, pi period 10"
         )
         self.command_input.setMaxLength(31)  # firmware console line buffer is 32 bytes
         self.command_input.returnPressed.connect(self._send_typed_command)
@@ -1136,6 +1136,38 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.addLayout(maneuver_row)
         row4.addStretch(1)
         outer.addLayout(row4)
+
+        # Fixed PI-loop timing.  It is configurable now, although the actual
+        # PI-to-PWM stage is deliberately added in a later task.
+        pi_row = QtWidgets.QHBoxLayout()
+        pi_row.setSpacing(7)
+        pi_caption = QtWidgets.QLabel("PI period")
+        pi_caption.setObjectName("muted")
+        self.pi_period_spin = QtWidgets.QSpinBox()
+        self.pi_period_spin.setRange(10, 100)
+        self.pi_period_spin.setSingleStep(5)
+        self.pi_period_spin.setValue(10)
+        self.pi_period_spin.setSuffix(" ms")
+        self.pi_period_spin.setKeyboardTracking(False)
+        self.pi_period_spin.setFixedWidth(90)
+        self.pi_period_spin.setToolTip(
+            "Fixed update period of the left/right PI scheduler; 10 ms is the recommended default"
+        )
+        self.set_pi_period_button = QtWidgets.QPushButton("Set")
+        self.set_pi_period_button.setFixedWidth(48)
+        self.set_pi_period_button.setToolTip("Send the selected PI period to the STM32")
+        self.set_pi_period_button.clicked.connect(self._send_pi_period)
+        pi_hint = QtWidgets.QLabel("10–100 ms · recommended: 10 ms")
+        pi_hint.setObjectName("muted")
+        self.pi_period_controls: list[QtWidgets.QWidget] = [
+            self.pi_period_spin, self.set_pi_period_button,
+        ]
+        pi_row.addWidget(pi_caption)
+        pi_row.addWidget(self.pi_period_spin)
+        pi_row.addWidget(self.set_pi_period_button)
+        pi_row.addWidget(pi_hint)
+        pi_row.addStretch(1)
+        outer.addLayout(pi_row)
         return frame
 
     def _build_left_panel(self) -> QtWidgets.QWidget:
@@ -1406,6 +1438,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if isinstance(self._worker, SerialReader):
             self._send_command("duty")
             self._send_command("limit")
+            self._send_command("pi period")
 
     def _on_error(self, message: str, was_open: bool) -> None:
         self._log_system(message)
@@ -1441,6 +1474,8 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setEnabled(command_enabled)
         for widget in self.duty_controls:
             widget.setEnabled(command_enabled)
+        for widget in self.pi_period_controls:
+            widget.setEnabled(command_enabled)
 
     def _send_wheel_duty(self, wheel: str) -> bool:
         percent = int(round(self.duty_spins[wheel].value() * 100.0))
@@ -1451,6 +1486,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self._send_wheel_duty(wheel):
                 return
         self.statusBar().showMessage("All four wheel duties were sent", 4000)
+
+    def _send_pi_period(self) -> bool:
+        return self._send_command(f"pi period {self.pi_period_spin.value()}")
 
     def _send_typed_command(self) -> None:
         command = self.command_input.text().strip()
@@ -1526,6 +1564,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if "duty updated:" in line.lower():
                 for wheel, percent in self.robot.duties.items():
                     self.duty_spins[wheel.lower()].setValue(percent / 100.0)
+            if PI_PERIOD_RE.search(line) is not None:
+                self.pi_period_spin.setValue(self.robot.pi_period_ms)
             try:
                 sample = parse_encoder_line(line, self._builder)
             except Exception as exc:  # noqa: BLE001 - never crash on bad data

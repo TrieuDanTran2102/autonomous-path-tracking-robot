@@ -44,6 +44,7 @@ typedef enum
 } motor_console_mode_t;
 
 static UART_HandleTypeDef *console_uart;
+static speed_controller_pair_t *console_speed_controllers;
 static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
 static uint32_t console_line_length;
@@ -94,6 +95,8 @@ static void print_help(void)
         "set duty: duty fl 0..100 | duty fr 0..100 | duty rl 0..100 | duty rr 0..100");
     (void)DEBUG_LOG_INFO(
         "safety/test: stop (immediate sleep) | ramp stop | coast | brake | limit 0..100 | limit");
+    (void)DEBUG_LOG_INFO(
+        "PI timing: pi period | pi period 10..100 (milliseconds)");
 }
 
 static void start_mode(motor_console_mode_t mode, uint32_t now_ms)
@@ -203,6 +206,34 @@ static int execute_limit_command(const char *command)
     return 1;
 }
 
+static int execute_pi_period_command(const char *command)
+{
+    char *end;
+    unsigned long period_ms;
+    if (strcmp(command, "pi period") == 0)
+    {
+        if (console_speed_controllers == 0)
+            (void)DEBUG_LOG_WARNING("PI controller is not initialized");
+        else
+            (void)DEBUG_LOG_INFO("pi period: %lu ms",
+                                 (unsigned long)speed_controller_get_period_ms(
+                                     console_speed_controllers));
+        return 1;
+    }
+    if (strncmp(command, "pi period ", 10U) != 0) return 0;
+    period_ms = strtoul(command + 10U, &end, 10);
+    if ((console_speed_controllers == 0) || (end == command + 10U) ||
+        (*end != '\0') || (period_ms > SPEED_CONTROLLER_MAX_PERIOD_MS) ||
+        (speed_controller_set_period_ms(console_speed_controllers,
+                                        (uint32_t)period_ms) != 0))
+    {
+        (void)DEBUG_LOG_WARNING("invalid PI period; use an integer from 10 to 100 ms");
+        return 1;
+    }
+    (void)DEBUG_LOG_INFO("pi period updated: %lu ms", period_ms);
+    return 1;
+}
+
 static void execute_command(uint32_t now_ms)
 {
     char *command = console_line;
@@ -218,7 +249,11 @@ static void execute_command(uint32_t now_ms)
             command[index] = (char)(command[index] - 'A' + 'a');
     }
 
-    if (execute_limit_command(command) != 0)
+    if (execute_pi_period_command(command) != 0)
+    {
+        /* The setting applies on the next fixed controller interval. */
+    }
+    else if (execute_limit_command(command) != 0)
     {
         /* A lower cap clamps the physical PWM immediately. */
     }
@@ -489,6 +524,11 @@ void motor_console_init(UART_HandleTypeDef *uart)
     next_report_ms = 0U;
     previous_report_ms = 0U;
     (void)DEBUG_LOG_INFO("motor console ready; type help");
+}
+
+void motor_console_set_speed_controllers(speed_controller_pair_t *controllers)
+{
+    console_speed_controllers = controllers;
 }
 
 void motor_console_process(uint32_t now_ms)

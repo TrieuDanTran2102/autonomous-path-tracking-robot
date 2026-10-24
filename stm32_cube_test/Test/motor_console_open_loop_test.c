@@ -107,8 +107,11 @@ static void send(const char *command)
 
 int main(void)
 {
+    speed_controller_pair_t speed_controllers;
     assert(motor_control_init() == 0);
+    speed_controller_pair_init(&speed_controllers);
     motor_console_init(&uart);
+    motor_console_set_speed_controllers(&speed_controllers);
     step(1U);
     assert(strstr(last_log, "RL total=0, period=0, rpm_x100=0, rpm_ema_x100=0") != NULL);
     assert(strstr(last_log, "rad_s_x1000=0, rad_s_ema_x1000=0") != NULL);
@@ -124,6 +127,12 @@ int main(void)
     send("limit 101");
     assert(motor_control_get_test_pwm_limit() > 0.299F &&
            motor_control_get_test_pwm_limit() < 0.301F);
+    send("pi period 20");
+    assert(speed_controller_get_period_ms(&speed_controllers) == 20U);
+    assert(strstr(last_log, "pi period updated: 20 ms") != NULL);
+    send("pi period 9");
+    assert(speed_controller_get_period_ms(&speed_controllers) == 20U);
+    assert(strstr(last_log, "invalid PI period") != NULL);
     send("start left");
     assert(strstr(last_log, "encoder rear: RL total=") != NULL);
     assert(strstr(last_log, "RR total=") != NULL);

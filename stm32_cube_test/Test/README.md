@@ -18,8 +18,21 @@ Hai chương trình C dùng HAL giả để kiểm tra code thật trong `App/Sr
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c Test/motor_control_open_loop_test.c -lm -o motor_control_test.exe
 .\motor_control_test.exe
-gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c App/Src/motor_console.c Test/motor_console_open_loop_test.c -lm -o motor_console_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c App/Src/speed_controller.c App/Src/motor_console.c Test/motor_console_open_loop_test.c -lm -o motor_console_test.exe
 .\motor_console_test.exe
 ```
 
 Đây là kiểm tra logic, chưa thay cho thử trên xe thật. Khi thử phần cứng, ghi lại PWM, dòng, nhiệt driver, thời gian tăng/giảm và hành vi coast/brake cho từng bánh.
+
+## Cấu trúc điều khiển tốc độ trái/phải
+
+`speed_controller_pair_t` giữ hai trạng thái riêng. Mỗi phía liên kết encoder bánh sau
+với motor trước và sau cùng phía; trạng thái target, feedback, tích phân và ngõ ra
+không dùng chung. Module mới chỉ chuẩn bị cấu trúc dữ liệu, chưa tính PI hoặc phát PWM.
+Chu kỳ cố định mặc định là 10 ms; có thể xem hoặc đổi trong khoảng 10--100 ms
+bằng UART `pi period` hoặc `pi period 20`.
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I App/Inc App/Src/speed_controller.c Test/speed_controller_structure_test.c -lm -o speed_controller_test.exe
+.\speed_controller_test.exe
+```

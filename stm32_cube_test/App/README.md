@@ -59,3 +59,14 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 `speed_mps` là vận tốc tiếp tuyến suy ra ở vành bánh. Nó chỉ gần bằng vận tốc thật của xe khi bánh không trượt và đường kính chịu tải vẫn gần 65 mm.
 
 UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
+
+## Chu kỳ bộ điều khiển PI
+
+Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
+đồng bộ việc cập nhật feedback RPM của hai phía và được giữ độc lập với chu kỳ telemetry UART
+100 ms. Qua UART có thể gửi `pi period` để đọc, hoặc `pi period 20` để đổi trong phạm vi
+10--100 ms. GUI cũng có ô **PI period** và nút **Set** cho cùng lệnh này.
+
+Hiện tại đây mới là bộ lập lịch và cập nhật feedback cho hai trạng thái trái/phải; chưa có P/I
+và chưa thay đổi PWM vòng hở. Vì vậy thay đổi chu kỳ lúc này không làm xe tự đổi tốc độ. Giữ
+10 ms để chuẩn bị cho bước cài đặt P sau đó.
