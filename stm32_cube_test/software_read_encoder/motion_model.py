@@ -26,6 +26,7 @@ DUTIES_RE = re.compile(
 )
 TIMESTAMP_RE = re.compile(r"^\[\s*(\d+)\]")
 LIMIT_RE = re.compile(r"\blimit(?: updated)?:\s*(\d{1,3})%", re.I)
+PI_PERIOD_RE = re.compile(r"\bpi period(?: updated)?:\s*(\d{1,3})\s*ms", re.I)
 
 
 def normalize_command(command: str) -> str | None:
@@ -69,10 +70,13 @@ class RobotState:
     status: str = "DISCONNECTED"
     duties: dict[str, int] = field(default_factory=lambda: DEFAULT_DUTIES.copy())
     pwm_limit: int = 100
+    pi_period_ms: int = 10
     pending: str | None = None
     pending_since: float = 0.0
     last_encoder_at: float | None = None
     encoder_speeds: dict[str, float] = field(default_factory=dict)
+    encoder_rpm: dict[str, float] = field(default_factory=dict)
+    encoder_speed_mps: dict[str, float] = field(default_factory=dict)
     last_fw_timestamp: int | None = None
     ramp_start_effective: dict[str, float] = field(default_factory=dict)
     ramp_started_at: float = 0.0
@@ -82,9 +86,12 @@ class RobotState:
         self.mode = "stop"
         self.pending = None
         self.encoder_speeds.clear()
+        self.encoder_rpm.clear()
+        self.encoder_speed_mps.clear()
         self.last_encoder_at = None
         self.last_fw_timestamp = None
         self.pwm_limit = 100
+        self.pi_period_ms = 10
         self.ramp_start_effective.clear()
         self.status = "UNKNOWN / WAITING" if connected else "DISCONNECTED"
 
@@ -106,8 +113,11 @@ class RobotState:
                 self.mode = "stop"
                 self.pending = None
                 self.encoder_speeds.clear()
+                self.encoder_rpm.clear()
+                self.encoder_speed_mps.clear()
                 self.last_encoder_at = None
                 self.pwm_limit = 100
+                self.pi_period_ms = 10
                 self.ramp_start_effective.clear()
                 self.status = "UNKNOWN / WAITING"
                 reboot = True
@@ -124,6 +134,9 @@ class RobotState:
         limit = LIMIT_RE.search(line)
         if limit and int(limit[1]) <= 100:
             self.pwm_limit = int(limit[1])
+        pi_period = PI_PERIOD_RE.search(line)
+        if pi_period and 10 <= int(pi_period[1]) <= 100:
+            self.pi_period_ms = int(pi_period[1])
 
         if "ramp stop complete; coast" in line.lower() and self.connected:
             self.mode = "coast"
@@ -150,8 +163,13 @@ class RobotState:
                 self.status = "RAMPING TO STOP" if mode == "ramp stop" else "LIVE"
         return reboot
 
-    def encoder(self, rl_speed: float, rr_speed: float, now: float | None = None) -> None:
+    def encoder(self, rl_speed: float, rr_speed: float,
+                now: float | None = None, *,
+                rl_rpm: float = 0.0, rr_rpm: float = 0.0,
+                rl_speed_mps: float = 0.0, rr_speed_mps: float = 0.0) -> None:
         self.encoder_speeds = {"RL": rl_speed, "RR": rr_speed}
+        self.encoder_rpm = {"RL": rl_rpm, "RR": rr_rpm}
+        self.encoder_speed_mps = {"RL": rl_speed_mps, "RR": rr_speed_mps}
         self.last_encoder_at = time.monotonic() if now is None else now
 
     def tick(self, now: float | None = None) -> None:

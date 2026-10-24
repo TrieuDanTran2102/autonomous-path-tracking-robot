@@ -16,8 +16,10 @@ TIM_HandleTypeDef htim3 = {999U, {0}};
 GPIO_TypeDef mock_gpio;
 static uint32_t tick_ms;
 static uint32_t sleep_pin;
+static int64_t encoder_left_total;
+static int64_t encoder_right_total;
 static const char *rx_text;
-static char last_log[256];
+static char last_log[512];
 static int ramp_completed;
 static UART_HandleTypeDef uart;
 
@@ -42,13 +44,38 @@ int HAL_UART_Receive(UART_HandleTypeDef *handle, uint8_t *data,
 }
 int64_t encoder_get_total_counts(motor_id_t motor)
 {
-    (void)motor;
+    if (motor == MOTOR_REAR_LEFT) return encoder_left_total;
+    if (motor == MOTOR_REAR_RIGHT) return encoder_right_total;
     return 0;
 }
 int32_t encoder_get_delta_counts(motor_id_t motor)
 {
     (void)motor;
     return 0;
+}
+float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s)
+{
+    (void)motor;
+    return ((float)counts * 60.0F) / (2142.0F * dt_s);
+}
+float encoder_counts_to_speed_mps(motor_id_t motor, int32_t counts, float dt_s)
+{
+    return encoder_counts_to_rpm(motor, counts, dt_s) * (3.14159265F * 0.065F / 60.0F);
+}
+float encoder_filter_rpm(motor_id_t motor, float raw_rpm)
+{
+    static float filtered[4];
+    unsigned int index = (unsigned int)motor;
+    filtered[index] += 0.20F * (raw_rpm - filtered[index]);
+    return filtered[index];
+}
+float encoder_rpm_to_rad_s(float rpm)
+{
+    return rpm * (2.0F * 3.14159265F / 60.0F);
+}
+float encoder_rpm_to_speed_mps(float rpm)
+{
+    return rpm * (3.14159265F * 0.065F / 60.0F);
 }
 void system_error_raise(system_error_code_t code) { (void)code; }
 int debug_log_printf(debug_log_level_t level, const char *format, ...)
@@ -80,14 +107,40 @@ static void send(const char *command)
 
 int main(void)
 {
+    speed_controller_pair_t speed_controllers;
     assert(motor_control_init() == 0);
+    speed_controller_pair_init(&speed_controllers);
     motor_console_init(&uart);
+    motor_console_set_speed_controllers(&speed_controllers);
+    step(1U);
+    assert(strstr(last_log, "RL total=0, period=0, rpm_x100=0, rpm_ema_x100=0") != NULL);
+    assert(strstr(last_log, "rad_s_x1000=0, rad_s_ema_x1000=0") != NULL);
+    encoder_left_total = 2496;
+    encoder_right_total = 624;
+    step(100U);
+    assert(strstr(last_log, "RL total=2496, period=2496") != NULL);
+    assert(strstr(last_log, "rpm_x100=69916, rpm_ema_x100=13983") != NULL);
+    assert(strstr(last_log, "RR total=624, period=624") != NULL);
     send("limit 30");
     assert(motor_control_get_test_pwm_limit() > 0.299F &&
            motor_control_get_test_pwm_limit() < 0.301F);
     send("limit 101");
     assert(motor_control_get_test_pwm_limit() > 0.299F &&
            motor_control_get_test_pwm_limit() < 0.301F);
+    send("pi period 20");
+    assert(speed_controller_get_period_ms(&speed_controllers) == 20U);
+    assert(strstr(last_log, "pi period updated: 20 ms") != NULL);
+    send("pi period 9");
+    assert(speed_controller_get_period_ms(&speed_controllers) == 20U);
+    assert(strstr(last_log, "invalid PI period") != NULL);
+    send("start left");
+    assert(strstr(last_log, "encoder rear: RL total=") != NULL);
+    assert(strstr(last_log, "RR total=") != NULL);
+    send("stop");
+    send("start right");
+    assert(strstr(last_log, "encoder rear: RL total=") != NULL);
+    assert(strstr(last_log, "RR total=") != NULL);
+    send("stop");
     send("forward");
     assert(sleep_pin == GPIO_PIN_SET);
     for (int i = 0; i < 8; ++i) step(50U);
@@ -105,13 +158,15 @@ int main(void)
     send("brake");
     assert(htim1.compare[TIM_CHANNEL_3] == 1000U);
     assert(htim3.compare[TIM_CHANNEL_3] == 1000U);
-    step(150U);
     assert(strstr(last_log, "command accepted: brake") != NULL);
+    step(150U);
+    assert(strstr(last_log, "encoder rear:") != NULL);
     send("coast");
     assert(htim1.compare[TIM_CHANNEL_3] == 0U);
     assert(htim3.compare[TIM_CHANNEL_3] == 0U);
-    step(150U);
     assert(strstr(last_log, "command accepted: coast") != NULL);
+    step(150U);
+    assert(strstr(last_log, "encoder rear:") != NULL);
     send("stop");
     assert(sleep_pin == GPIO_PIN_RESET);
     send("limit 100");

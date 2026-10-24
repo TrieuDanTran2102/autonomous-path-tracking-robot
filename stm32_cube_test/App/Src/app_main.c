@@ -2,12 +2,14 @@
 #include "encoder.h"
 #include "motor_control.h"
 #include "motor_console.h"
+#include "speed_controller.h"
 #include "debug_log.h"
 #include "system_error.h"
 #include "main.h"
 
 #define CONTROL_PERIOD_MS 10U
 static uint32_t previous_sample_ms;
+static speed_controller_pair_t speed_controllers;
 
 extern UART_HandleTypeDef huart1;
 
@@ -24,6 +26,15 @@ void app_init(void)
         Error_Handler();
     }
 
+    /* Measured with two 10-wheel-revolution trials (TIM encoder in x4 mode). */
+    if ((encoder_set_counts_per_wheel_rev(MOTOR_REAR_LEFT, 2142.0F) != 0) ||
+        (encoder_set_counts_per_wheel_rev(MOTOR_REAR_RIGHT, 2142.0F) != 0) ||
+        (encoder_set_wheel_diameter_m(0.065F) != 0))
+    {
+        system_error_raise(SYSTEM_ERROR_ENCODER_INIT);
+        Error_Handler();
+    }
+
     /* Motors on the left side are physically mirrored relative to the right side. */
     motor_control_set_inverted(MOTOR_FRONT_LEFT, 1);
     motor_control_set_inverted(MOTOR_REAR_LEFT, 1);
@@ -31,8 +42,14 @@ void app_init(void)
     /* With the calibrated forward direction, TIM4 counts decrease on REAR_RIGHT. */
     encoder_set_inverted(MOTOR_REAR_RIGHT, 1);
 
+    /* Prepare independent left/right speed-loop state. Open-loop commands
+     * remain the only source of motor PWM until the PI loop is added. */
+    speed_controller_pair_init(&speed_controllers);
+
     previous_sample_ms = HAL_GetTick();
+    speed_controller_start(&speed_controllers, previous_sample_ms);
     motor_console_init(&huart1);
+    motor_console_set_speed_controllers(&speed_controllers);
     (void)DEBUG_LOG_INFO("application initialized; PWM outputs are disabled");
 }
 
@@ -45,6 +62,16 @@ void app_step(void)
     {
         previous_sample_ms = now_ms;
         encoder_update((float)elapsed_ms * 0.001F);
+    }
+
+    if (speed_controller_update_due(&speed_controllers, now_ms) != 0)
+    {
+        /* Feedback is updated at the selected fixed PI period. The PI output
+         * stage is added in the next task and will consume these values. */
+        (void)speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_LEFT,
+                                            encoder_get_rpm(MOTOR_REAR_LEFT));
+        (void)speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_RIGHT,
+                                            encoder_get_rpm(MOTOR_REAR_RIGHT));
     }
 
     motor_console_process(now_ms);

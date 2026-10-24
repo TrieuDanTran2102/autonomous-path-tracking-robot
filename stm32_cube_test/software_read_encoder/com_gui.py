@@ -11,11 +11,16 @@ Run:
     python3 com_gui.py --port /dev/ttyUSB0 --baud 921600
 
 Log line that is parsed (everything else is ignored):
-    [      8781] INFO: encoder rear: RL total=95, period=18; RR total=1517, period=894
+    [ 8781] INFO: encoder rear: RL total=95, period=18, rpm_x100=504,
+    rpm_ema_x100=420, rad_s_x1000=528, rad_s_ema_x1000=440,
+    speed_mm_s=17, speed_ema_mm_s=14; RR total=1517, period=894, ...
 
 Speed [counts/s] = period * 1000 / (timestamp_now - timestamp_prev)
 (falls back to period * 10, i.e. a 100 ms log period, when no valid previous
 timestamp exists).
+Raw/EMA RPM, rad/s and m/s are read from the extended firmware fields. For
+older logs they are derived with 2142 counts/wheel-revolution, a 0.065 m wheel
+diameter and an EMA alpha of 0.20.
 
 Pause behaviour: while paused the UART is still read and every sample is still
 stored (so Export CSV contains everything), but the chart is frozen at the
@@ -27,13 +32,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import random
 import re
 import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import numpy as np
@@ -43,7 +49,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from serial.tools import list_ports
 
-from motion_model import RobotState
+from motion_model import PI_PERIOD_RE, RobotState
 from motion_widget import MotionPanel
 
 # --------------------------------------------------------------------------- #
@@ -72,7 +78,10 @@ SERIAL_EMIT_INTERVAL_S = 0.02
 
 MISMATCH_OK_PCT = 5.0
 MISMATCH_WARN_PCT = 10.0
-DISPLAY_SMOOTHING_ALPHA = 0.30    # display only; CSV and numeric cards stay raw
+DISPLAY_SMOOTHING_ALPHA = 0.30    # plot only; does not alter firmware EMA or CSV
+FIRMWARE_EMA_ALPHA = 0.20
+COUNTS_PER_WHEEL_REV = 2142.0
+WHEEL_DIAMETER_M = 0.065
 
 COLOR_BG = "#0b0d10"
 COLOR_PANEL = "#12161c"
@@ -87,8 +96,18 @@ COLOR_RED = "#e5484d"
 
 LOG_RE = re.compile(
     r"\[\s*(?P<timestamp>\d+)\]\s+INFO:\s+encoder rear:\s+"
-    r"RL total=(?P<rl_total>-?\d+), period=(?P<rl_period>-?\d+);\s+"
+    r"RL total=(?P<rl_total>-?\d+), period=(?P<rl_period>-?\d+)"
+    r"(?P<rl_metrics>(?:,\s*[A-Za-z0-9_]+=-?\d+)*);\s+"
     r"RR total=(?P<rr_total>-?\d+), period=(?P<rr_period>-?\d+)"
+    r"(?P<rr_metrics>(?:,\s*[A-Za-z0-9_]+=-?\d+)*)"
+)
+METRIC_RE = re.compile(r"([A-Za-z0-9_]+)=(-?\d+)")
+
+# Firmware builds before the unified rear-pair telemetry change used these
+# lines while only one rear wheel or one side group was running.
+SINGLE_ENCODER_LOG_RE = re.compile(
+    r"\[\s*(?P<timestamp>\d+)\]\s+INFO:\s+encoder "
+    r"(?P<side>left|right):\s+total=(?P<total>-?\d+),\s+delta=-?\d+"
 )
 
 DUTIES_RE = re.compile(
@@ -97,9 +116,16 @@ DUTIES_RE = re.compile(
 )
 
 CSV_COLUMNS = [
-    "timestamp_ms", "time_s",
+    "timestamp_ms", "time_s", "capture_time_s",
+    "mode", "pwm_limit_pct",
+    "fl_duty_pct", "fr_duty_pct", "rl_duty_pct", "rr_duty_pct",
+    "fl_target_pct", "fr_target_pct", "rl_target_pct", "rr_target_pct",
     "rl_total", "rl_period", "rl_speed_counts_s",
+    "rl_rpm_raw", "rl_rpm_filtered", "rl_rad_s_raw", "rl_rad_s_filtered",
+    "rl_speed_m_s_raw", "rl_speed_m_s_filtered",
     "rr_total", "rr_period", "rr_speed_counts_s",
+    "rr_rpm_raw", "rr_rpm_filtered", "rr_rad_s_raw", "rr_rad_s_filtered",
+    "rr_speed_m_s_raw", "rr_speed_m_s_filtered",
     "difference_counts_s", "mismatch_percent",
 ]
 
@@ -143,13 +169,13 @@ QComboBox QAbstractItemView {{
     background-color: {COLOR_PANEL}; border: 1px solid #2b3440;
     selection-background-color: #1f6feb; selection-color: white; outline: none;
 }}
-QDoubleSpinBox {{
+QDoubleSpinBox, QSpinBox {{
     background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 4px 6px; color: {COLOR_TEXT};
     font-family: "Consolas", "Menlo", "DejaVu Sans Mono", monospace;
 }}
-QDoubleSpinBox:focus {{ border-color: #1f6feb; }}
-QDoubleSpinBox:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
+QDoubleSpinBox:focus, QSpinBox:focus {{ border-color: #1f6feb; }}
+QDoubleSpinBox:disabled, QSpinBox:disabled {{ color: #566170; border-color: #1e252d; background-color: #11151a; }}
 QLineEdit {{
     background-color: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 5px 8px; color: {COLOR_TEXT};
@@ -190,15 +216,77 @@ class EncoderSample:
     rl_total: int
     rl_period: int
     rl_speed: float            # counts/s
+    rl_rpm: float
+    rl_rpm_filtered: float
+    rl_rad_s: float
+    rl_rad_s_filtered: float
+    rl_speed_mps: float
+    rl_speed_mps_filtered: float
     rr_total: int
     rr_period: int
     rr_speed: float            # counts/s
+    rr_rpm: float
+    rr_rpm_filtered: float
+    rr_rad_s: float
+    rr_rad_s_filtered: float
+    rr_speed_mps: float
+    rr_speed_mps_filtered: float
     difference: float          # RL - RR, counts/s
     mismatch_pct: float
+    mode: str = "unknown"
+    pwm_limit_pct: int = 100
+    fl_duty_pct: int = 0
+    fr_duty_pct: int = 0
+    rl_duty_pct: int = 0
+    rr_duty_pct: int = 0
+    fl_target_pct: float = 0.0
+    fr_target_pct: float = 0.0
+    rl_target_pct: float = 0.0
+    rr_target_pct: float = 0.0
 
 
 def mismatch_percent(rl_speed: float, rr_speed: float) -> float:
     return abs(rl_speed - rr_speed) / max(abs(rl_speed), abs(rr_speed), 1.0) * 100.0
+
+
+def sample_with_robot_state(sample: EncoderSample, robot: RobotState) -> EncoderSample:
+    """Attach the confirmed motor settings that were active for this sample."""
+    now = time.monotonic()
+    return replace(
+        sample,
+        mode=robot.mode,
+        pwm_limit_pct=robot.pwm_limit,
+        fl_duty_pct=robot.duties["FL"],
+        fr_duty_pct=robot.duties["FR"],
+        rl_duty_pct=robot.duties["RL"],
+        rr_duty_pct=robot.duties["RR"],
+        fl_target_pct=robot.effective("FL", now),
+        fr_target_pct=robot.effective("FR", now),
+        rl_target_pct=robot.effective("RL", now),
+        rr_target_pct=robot.effective("RR", now),
+    )
+
+
+def sample_csv_row(sample: EncoderSample, capture_start_s: float) -> list[object]:
+    """Return one stable CSV row, including motor state and capture-relative time."""
+    return [
+        sample.timestamp_ms, f"{sample.time_s:.3f}",
+        f"{sample.time_s - capture_start_s:.3f}",
+        sample.mode, sample.pwm_limit_pct,
+        sample.fl_duty_pct, sample.fr_duty_pct,
+        sample.rl_duty_pct, sample.rr_duty_pct,
+        f"{sample.fl_target_pct:.3f}", f"{sample.fr_target_pct:.3f}",
+        f"{sample.rl_target_pct:.3f}", f"{sample.rr_target_pct:.3f}",
+        sample.rl_total, sample.rl_period, f"{sample.rl_speed:.3f}",
+        f"{sample.rl_rpm:.3f}", f"{sample.rl_rpm_filtered:.3f}",
+        f"{sample.rl_rad_s:.6f}", f"{sample.rl_rad_s_filtered:.6f}",
+        f"{sample.rl_speed_mps:.6f}", f"{sample.rl_speed_mps_filtered:.6f}",
+        sample.rr_total, sample.rr_period, f"{sample.rr_speed:.3f}",
+        f"{sample.rr_rpm:.3f}", f"{sample.rr_rpm_filtered:.3f}",
+        f"{sample.rr_rad_s:.6f}", f"{sample.rr_rad_s_filtered:.6f}",
+        f"{sample.rr_speed_mps:.6f}", f"{sample.rr_speed_mps_filtered:.6f}",
+        f"{sample.difference:.3f}", f"{sample.mismatch_pct:.3f}",
+    ]
 
 
 def smooth_series(values: np.ndarray, alpha: float) -> np.ndarray:
@@ -221,9 +309,52 @@ class SampleBuilder:
         self._prev_ts: int | None = None
         self._prev_time_ms: float | None = None
         self._offset_ms: float = 0.0
+        self._last_totals: dict[str, int | None] = {"left": None, "right": None}
+        self._last_total_ts: dict[str, int | None] = {"left": None, "right": None}
+        self._ema_rpm: dict[str, float | None] = {"left": None, "right": None}
 
     def build(self, ts: int, rl_total: int, rl_period: int,
-              rr_total: int, rr_period: int) -> EncoderSample:
+              rr_total: int, rr_period: int,
+              rl_metrics: dict[str, float] | None = None,
+              rr_metrics: dict[str, float] | None = None) -> EncoderSample:
+        sample = self._build_sample(
+            ts, rl_total, rl_period, rr_total, rr_period,
+            rl_metrics, rr_metrics,
+        )
+        self._last_totals.update(left=rl_total, right=rr_total)
+        self._last_total_ts.update(left=ts, right=ts)
+        return sample
+
+    def build_single(self, ts: int, side: str, total: int) -> EncoderSample:
+        """Build a sample from a legacy single-wheel log line.
+
+        The firmware's legacy ``delta`` value covered its 10 ms control tick,
+        not the 100 ms UART reporting interval.  Derive the period from two
+        reported totals so the displayed counts/s stays correctly scaled.
+        """
+        previous_total = self._last_totals[side]
+        previous_ts = self._last_total_ts[side]
+        period = 0
+        if (previous_total is not None and previous_ts is not None
+                and 0 < ts - previous_ts <= MAX_VALID_DT_MS):
+            period = total - previous_total
+
+        rl_total = total if side == "left" else (self._last_totals["left"] or 0)
+        rr_total = total if side == "right" else (self._last_totals["right"] or 0)
+        sample = self._build_sample(
+            ts,
+            rl_total, period if side == "left" else 0,
+            rr_total, period if side == "right" else 0,
+        )
+        self._last_totals[side] = total
+        self._last_total_ts[side] = ts
+        return sample
+
+    def _build_sample(self, ts: int, rl_total: int, rl_period: int,
+                      rr_total: int, rr_period: int,
+                      rl_metrics: dict[str, float] | None = None,
+                      rr_metrics: dict[str, float] | None = None
+                      ) -> EncoderSample:
         dt_ms = NOMINAL_LOG_PERIOD_MS
         if self._prev_ts is not None and self._prev_time_ms is not None:
             delta = ts - self._prev_ts
@@ -240,30 +371,86 @@ class SampleBuilder:
 
         rl_speed = rl_period * 1000.0 / dt_ms
         rr_speed = rr_period * 1000.0 / dt_ms
+        rl_values = self._derive_wheel_metrics("left", rl_speed, rl_metrics)
+        rr_values = self._derive_wheel_metrics("right", rr_speed, rr_metrics)
         return EncoderSample(
             timestamp_ms=ts,
             time_s=time_ms / 1000.0,
             dt_ms=dt_ms,
             rl_total=rl_total, rl_period=rl_period, rl_speed=rl_speed,
+            rl_rpm=rl_values[0], rl_rpm_filtered=rl_values[1],
+            rl_rad_s=rl_values[2], rl_rad_s_filtered=rl_values[3],
+            rl_speed_mps=rl_values[4], rl_speed_mps_filtered=rl_values[5],
             rr_total=rr_total, rr_period=rr_period, rr_speed=rr_speed,
+            rr_rpm=rr_values[0], rr_rpm_filtered=rr_values[1],
+            rr_rad_s=rr_values[2], rr_rad_s_filtered=rr_values[3],
+            rr_speed_mps=rr_values[4], rr_speed_mps_filtered=rr_values[5],
             difference=rl_speed - rr_speed,
             mismatch_pct=mismatch_percent(rl_speed, rr_speed),
         )
+
+    def _derive_wheel_metrics(self, side: str, speed_counts_s: float,
+                              supplied: dict[str, float] | None
+                              ) -> tuple[float, float, float, float, float, float]:
+        supplied = supplied or {}
+        rpm = supplied.get("rpm", speed_counts_s * 60.0 / COUNTS_PER_WHEEL_REV)
+        rpm_filtered = supplied.get("rpm_filtered")
+        if rpm_filtered is None:
+            previous = self._ema_rpm[side]
+            rpm_filtered = (rpm if previous is None else
+                            previous + FIRMWARE_EMA_ALPHA * (rpm - previous))
+        self._ema_rpm[side] = rpm_filtered
+        rad_s = supplied.get("rad_s", rpm * 2.0 * math.pi / 60.0)
+        rad_s_filtered = supplied.get(
+            "rad_s_filtered", rpm_filtered * 2.0 * math.pi / 60.0)
+        speed_mps = supplied.get(
+            "speed_mps", rpm * math.pi * WHEEL_DIAMETER_M / 60.0)
+        speed_mps_filtered = supplied.get(
+            "speed_mps_filtered",
+            rpm_filtered * math.pi * WHEEL_DIAMETER_M / 60.0)
+        return (rpm, rpm_filtered, rad_s, rad_s_filtered,
+                speed_mps, speed_mps_filtered)
+
+
+def _parse_firmware_metrics(text: str) -> dict[str, float]:
+    """Decode scaled integer UART fields while tolerating older firmware."""
+    raw = {key: int(value) for key, value in METRIC_RE.findall(text)}
+    result: dict[str, float] = {}
+    mappings = {
+        "rpm_x100": ("rpm", 100.0),
+        "rpm_ema_x100": ("rpm_filtered", 100.0),
+        "rad_s_x1000": ("rad_s", 1000.0),
+        "rad_s_ema_x1000": ("rad_s_filtered", 1000.0),
+        "speed_mm_s": ("speed_mps", 1000.0),
+        "speed_ema_mm_s": ("speed_mps_filtered", 1000.0),
+    }
+    for source, (target, scale) in mappings.items():
+        if source in raw:
+            result[target] = raw[source] / scale
+    return result
 
 
 def parse_encoder_line(line: str, builder: SampleBuilder) -> EncoderSample | None:
     """Return a sample for a valid encoder line, None for anything else."""
     match = LOG_RE.search(line)
-    if match is None:
-        return None
     try:
-        return builder.build(
-            int(match["timestamp"]),
-            int(match["rl_total"]), int(match["rl_period"]),
-            int(match["rr_total"]), int(match["rr_period"]),
-        )
+        if match is not None:
+            return builder.build(
+                int(match["timestamp"]),
+                int(match["rl_total"]), int(match["rl_period"]),
+                int(match["rr_total"]), int(match["rr_period"]),
+                _parse_firmware_metrics(match["rl_metrics"]),
+                _parse_firmware_metrics(match["rr_metrics"]),
+            )
+
+        match = SINGLE_ENCODER_LOG_RE.search(line)
+        if match is not None:
+            return builder.build_single(
+                int(match["timestamp"]), match["side"], int(match["total"])
+            )
     except (ValueError, OverflowError):
         return None
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -389,6 +576,8 @@ class DemoSource(LineSource):
         prev_ts = ts0
         rl_total = 0
         rr_total = 0
+        rl_rpm_ema = 0.0
+        rr_rpm_ema = 0.0
         iteration = 0
         modes = ("stop", "forward", "turn left", "turn right",
                  "rotate left", "rotate right", "reverse", "stop")
@@ -414,10 +603,28 @@ class DemoSource(LineSource):
             rr_period = int(round(rr_speed * dt))
             rl_total += rl_period
             rr_total += rr_period
+            rl_rpm = rl_speed * 60.0 / COUNTS_PER_WHEEL_REV
+            rr_rpm = rr_speed * 60.0 / COUNTS_PER_WHEEL_REV
+            rl_rpm_ema += FIRMWARE_EMA_ALPHA * (rl_rpm - rl_rpm_ema)
+            rr_rpm_ema += FIRMWARE_EMA_ALPHA * (rr_rpm - rr_rpm_ema)
+
+            def metrics(rpm: float, rpm_ema: float) -> str:
+                rad_s = rpm * 2.0 * math.pi / 60.0
+                rad_s_ema = rpm_ema * 2.0 * math.pi / 60.0
+                speed = rpm * math.pi * WHEEL_DIAMETER_M / 60.0
+                speed_ema = rpm_ema * math.pi * WHEEL_DIAMETER_M / 60.0
+                return (f"rpm_x100={round(rpm * 100)}, "
+                        f"rpm_ema_x100={round(rpm_ema * 100)}, "
+                        f"rad_s_x1000={round(rad_s * 1000)}, "
+                        f"rad_s_ema_x1000={round(rad_s_ema * 1000)}, "
+                        f"speed_mm_s={round(speed * 1000)}, "
+                        f"speed_ema_mm_s={round(speed_ema * 1000)}")
 
             lines.append(
-                f"[{ts:>10}] INFO: encoder rear: RL total={rl_total}, period={rl_period}; "
-                f"RR total={rr_total}, period={rr_period}")
+                f"[{ts:>10}] INFO: encoder rear: RL total={rl_total}, period={rl_period}, "
+                f"{metrics(rl_rpm, rl_rpm_ema)}; "
+                f"RR total={rr_total}, period={rr_period}, "
+                f"{metrics(rr_rpm, rr_rpm_ema)}")
             if iteration % 17 == 0:
                 lines.append(f"[{ts:>10}] INFO: heartbeat ok")
             if iteration % 41 == 0:
@@ -489,6 +696,12 @@ class ChannelCard(QtWidgets.QFrame):
         self.period_label.setObjectName("mono")
         self.total_label = QtWidgets.QLabel("\u2014")
         self.total_label.setObjectName("mono")
+        self.rpm_label = QtWidgets.QLabel("\u2014")
+        self.rpm_label.setObjectName("mono")
+        self.rad_s_label = QtWidgets.QLabel("\u2014")
+        self.rad_s_label.setObjectName("mono")
+        self.mps_label = QtWidgets.QLabel("\u2014")
+        self.mps_label.setObjectName("mono")
 
         speed_row = QtWidgets.QHBoxLayout()
         speed_row.addWidget(self.speed_label)
@@ -498,7 +711,10 @@ class ChannelCard(QtWidgets.QFrame):
         grid = QtWidgets.QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(2)
-        for row, (caption, value) in enumerate((("Period", self.period_label),
+        for row, (caption, value) in enumerate((("RPM raw / EMA", self.rpm_label),
+                                                ("rad/s raw / EMA", self.rad_s_label),
+                                                ("m/s raw / EMA", self.mps_label),
+                                                ("Period", self.period_label),
                                                 ("Total", self.total_label))):
             cap = QtWidgets.QLabel(caption)
             cap.setObjectName("muted")
@@ -516,13 +732,20 @@ class ChannelCard(QtWidgets.QFrame):
     def is_enabled(self) -> bool:
         return self.checkbox.isChecked()
 
-    def set_values(self, speed: float, period: int, total: int) -> None:
+    def set_values(self, speed: float, rpm: float, rpm_filtered: float,
+                   rad_s: float, rad_s_filtered: float,
+                   speed_mps: float, speed_mps_filtered: float,
+                   period: int, total: int) -> None:
         self.speed_label.setText(f"{speed:,.1f}")
+        self.rpm_label.setText(f"{rpm:+,.2f} / {rpm_filtered:+,.2f}")
+        self.rad_s_label.setText(f"{rad_s:+,.3f} / {rad_s_filtered:+,.3f}")
+        self.mps_label.setText(f"{speed_mps:+,.3f} / {speed_mps_filtered:+,.3f}")
         self.period_label.setText(f"{period:,d}")
         self.total_label.setText(f"{total:,d}")
 
     def clear_values(self) -> None:
-        for label in (self.speed_label, self.period_label, self.total_label):
+        for label in (self.speed_label, self.rpm_label, self.rad_s_label, self.mps_label,
+                      self.period_label, self.total_label):
             label.setText("\u2014")
 
 
@@ -807,7 +1030,7 @@ class MainWindow(QtWidgets.QMainWindow):
         command_caption.setObjectName("muted")
         self.command_input = QtWidgets.QLineEdit()
         self.command_input.setPlaceholderText(
-            "Type an STM32 command, for example: start, stop, forward, reverse"
+            "Type a command, e.g. start, stop, clear, pi period 10"
         )
         self.command_input.setMaxLength(31)  # firmware console line buffer is 32 bytes
         self.command_input.returnPressed.connect(self._send_typed_command)
@@ -913,6 +1136,38 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.addLayout(maneuver_row)
         row4.addStretch(1)
         outer.addLayout(row4)
+
+        # Fixed PI-loop timing.  It is configurable now, although the actual
+        # PI-to-PWM stage is deliberately added in a later task.
+        pi_row = QtWidgets.QHBoxLayout()
+        pi_row.setSpacing(7)
+        pi_caption = QtWidgets.QLabel("PI period")
+        pi_caption.setObjectName("muted")
+        self.pi_period_spin = QtWidgets.QSpinBox()
+        self.pi_period_spin.setRange(10, 100)
+        self.pi_period_spin.setSingleStep(5)
+        self.pi_period_spin.setValue(10)
+        self.pi_period_spin.setSuffix(" ms")
+        self.pi_period_spin.setKeyboardTracking(False)
+        self.pi_period_spin.setFixedWidth(90)
+        self.pi_period_spin.setToolTip(
+            "Fixed update period of the left/right PI scheduler; 10 ms is the recommended default"
+        )
+        self.set_pi_period_button = QtWidgets.QPushButton("Set")
+        self.set_pi_period_button.setFixedWidth(48)
+        self.set_pi_period_button.setToolTip("Send the selected PI period to the STM32")
+        self.set_pi_period_button.clicked.connect(self._send_pi_period)
+        pi_hint = QtWidgets.QLabel("10–100 ms · recommended: 10 ms")
+        pi_hint.setObjectName("muted")
+        self.pi_period_controls: list[QtWidgets.QWidget] = [
+            self.pi_period_spin, self.set_pi_period_button,
+        ]
+        pi_row.addWidget(pi_caption)
+        pi_row.addWidget(self.pi_period_spin)
+        pi_row.addWidget(self.set_pi_period_button)
+        pi_row.addWidget(pi_hint)
+        pi_row.addStretch(1)
+        outer.addLayout(pi_row)
         return frame
 
     def _build_left_panel(self) -> QtWidgets.QWidget:
@@ -992,7 +1247,10 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.pause_button.toggled.connect(self._on_pause_toggled)
         self.clear_button = QtWidgets.QPushButton("Clear")
-        self.clear_button.clicked.connect(self._clear_data)
+        self.clear_button.setToolTip(
+            "Clear chart data, pending CSV rows, statistics, and the visible UART log"
+        )
+        self.clear_button.clicked.connect(self._clear_session)
         self.export_button = QtWidgets.QPushButton("Export CSV")
         self.export_button.clicked.connect(self._export_csv)
         self.raw_check = QtWidgets.QCheckBox("Raw UART log")
@@ -1180,6 +1438,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if isinstance(self._worker, SerialReader):
             self._send_command("duty")
             self._send_command("limit")
+            self._send_command("pi period")
 
     def _on_error(self, message: str, was_open: bool) -> None:
         self._log_system(message)
@@ -1215,6 +1474,8 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setEnabled(command_enabled)
         for widget in self.duty_controls:
             widget.setEnabled(command_enabled)
+        for widget in self.pi_period_controls:
+            widget.setEnabled(command_enabled)
 
     def _send_wheel_duty(self, wheel: str) -> bool:
         percent = int(round(self.duty_spins[wheel].value() * 100.0))
@@ -1225,6 +1486,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self._send_wheel_duty(wheel):
                 return
         self.statusBar().showMessage("All four wheel duties were sent", 4000)
+
+    def _send_pi_period(self) -> bool:
+        return self._send_command(f"pi period {self.pi_period_spin.value()}")
 
     def _send_typed_command(self) -> None:
         command = self.command_input.text().strip()
@@ -1237,6 +1501,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not command:
             self.statusBar().showMessage("Enter a command before sending", 3000)
             return False
+        if command == "clear":
+            self._clear_session()
+            return True
         if any(ord(char) < 0x20 or ord(char) > 0x7e for char in command):
             message = "Commands must contain printable ASCII characters only"
             self._log_system(message)
@@ -1297,6 +1564,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if "duty updated:" in line.lower():
                 for wheel, percent in self.robot.duties.items():
                     self.duty_spins[wheel.lower()].setValue(percent / 100.0)
+            if PI_PERIOD_RE.search(line) is not None:
+                self.pi_period_spin.setValue(self.robot.pi_period_ms)
             try:
                 sample = parse_encoder_line(line, self._builder)
             except Exception as exc:  # noqa: BLE001 - never crash on bad data
@@ -1304,8 +1573,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             if sample is None:
                 continue
+            sample = sample_with_robot_state(sample, self.robot)
             self._append_sample(sample)
-            self.robot.encoder(sample.rl_speed, sample.rr_speed)
+            self.robot.encoder(
+                sample.rl_speed, sample.rr_speed,
+                rl_rpm=sample.rl_rpm_filtered, rr_rpm=sample.rr_rpm_filtered,
+                rl_speed_mps=sample.rl_speed_mps_filtered,
+                rr_speed_mps=sample.rr_speed_mps_filtered,
+            )
             got_sample = True
 
         self.motion_panel.refresh()
@@ -1313,8 +1588,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if got_sample and self._latest is not None:
             sample = self._latest
             self._last_data_mono = time.monotonic()
-            self.card_rl.set_values(sample.rl_speed, sample.rl_period, sample.rl_total)
-            self.card_rr.set_values(sample.rr_speed, sample.rr_period, sample.rr_total)
+            self.card_rl.set_values(
+                sample.rl_speed, sample.rl_rpm, sample.rl_rpm_filtered,
+                sample.rl_rad_s, sample.rl_rad_s_filtered,
+                sample.rl_speed_mps, sample.rl_speed_mps_filtered,
+                sample.rl_period, sample.rl_total,
+            )
+            self.card_rr.set_values(
+                sample.rr_speed, sample.rr_rpm, sample.rr_rpm_filtered,
+                sample.rr_rad_s, sample.rr_rad_s_filtered,
+                sample.rr_speed_mps, sample.rr_speed_mps_filtered,
+                sample.rr_period, sample.rr_total,
+            )
             self.diff_card.set_values(sample.difference, sample.mismatch_pct)
             self.count_label.setText(f"Samples: {self._total_count:,}")
             self.ts_label.setText(f"FW timestamp: {sample.timestamp_ms:,} ms")
@@ -1329,10 +1614,12 @@ class MainWindow(QtWidgets.QMainWindow):
                                  or self._samples[0].time_s < oldest_allowed):
             self._samples.popleft()
 
-    def _clear_data(self) -> None:
+    def _clear_session(self) -> None:
         self._samples.clear()
         self._latest = None
         self._total_count = 0
+        self._last_data_mono = None
+        self._dirty = False
         self._pause_t_end = None
         self._builder.reset()
         self._vis_samples = []
@@ -1345,8 +1632,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.diff_card.clear_values()
         self.count_label.setText("Samples: 0")
         self.ts_label.setText("FW timestamp: \u2014")
+        self.robot.encoder_speeds.clear()
+        self.robot.encoder_rpm.clear()
+        self.robot.encoder_speed_mps.clear()
+        self.robot.last_encoder_at = None
+        self._console_buffer.clear()
+        self._console_pending = []
+        self.console.clear()
         self._hide_hover()
         self._refresh_plot()
+        self.motion_panel.refresh()
+        self._update_status()
+        self.statusBar().showMessage(
+            "Capture cleared; the next CSV export will contain only new samples", 6000
+        )
 
     def _export_csv(self) -> None:
         if not self._samples:
@@ -1358,17 +1657,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not path:
             return
         snapshot = list(self._samples)
+        capture_start_s = snapshot[0].time_s
         try:
             with open(path, "w", newline="", encoding="utf-8") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(CSV_COLUMNS)
                 for s in snapshot:
-                    writer.writerow([
-                        s.timestamp_ms, f"{s.time_s:.3f}",
-                        s.rl_total, s.rl_period, f"{s.rl_speed:.3f}",
-                        s.rr_total, s.rr_period, f"{s.rr_speed:.3f}",
-                        f"{s.difference:.3f}", f"{s.mismatch_pct:.3f}",
-                    ])
+                    writer.writerow(sample_csv_row(s, capture_start_s))
         except OSError as exc:
             QtWidgets.QMessageBox.warning(self, "Export failed", f"Could not write file:\n{exc}")
             return
@@ -1568,7 +1863,11 @@ class MainWindow(QtWidgets.QMainWindow):
             "<div style='font-family:Consolas,\"DejaVu Sans Mono\",monospace; font-size:12px;'>"
             f"<span style='color:{COLOR_MUTED}'>t = {s.time_s:.3f} s &nbsp;|&nbsp; FW {s.timestamp_ms:,} ms</span><br>"
             f"<span style='color:{COLOR_RL}'><b>RL</b></span> {s.rl_speed:+,.1f} counts/s<br>"
+            f"<span style='color:{COLOR_RL}'>RL raw</span> {s.rl_rpm:+,.2f} RPM &nbsp; {s.rl_rad_s:+,.3f} rad/s &nbsp; {s.rl_speed_mps:+,.3f} m/s<br>"
+            f"<span style='color:{COLOR_RL}'>RL EMA</span> {s.rl_rpm_filtered:+,.2f} RPM &nbsp; {s.rl_rad_s_filtered:+,.3f} rad/s &nbsp; {s.rl_speed_mps_filtered:+,.3f} m/s<br>"
             f"<span style='color:{COLOR_RR}'><b>RR</b></span> {s.rr_speed:+,.1f} counts/s<br>"
+            f"<span style='color:{COLOR_RR}'>RR raw</span> {s.rr_rpm:+,.2f} RPM &nbsp; {s.rr_rad_s:+,.3f} rad/s &nbsp; {s.rr_speed_mps:+,.3f} m/s<br>"
+            f"<span style='color:{COLOR_RR}'>RR EMA</span> {s.rr_rpm_filtered:+,.2f} RPM &nbsp; {s.rr_rad_s_filtered:+,.3f} rad/s &nbsp; {s.rr_speed_mps_filtered:+,.3f} m/s<br>"
             f"<span style='color:{COLOR_TEXT}'><b>\u0394 RL\u2212RR</b></span> {s.difference:+,.1f} counts/s"
             "</div>"
         )

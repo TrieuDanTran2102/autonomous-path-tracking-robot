@@ -4,6 +4,8 @@
 #include "motor_control.h"
 #include <stdint.h>
 
+#define ENCODER_SPEED_EMA_ALPHA 0.20F
+
 /* Only MOTOR_REAR_LEFT (TIM2) and MOTOR_REAR_RIGHT (TIM4) have encoders. */
 int encoder_init(void);
 void encoder_update(float dt_s);
@@ -15,5 +17,12 @@ int32_t encoder_get_delta_counts(motor_id_t motor);
 int64_t encoder_get_total_counts(motor_id_t motor);
 float encoder_get_rpm(motor_id_t motor);
 float encoder_get_speed_mps(motor_id_t motor);
+/* Convert a count delta measured over dt_s using the configured CPR/diameter. */
+float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s);
+float encoder_counts_to_speed_mps(motor_id_t motor, int32_t counts, float dt_s);
+/* Apply the firmware speed EMA to one raw report-window RPM sample. */
+float encoder_filter_rpm(motor_id_t motor, float raw_rpm);
+float encoder_rpm_to_rad_s(float rpm);
+float encoder_rpm_to_speed_mps(float rpm);
 
 #endif

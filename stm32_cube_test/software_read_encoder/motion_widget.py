@@ -129,7 +129,8 @@ class RobotCanvas(QtWidgets.QWidget):
         else:
             sensor_state = self.state.encoder_status()
             if sensor_state == "MEASURED":
-                sensor = f"{self.state.encoder_speeds[wheel]:+,.0f} counts/s"
+                sensor = (f"{self.state.encoder_rpm.get(wheel, 0.0):+,.1f} RPM · "
+                          f"{self.state.encoder_speed_mps.get(wheel, 0.0):+,.3f} m/s")
             else:
                 sensor = sensor_state
         x0 = 5 if left else 383
