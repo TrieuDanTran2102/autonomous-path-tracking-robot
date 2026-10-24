@@ -44,6 +44,7 @@ C_SOURCES =  \
 Core/Src/main.c \
 App/Src/app_main.c \
 App/Src/motor_control.c \
+App/Src/motor_console.c \
 App/Src/encoder.c \
 App/Src/debug_log.c \
 App/Src/system_error.c \
