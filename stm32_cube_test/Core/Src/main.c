@@ -18,13 +18,17 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "app_main.h"
 #include "debug_log.h"
 #include "system_error.h"
+#include "uart_protocol.h"
 
+#include "string.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,8 +61,45 @@ DMA_HandleTypeDef hdma_usart1_tx;
 DMA_HandleTypeDef hdma_usart3_tx;
 DMA_HandleTypeDef hdma_usart3_rx;
 
+/* Definitions for taskUart */
+osThreadId_t taskUartHandle;
+const osThreadAttr_t taskUart_attributes = {
+  .name = "taskUart",
+  .stack_size = 128 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
+/* Definitions for taskMotor */
+osThreadId_t taskMotorHandle;
+const osThreadAttr_t taskMotor_attributes = {
+  .name = "taskMotor",
+  .stack_size = 128 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal,
+};
+/* Definitions for taskStatus */
+osThreadId_t taskStatusHandle;
+const osThreadAttr_t taskStatus_attributes = {
+  .name = "taskStatus",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityLow,
+};
+/* Definitions for messageQueue */
+osMessageQueueId_t messageQueueHandle;
+const osMessageQueueAttr_t messageQueue_attributes = {
+  .name = "messageQueue"
+};
+/* Definitions for commandQueue */
+osMessageQueueId_t commandQueueHandle;
+const osMessageQueueAttr_t commandQueue_attributes = {
+  .name = "commandQueue"
+};
+/* Definitions for statusQueue */
+osMessageQueueId_t statusQueueHandle;
+const osMessageQueueAttr_t statusQueue_attributes = {
+  .name = "statusQueue"
+};
 /* USER CODE BEGIN PV */
-
+// uint8_t uart_rx_buffer[4];
+// uint8_t uart_tx_buffer[256];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -72,12 +113,26 @@ static void MX_USART1_UART_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_TIM3_Init(void);
+void uartTask_handle(void *argument);
+void taskMotor_handle(void *argument);
+void taskStatus_handle(void *argument);
+
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+// void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
+//   if (huart->Instance == USART3) {
+//     // Process the received data in uart_rx_buffer
+//     // uart_protocol_process();
+//     HAL_UART_Transmit(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer), 100);
+
+//     // Restart the DMA reception for the next data
+//     HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
+//   }
+// }
 
 /* USER CODE END 0 */
 
@@ -121,10 +176,67 @@ int main(void)
   /* USER CODE BEGIN 2 */
   /* USART1 (PA9/PA10) is the accessible UART header used for bootloader/debug. */
   debug_log_init(&huart1);
+  // debug_log_init(&huart3);
   (void)DEBUG_LOG_INFO("boot: STM32 motor controller starting");
   app_init();
 
+  status_init();
+  uart_protocol_init();
+  // HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
+
   /* USER CODE END 2 */
+
+  /* Init scheduler */
+  osKernelInitialize();
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* Create the queue(s) */
+  /* creation of messageQueue */
+  // messageQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &messageQueue_attributes);
+
+  /* creation of commandQueue */
+  commandQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &commandQueue_attributes);
+
+  /* creation of statusQueue */
+  // statusQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &statusQueue_attributes);
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+  /* add queues, ... */
+  /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of taskUart */
+  // taskUartHandle = osThreadNew(uartTask_handle, NULL, &taskUart_attributes);
+
+  /* creation of taskMotor */
+  taskMotorHandle = osThreadNew(taskMotor_handle, NULL, &taskMotor_attributes);
+
+  /* creation of taskStatus */
+  taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* add threads, ... */
+  /* USER CODE END RTOS_THREADS */
+
+  /* USER CODE BEGIN RTOS_EVENTS */
+  /* add events, ... */
+  /* USER CODE END RTOS_EVENTS */
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -133,7 +245,6 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    app_step();
   }
   /* USER CODE END 3 */
 }
@@ -552,16 +663,16 @@ static void MX_DMA_Init(void)
 
   /* DMA interrupt init */
   /* DMA1_Stream1_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
   /* DMA1_Stream3_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Stream3_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(DMA1_Stream3_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(DMA1_Stream3_IRQn);
   /* DMA2_Stream2_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream2_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(DMA2_Stream2_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream2_IRQn);
   /* DMA2_Stream7_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream7_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(DMA2_Stream7_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream7_IRQn);
 
 }
@@ -611,6 +722,61 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 
 /* USER CODE END 4 */
+
+/* USER CODE BEGIN Header_uartTask_handle */
+/**
+  * @brief  Function implementing the taskUart thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_uartTask_handle */
+// void uartTask_handle(void *argument)
+// {
+//   /* USER CODE BEGIN 5 */
+
+// //   /* Infinite loop */
+// //   for(;;)
+// //   {
+// //     osDelay(1);
+// //   }
+//   /* USER CODE END 5 */
+// }
+
+/* USER CODE BEGIN Header_taskMotor_handle */
+/**
+* @brief Function implementing the taskMotor thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_taskMotor_handle */
+void taskMotor_handle(void *argument)
+{
+  /* USER CODE BEGIN taskMotor_handle */
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+  }
+  /* USER CODE END taskMotor_handle */
+}
+
+/* USER CODE BEGIN Header_taskStatus_handle */
+/**
+* @brief Function implementing the taskStatus thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_taskStatus_handle */
+// void taskStatus_handle(void *argument)
+// {
+//   /* USER CODE BEGIN taskStatus_handle */
+//   /* Infinite loop */
+//   for(;;)
+//   {
+//     osDelay(1);
+//   }
+//   /* USER CODE END taskStatus_handle */
+// }
 
 /**
   * @brief  This function is executed in case of error occurrence.
