@@ -3,6 +3,7 @@
 #include "stm32f4xx_hal.h"
 #include "motor_console.h"
 #include "motor_control.h"
+#include "robot_motion.h"
 #include "debug_log.h"
 #include "system_error.h"
 
@@ -92,7 +93,7 @@ int debug_log_printf(debug_log_level_t level, const char *format, ...)
 static void step(uint32_t milliseconds)
 {
     tick_ms += milliseconds;
-    motor_control_update(tick_ms);
+    assert(motor_control_update(tick_ms) == MOTOR_CONTROL_OK);
     motor_console_process(tick_ms);
 }
 
@@ -108,7 +109,9 @@ static void send(const char *command)
 int main(void)
 {
     speed_controller_pair_t speed_controllers;
-    assert(motor_control_init() == 0);
+    assert(robot_forward() == ROBOT_ERROR_NOT_INITIALIZED);
+    assert(motor_control_init() == MOTOR_CONTROL_OK);
+    assert(robot_forward() == ROBOT_ERROR_NOT_INITIALIZED);
     speed_controller_pair_init(&speed_controllers);
     motor_console_init(&uart);
     motor_console_set_speed_controllers(&speed_controllers);
@@ -133,6 +136,24 @@ int main(void)
     send("pi period 9");
     assert(speed_controller_get_period_ms(&speed_controllers) == 20U);
     assert(strstr(last_log, "invalid PI period") != NULL);
+    send("p target 100 80");
+    assert(speed_controllers.left.target_rpm == 100.0F);
+    assert(speed_controllers.right.target_rpm == 80.0F);
+    send("p gain 0.0100 0.0200");
+    assert(speed_controllers.left.kp == 0.010F);
+    assert(speed_controllers.right.kp == 0.020F);
+    send("p on");
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    assert(speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_LEFT, 0.0F) == 0);
+    assert(speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_RIGHT, 0.0F) == 0);
+    assert(speed_controller_update_p(&speed_controllers) == 0);
+    step(100U);  /* P command becomes the motor target in the console. */
+    step(100U);  /* motor_control then applies the normal ramp and PWM cap. */
+    assert(htim1.compare[TIM_CHANNEL_1] > 0U);  /* FL follows left-side P */
+    assert(htim1.compare[TIM_CHANNEL_3] > 0U);  /* FR follows right-side P */
+    send("p off");
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(sleep_pin == GPIO_PIN_RESET);
     send("start left");
     assert(strstr(last_log, "encoder rear: RL total=") != NULL);
     assert(strstr(last_log, "RR total=") != NULL);
@@ -171,6 +192,15 @@ int main(void)
     assert(sleep_pin == GPIO_PIN_RESET);
     send("limit 100");
     assert(motor_control_get_test_pwm_limit() == 1.0F);
+
+    /* Public robot-motion API uses the same state machine as UART commands. */
+    assert(robot_forward() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_SET);
+    step(50U);
+    assert(robot_rotate_left() == ROBOT_OK);
+    step(50U);
+    assert(robot_stop() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_RESET);
     puts("motor_console open-loop checks passed");
     return 0;
 }

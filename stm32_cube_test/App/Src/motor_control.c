@@ -79,7 +79,22 @@ static void all_inputs_low(void)
     }
 }
 
-int motor_control_init(void)
+const char *motor_control_result_name(motor_control_result_t result)
+{
+    switch (result)
+    {
+        case MOTOR_CONTROL_OK: return "ok";
+        case MOTOR_CONTROL_ERROR_NOT_INITIALIZED: return "not initialized";
+        case MOTOR_CONTROL_ERROR_INVALID_MOTOR: return "invalid motor";
+        case MOTOR_CONTROL_ERROR_INVALID_ARGUMENT: return "invalid argument";
+        case MOTOR_CONTROL_ERROR_NOT_ENABLED: return "driver not enabled";
+        case MOTOR_CONTROL_ERROR_PWM_START: return "PWM start failed";
+        case MOTOR_CONTROL_ERROR_COMMAND_TIMEOUT: return "command timeout";
+        default: return "unknown motor-control error";
+    }
+}
+
+motor_control_result_t motor_control_init(void)
 {
     initialized = 0U;
     enabled = 0U;
@@ -103,17 +118,18 @@ int motor_control_init(void)
             HAL_TIM_PWM_Start(&htim3, channel) != HAL_OK)
         {
             all_inputs_low();
-            return -1;
+            return MOTOR_CONTROL_ERROR_PWM_START;
         }
     }
 
     initialized = 1U;
-    return 0;
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_enable(void)
+motor_control_result_t motor_control_enable(void)
 {
-    if (initialized == 0U || enabled != 0U) return;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if (enabled != 0U) return MOTOR_CONTROL_OK;
     all_inputs_low();
     for (uint32_t motor = 0; motor < MOTOR_COUNT; ++motor)
     {
@@ -125,41 +141,57 @@ void motor_control_enable(void)
     last_update_ms = HAL_GetTick();
     enabled = 1U;
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_5, GPIO_PIN_SET);
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_set_inverted(motor_id_t motor, int inverted)
+motor_control_result_t motor_control_set_inverted(motor_id_t motor, int inverted)
 {
-    if ((unsigned int)motor >= MOTOR_COUNT) return;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if ((unsigned int)motor >= MOTOR_COUNT) return MOTOR_CONTROL_ERROR_INVALID_MOTOR;
     motor_inverted[motor] = (inverted != 0) ? 1U : 0U;
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_set_normalized(motor_id_t motor, float command)
+motor_control_result_t motor_control_set_normalized(motor_id_t motor, float command)
 {
-    if ((unsigned int)motor >= MOTOR_COUNT || initialized == 0U ||
-        enabled == 0U || !isfinite(command)) return;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if ((unsigned int)motor >= MOTOR_COUNT) return MOTOR_CONTROL_ERROR_INVALID_MOTOR;
+    if (!isfinite(command)) return MOTOR_CONTROL_ERROR_INVALID_ARGUMENT;
+    if (enabled == 0U) return MOTOR_CONTROL_ERROR_NOT_ENABLED;
 
     if (command > 1.0F) command = 1.0F;
     if (command < -1.0F) command = -1.0F;
     output_mode[motor] = OUTPUT_DRIVE;
     target_command[motor] = command;
     last_command_ms[motor] = HAL_GetTick();
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_set_left_group(float front_command, float rear_command)
+motor_control_result_t motor_control_set_left_group(float front_command, float rear_command)
 {
-    motor_control_set_normalized(MOTOR_FRONT_LEFT, front_command);
-    motor_control_set_normalized(MOTOR_REAR_LEFT, rear_command);
+    motor_control_result_t result;
+    if (!isfinite(front_command) || !isfinite(rear_command))
+        return MOTOR_CONTROL_ERROR_INVALID_ARGUMENT;
+    result = motor_control_set_normalized(MOTOR_FRONT_LEFT, front_command);
+    if (result != MOTOR_CONTROL_OK) return result;
+    return motor_control_set_normalized(MOTOR_REAR_LEFT, rear_command);
 }
 
-void motor_control_set_right_group(float front_command, float rear_command)
+motor_control_result_t motor_control_set_right_group(float front_command, float rear_command)
 {
-    motor_control_set_normalized(MOTOR_FRONT_RIGHT, front_command);
-    motor_control_set_normalized(MOTOR_REAR_RIGHT, rear_command);
+    motor_control_result_t result;
+    if (!isfinite(front_command) || !isfinite(rear_command))
+        return MOTOR_CONTROL_ERROR_INVALID_ARGUMENT;
+    result = motor_control_set_normalized(MOTOR_FRONT_RIGHT, front_command);
+    if (result != MOTOR_CONTROL_OK) return result;
+    return motor_control_set_normalized(MOTOR_REAR_RIGHT, rear_command);
 }
 
-int motor_control_set_test_pwm_limit(float limit)
+motor_control_result_t motor_control_set_test_pwm_limit(float limit)
 {
-    if (!isfinite(limit) || limit < 0.0F || limit > 1.0F) return -1;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if (!isfinite(limit) || limit < 0.0F || limit > 1.0F)
+        return MOTOR_CONTROL_ERROR_INVALID_ARGUMENT;
     test_pwm_limit = limit;
     if (enabled != 0U)
     {
@@ -170,7 +202,7 @@ int motor_control_set_test_pwm_limit(float limit)
             write_drive((motor_id_t)motor, applied_command[motor]);
         }
     }
-    return 0;
+    return MOTOR_CONTROL_OK;
 }
 
 float motor_control_get_test_pwm_limit(void)
@@ -178,20 +210,27 @@ float motor_control_get_test_pwm_limit(void)
     return test_pwm_limit;
 }
 
-void motor_control_coast(motor_id_t motor)
+motor_control_result_t motor_control_coast(motor_id_t motor)
 {
-    if ((unsigned int)motor >= MOTOR_COUNT || initialized == 0U) return;
-    motor_control_enable();
+    motor_control_result_t result;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if ((unsigned int)motor >= MOTOR_COUNT) return MOTOR_CONTROL_ERROR_INVALID_MOTOR;
+    result = motor_control_enable();
+    if (result != MOTOR_CONTROL_OK) return result;
     target_command[motor] = 0.0F;
     applied_command[motor] = 0.0F;
     output_mode[motor] = OUTPUT_COAST;
     write_drive(motor, 0.0F);
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_brake(motor_id_t motor)
+motor_control_result_t motor_control_brake(motor_id_t motor)
 {
-    if ((unsigned int)motor >= MOTOR_COUNT || initialized == 0U) return;
-    motor_control_enable();
+    motor_control_result_t result;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if ((unsigned int)motor >= MOTOR_COUNT) return MOTOR_CONTROL_ERROR_INVALID_MOTOR;
+    result = motor_control_enable();
+    if (result != MOTOR_CONTROL_OK) return result;
     target_command[motor] = 0.0F;
     applied_command[motor] = 0.0F;
     output_mode[motor] = OUTPUT_BRAKE;
@@ -200,18 +239,31 @@ void motor_control_brake(motor_id_t motor)
                           __HAL_TIM_GET_AUTORELOAD(&htim1) + 1U);
     __HAL_TIM_SET_COMPARE(&htim3, motor_channels[motor],
                           __HAL_TIM_GET_AUTORELOAD(&htim3) + 1U);
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_coast_all(void)
+motor_control_result_t motor_control_coast_all(void)
 {
+    motor_control_result_t result;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
     for (uint32_t motor = 0; motor < MOTOR_COUNT; ++motor)
-        motor_control_coast((motor_id_t)motor);
+    {
+        result = motor_control_coast((motor_id_t)motor);
+        if (result != MOTOR_CONTROL_OK) return result;
+    }
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_brake_all(void)
+motor_control_result_t motor_control_brake_all(void)
 {
+    motor_control_result_t result;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
     for (uint32_t motor = 0; motor < MOTOR_COUNT; ++motor)
-        motor_control_brake((motor_id_t)motor);
+    {
+        result = motor_control_brake((motor_id_t)motor);
+        if (result != MOTOR_CONTROL_OK) return result;
+    }
+    return MOTOR_CONTROL_OK;
 }
 
 int motor_control_is_idle(void)
@@ -227,22 +279,23 @@ int motor_control_is_enabled(void)
     return enabled != 0U;
 }
 
-void motor_control_update(uint32_t now_ms)
+motor_control_result_t motor_control_update(uint32_t now_ms)
 {
-    if (enabled == 0U) return;
+    if (initialized == 0U) return MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
+    if (enabled == 0U) return MOTOR_CONTROL_OK;
     for (uint32_t motor = 0; motor < MOTOR_COUNT; ++motor)
     {
         if (output_mode[motor] == OUTPUT_DRIVE && target_command[motor] != 0.0F &&
             (uint32_t)(now_ms - last_command_ms[motor]) > MOTOR_COMMAND_TIMEOUT_MS)
         {
-            motor_control_stop_all();
+            (void)motor_control_stop_all();
             system_error_raise(SYSTEM_ERROR_MOTOR_COMMAND_TIMEOUT);
-            return;
+            return MOTOR_CONTROL_ERROR_COMMAND_TIMEOUT;
         }
     }
     uint32_t elapsed_ms = (uint32_t)(now_ms - last_update_ms);
     last_update_ms = now_ms;
-    if (elapsed_ms == 0U) return;
+    if (elapsed_ms == 0U) return MOTOR_CONTROL_OK;
     float dt_s = (float)elapsed_ms * 0.001F;
     for (uint32_t motor = 0; motor < MOTOR_COUNT; ++motor)
     {
@@ -251,10 +304,12 @@ void motor_control_update(uint32_t now_ms)
         applied_command[motor] = ramp_step(applied_command[motor], target, dt_s);
         write_drive((motor_id_t)motor, applied_command[motor]);
     }
+    return MOTOR_CONTROL_OK;
 }
 
-void motor_control_stop_all(void)
+motor_control_result_t motor_control_stop_all(void)
 {
+    uint8_t was_initialized = initialized;
     /* Emergency/safety stop never waits for a ramp. */
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_5, GPIO_PIN_RESET);
     all_inputs_low();
@@ -265,4 +320,6 @@ void motor_control_stop_all(void)
         applied_command[motor] = 0.0F;
         output_mode[motor] = OUTPUT_COAST;
     }
+    return (was_initialized != 0U) ? MOTOR_CONTROL_OK
+                                   : MOTOR_CONTROL_ERROR_NOT_INITIALIZED;
 }

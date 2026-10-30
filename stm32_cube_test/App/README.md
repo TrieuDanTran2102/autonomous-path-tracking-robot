@@ -32,6 +32,30 @@ Nối **PD5 tới `nSLEEP` của cả hai module** và thêm điện trở kéo 
 
 Firmware khởi động ở trạng thái `stop`; không tự chạy. Dùng UART1 ở 921600 baud, 8N1. Nhấc cả bốn bánh khỏi mặt đất trước khi thử và gửi `limit 30` trước lệnh chạy. Dùng `start front left`, `start front right`, `start left`, `start right` để thử riêng từng bánh; sau đó `start group left`, `start group right`, cuối cùng `forward` để thử cả bốn bánh. `stop` tắt driver ngay. Chỉ nâng trần PWM sau khi đã kiểm tra chiều quay, dòng, nhiệt và nguồn trên phần cứng.
 
+## API chuyển động public
+
+Module C khác có thể `#include "robot_motion.h"` và gọi trực tiếp API cấp cao thay vì tạo
+chuỗi lệnh UART. Các API dùng chung đúng state machine và duty đã hiệu chỉnh của UART console:
+
+```c
+robot_result_t result = robot_forward();
+if (result != ROBOT_OK)
+{
+    (void)DEBUG_LOG_ERROR("forward failed: %s", robot_result_name(result));
+    (void)robot_stop();
+}
+```
+
+`app_step()` vẫn phải được gọi liên tục vì `motor_console_process()` làm mới lệnh motor, áp
+dụng ramp và xử lý tuyến tự động. `robot_stop()` là dừng tức thời; `robot_ramp_stop()` giảm PWM
+về 0 trước khi coast. Tất cả API trong `robot_motion.h` trả `robot_result_t`; `ROBOT_OK` nghĩa
+lệnh đã được tầng motor chấp nhận, không khẳng định bánh thực tế đã quay. Phát hiện bánh quay
+phải dựa vào encoder.
+
+Tầng thấp `motor_control.h` trả `motor_control_result_t` với lỗi riêng cho chưa khởi tạo, motor
+không hợp lệ, tham số không hợp lệ, driver chưa enable, lỗi khởi động PWM và command timeout.
+Không bỏ qua kết quả trả về trong code tự hành hoặc code xử lý an toàn.
+
 ## Encoder và RPM
 
 `TIM2` và `TIM4` ở `TIM_ENCODERMODE_TI12`, đếm cả A và B (x4). Đọc xung thô ngay qua `encoder_get_delta_counts()` và `encoder_get_total_counts()`; API này dùng được trước khi hiệu chuẩn.
@@ -60,13 +84,42 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 
 UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
 
-## Chu kỳ bộ điều khiển PI
+## Bộ điều khiển P và chu kỳ cố định
 
 Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
 đồng bộ việc cập nhật feedback RPM của hai phía và được giữ độc lập với chu kỳ telemetry UART
 100 ms. Qua UART có thể gửi `pi period` để đọc, hoặc `pi period 20` để đổi trong phạm vi
 10--100 ms. GUI cũng có ô **PI period** và nút **Set** cho cùng lệnh này.
 
-Hiện tại đây mới là bộ lập lịch và cập nhật feedback cho hai trạng thái trái/phải; chưa có P/I
-và chưa thay đổi PWM vòng hở. Vì vậy thay đổi chu kỳ lúc này không làm xe tự đổi tốc độ. Giữ
-10 ms để chuẩn bị cho bước cài đặt P sau đó.
+Mỗi 10 ms (hoặc chu kỳ đã chọn), firmware lấy RPM EMA của encoder bánh sau và tính riêng cho
+từng phía:
+
+```text
+error = target_rpm - measured_rpm
+pwm_command = clamp(Kp * error, -1.0, +1.0)
+```
+
+Lệnh PWM của phía trái được đưa cùng dấu/cùng giá trị vào FL và RL; phía phải vào FR và RR.
+Vì FL/FR không có encoder, chúng được điều khiển theo RL/RR tương ứng. Giá trị P vẫn đi qua
+giới hạn `limit` và ramp của `motor_control`, nên `limit 30` kẹp ngõ ra thực tế ở 30% dù công
+thức P yêu cầu cao hơn.
+
+P **mặc định tắt** sau khi flash. Các lệnh UART:
+
+```text
+p                                  # đọc trạng thái, target, Kp, feedback và PWM P
+p target <left_rpm> <right_rpm>    # -500 .. 500 RPM
+p gain <left_kp> <right_kp>        # 0.0000 .. 0.0500 PWM/RPM
+p on                               # bật P; bắt đầu PWM từ 0 qua ramp
+p off                              # tắt P và stop driver ngay
+```
+
+`Kp` khởi tạo là `0.0080` PWM/RPM nhưng chỉ là giá trị thử an toàn, không phải giá trị đã hiệu
+chuẩn. Ví dụ `p target 100 100`, `p gain 0.008 0.008`, `p on`. Lệnh chạy vòng hở (`forward`,
+`start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt P để không có hai nguồn cùng điều
+khiển PWM.
+
+P thuần luôn có **sai số xác lập**: xe cần một PWM khác 0 để giữ tốc độ nên khi ổn định thường
+`measured_rpm` không hoàn toàn bằng `target_rpm`. Kp nhỏ giảm phản ứng/nhiễu nhưng tăng sai số;
+Kp lớn giảm sai số nhưng dễ kẹp ở 100%, rung hoặc dao động. Thành phần I sẽ được thêm sau để
+xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định.

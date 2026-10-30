@@ -16,6 +16,8 @@ void encoder_set_inverted(motor_id_t motor, int inverted);
 int32_t encoder_get_delta_counts(motor_id_t motor);
 int64_t encoder_get_total_counts(motor_id_t motor);
 float encoder_get_rpm(motor_id_t motor);
+/* EMA feedback updated every encoder sampling period; used by the P loop. */
+float encoder_get_filtered_rpm(motor_id_t motor);
 float encoder_get_speed_mps(motor_id_t motor);
 /* Convert a count delta measured over dt_s using the configured CPR/diameter. */
 float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s);
