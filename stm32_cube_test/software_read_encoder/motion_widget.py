@@ -18,7 +18,7 @@ class RobotCanvas(QtWidgets.QWidget):
     def __init__(self, state: RobotState, parent=None) -> None:
         super().__init__(parent)
         self.state = state
-        self.setMinimumSize(440, 310)
+        self.setMinimumSize(400, 300)
         self.phase = dict.fromkeys(WHEELS, 0.0)
         self.visual_speed = dict.fromkeys(WHEELS, 0.0)
         self._last_tick = time.monotonic()
@@ -53,9 +53,10 @@ class RobotCanvas(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QtGui.QColor("#0d1218"))
-        sx = self.width() / 520.0
-        sy = self.height() / 350.0
-        p.scale(sx, sy)
+        scale = min(self.width() / 520.0, self.height() / 350.0)
+        p.translate((self.width() - 520.0 * scale) / 2.0,
+                    (self.height() - 350.0 * scale) / 2.0)
+        p.scale(scale, scale)
         self._draw_chassis(p)
         positions = {"FL": (187, 92), "FR": (333, 92),
                      "RL": (187, 260), "RR": (333, 260)}
@@ -196,7 +197,8 @@ class MotionPanel(QtWidgets.QFrame):
         super().__init__(parent)
         self.state = state
         self.setObjectName("panel")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(400)
+        self.setMaximumWidth(460)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(9, 7, 9, 7)
         layout.setSpacing(4)
@@ -211,6 +213,7 @@ class MotionPanel(QtWidgets.QFrame):
         layout.addLayout(heading)
         self.canvas = RobotCanvas(state)
         layout.addWidget(self.canvas, 1)
+        layout.addSpacing(10)
         self.summary = QtWidgets.QLabel()
         self.summary.setObjectName("mono")
         self.summary.setWordWrap(True)
@@ -225,6 +228,7 @@ class MotionPanel(QtWidgets.QFrame):
         note.setObjectName("muted")
         note.setWordWrap(True)
         layout.addWidget(note)
+        layout.addStretch(1)
         self.refresh()
 
     def refresh(self) -> None:

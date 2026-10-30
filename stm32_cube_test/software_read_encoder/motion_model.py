@@ -27,6 +27,19 @@ DUTIES_RE = re.compile(
 TIMESTAMP_RE = re.compile(r"^\[\s*(\d+)\]")
 LIMIT_RE = re.compile(r"\blimit(?: updated)?:\s*(\d{1,3})%", re.I)
 PI_PERIOD_RE = re.compile(r"\bpi period(?: updated)?:\s*(\d{1,3})\s*ms", re.I)
+P_TARGET_RE = re.compile(r"\bp target updated:\s*L_x10=(-?\d+),R_x10=(-?\d+)", re.I)
+P_GAIN_RE = re.compile(r"\bp gain updated:\s*L_x10000=(\d+),R_x10000=(\d+)", re.I)
+P_STATUS_RE = re.compile(
+    r"\bp status:\s*enabled=(?P<enabled>[01]);\s*"
+    r"L target_x10=(?P<left_target>-?\d+),kp_x10000=(?P<left_kp>\d+),"
+    r"rpm_x10=-?\d+,pwm_pct=(?P<left_pwm>-?\d+);\s*"
+    r"R target_x10=(?P<right_target>-?\d+),kp_x10000=(?P<right_kp>\d+),"
+    r"rpm_x10=-?\d+,pwm_pct=(?P<right_pwm>-?\d+)", re.I,
+)
+P_TELEMETRY_RE = re.compile(
+    r"\bp_enabled=(?P<enabled>[01]),p_l_pwm_pct=(?P<left>-?\d+),"
+    r"p_r_pwm_pct=(?P<right>-?\d+)", re.I,
+)
 
 
 def normalize_command(command: str) -> str | None:
@@ -71,6 +84,10 @@ class RobotState:
     duties: dict[str, int] = field(default_factory=lambda: DEFAULT_DUTIES.copy())
     pwm_limit: int = 100
     pi_period_ms: int = 10
+    p_enabled: bool = False
+    p_targets_rpm: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
+    p_gains: dict[str, float] = field(default_factory=lambda: {"L": 0.008, "R": 0.008})
+    p_outputs_pct: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
     pending: str | None = None
     pending_since: float = 0.0
     last_encoder_at: float | None = None
@@ -92,6 +109,10 @@ class RobotState:
         self.last_fw_timestamp = None
         self.pwm_limit = 100
         self.pi_period_ms = 10
+        self.p_enabled = False
+        self.p_targets_rpm = {"L": 0.0, "R": 0.0}
+        self.p_gains = {"L": 0.008, "R": 0.008}
+        self.p_outputs_pct = {"L": 0.0, "R": 0.0}
         self.ramp_start_effective.clear()
         self.status = "UNKNOWN / WAITING" if connected else "DISCONNECTED"
 
@@ -118,6 +139,10 @@ class RobotState:
                 self.last_encoder_at = None
                 self.pwm_limit = 100
                 self.pi_period_ms = 10
+                self.p_enabled = False
+                self.p_targets_rpm = {"L": 0.0, "R": 0.0}
+                self.p_gains = {"L": 0.008, "R": 0.008}
+                self.p_outputs_pct = {"L": 0.0, "R": 0.0}
                 self.ramp_start_effective.clear()
                 self.status = "UNKNOWN / WAITING"
                 reboot = True
@@ -137,6 +162,44 @@ class RobotState:
         pi_period = PI_PERIOD_RE.search(line)
         if pi_period and 10 <= int(pi_period[1]) <= 100:
             self.pi_period_ms = int(pi_period[1])
+        p_target = P_TARGET_RE.search(line)
+        if p_target:
+            self.p_targets_rpm = {"L": int(p_target[1]) / 10.0,
+                                  "R": int(p_target[2]) / 10.0}
+        p_gain = P_GAIN_RE.search(line)
+        if p_gain:
+            self.p_gains = {"L": int(p_gain[1]) / 10000.0,
+                            "R": int(p_gain[2]) / 10000.0}
+        p_status = P_STATUS_RE.search(line)
+        if p_status:
+            self.p_enabled = p_status["enabled"] == "1"
+            self.p_targets_rpm = {"L": int(p_status["left_target"]) / 10.0,
+                                  "R": int(p_status["right_target"]) / 10.0}
+            self.p_gains = {"L": int(p_status["left_kp"]) / 10000.0,
+                            "R": int(p_status["right_kp"]) / 10000.0}
+            self.p_outputs_pct = {"L": float(int(p_status["left_pwm"])),
+                                  "R": float(int(p_status["right_pwm"]))}
+            if self.p_enabled and self.connected:
+                self.mode = "p control"
+                self.status = "LIVE"
+        p_telemetry = P_TELEMETRY_RE.search(line)
+        if p_telemetry:
+            self.p_enabled = p_telemetry["enabled"] == "1"
+            self.p_outputs_pct = {"L": float(int(p_telemetry["left"])),
+                                  "R": float(int(p_telemetry["right"]))}
+            if self.p_enabled and self.connected:
+                self.mode = "p control"
+                self.status = "LIVE"
+        if "p enabled;" in line.lower() and self.connected:
+            self.p_enabled = True
+            self.mode = "p control"
+            self.pending = None
+            self.status = "LIVE"
+        if "p disabled;" in line.lower() and self.connected:
+            self.p_enabled = False
+            self.mode = "stop"
+            self.pending = None
+            self.status = "LIVE"
 
         if "ramp stop complete; coast" in line.lower() and self.connected:
             self.mode = "coast"
@@ -187,6 +250,9 @@ class RobotState:
         return "MEASURED"
 
     def effective(self, wheel: str, now: float | None = None) -> float:
+        if self.mode == "p control":
+            side = "L" if wheel in ("FL", "RL") else "R"
+            return max(-self.pwm_limit, min(self.pwm_limit, self.p_outputs_pct[side]))
         if self.mode == "ramp stop":
             now = time.monotonic() if now is None else now
             start = self.ramp_start_effective.get(wheel, 0.0)

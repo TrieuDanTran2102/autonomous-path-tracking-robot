@@ -1,10 +1,14 @@
 """Encoder log regression checks against the application's existing parser."""
 
 import unittest
+from types import SimpleNamespace
 
 from com_gui import (
     CSV_COLUMNS,
     SampleBuilder,
+    SerialReader,
+    _is_ch340_port,
+    parse_hex_payload,
     parse_encoder_line,
     sample_csv_row,
     sample_with_robot_state,
@@ -13,6 +17,47 @@ from motion_model import RobotState
 
 
 class EncoderParserTests(unittest.TestCase):
+    def test_ch340_port_detection(self):
+        self.assertTrue(_is_ch340_port(SimpleNamespace(
+            description="USB-SERIAL CH340", manufacturer="wch.cn",
+            product=None, hwid="USB VID:PID=1A86:7523", vid=0x1A86)))
+        self.assertTrue(_is_ch340_port(SimpleNamespace(
+            description="USB Serial", manufacturer=None,
+            product=None, hwid="CH341", vid=None)))
+        self.assertFalse(_is_ch340_port(SimpleNamespace(
+            description="STM32 Virtual COM Port", manufacturer="STMicroelectronics",
+            product=None, hwid="USB VID:PID=0483:5740", vid=0x0483)))
+
+    def test_hex_command_parser(self):
+        expected = b"start\r\n"
+        self.assertEqual(parse_hex_payload("73 74 61 72 74 0D 0A"), expected)
+        self.assertEqual(parse_hex_payload("73746172740D0A"), expected)
+        self.assertEqual(parse_hex_payload("0x73, 0x74, 0x61, 0x72, 0x74, 0x0D, 0x0A"), expected)
+        with self.assertRaises(ValueError):
+            parse_hex_payload("7 3")
+        with self.assertRaises(ValueError):
+            parse_hex_payload("GG")
+
+    def test_serial_text_adds_crlf_and_hex_bytes_are_exact(self):
+        class FakeSerial:
+            is_open = True
+
+            def __init__(self):
+                self.writes = []
+
+            def write(self, payload):
+                self.writes.append(payload)
+
+            def flush(self):
+                pass
+
+        reader = SerialReader("COM_TEST", 115200)
+        fake = FakeSerial()
+        reader._serial = fake
+        self.assertIsNone(reader.send_command("start"))
+        self.assertIsNone(reader.send_bytes(b"\x73\x74"))
+        self.assertEqual(fake.writes, [b"start\r\n", b"\x73\x74"])
+
     def test_signed_period_and_firmware_time_delta(self):
         builder = SampleBuilder()
         first = parse_encoder_line(
