@@ -3,6 +3,7 @@
 #include "stm32f4xx_hal.h"
 #include "motor_console.h"
 #include "motor_control.h"
+#include "robot_motion.h"
 #include "debug_log.h"
 #include "system_error.h"
 
@@ -92,7 +93,7 @@ int debug_log_printf(debug_log_level_t level, const char *format, ...)
 static void step(uint32_t milliseconds)
 {
     tick_ms += milliseconds;
-    motor_control_update(tick_ms);
+    assert(motor_control_update(tick_ms) == MOTOR_CONTROL_OK);
     motor_console_process(tick_ms);
 }
 
@@ -108,7 +109,9 @@ static void send(const char *command)
 int main(void)
 {
     speed_controller_pair_t speed_controllers;
-    assert(motor_control_init() == 0);
+    assert(robot_forward() == ROBOT_ERROR_NOT_INITIALIZED);
+    assert(motor_control_init() == MOTOR_CONTROL_OK);
+    assert(robot_forward() == ROBOT_ERROR_NOT_INITIALIZED);
     speed_controller_pair_init(&speed_controllers);
     motor_console_init(&uart);
     motor_console_set_speed_controllers(&speed_controllers);
@@ -189,6 +192,15 @@ int main(void)
     assert(sleep_pin == GPIO_PIN_RESET);
     send("limit 100");
     assert(motor_control_get_test_pwm_limit() == 1.0F);
+
+    /* Public robot-motion API uses the same state machine as UART commands. */
+    assert(robot_forward() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_SET);
+    step(50U);
+    assert(robot_rotate_left() == ROBOT_OK);
+    step(50U);
+    assert(robot_stop() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_RESET);
     puts("motor_console open-loop checks passed");
     return 0;
 }

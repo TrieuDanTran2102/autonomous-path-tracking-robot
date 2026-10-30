@@ -15,7 +15,7 @@ extern UART_HandleTypeDef huart1;
 
 void app_init(void)
 {
-    if (motor_control_init() != 0)
+    if (motor_control_init() != MOTOR_CONTROL_OK)
     {
         system_error_raise(SYSTEM_ERROR_MOTOR_INIT);
         Error_Handler();
@@ -36,8 +36,12 @@ void app_init(void)
     }
 
     /* Motors on the left side are physically mirrored relative to the right side. */
-    motor_control_set_inverted(MOTOR_FRONT_LEFT, 1);
-    motor_control_set_inverted(MOTOR_REAR_LEFT, 1);
+    if ((motor_control_set_inverted(MOTOR_FRONT_LEFT, 1) != MOTOR_CONTROL_OK) ||
+        (motor_control_set_inverted(MOTOR_REAR_LEFT, 1) != MOTOR_CONTROL_OK))
+    {
+        system_error_raise(SYSTEM_ERROR_MOTOR_INIT);
+        Error_Handler();
+    }
 
     /* With the calibrated forward direction, TIM4 counts decrease on REAR_RIGHT. */
     encoder_set_inverted(MOTOR_REAR_RIGHT, 1);
@@ -55,7 +59,12 @@ void app_init(void)
 void app_step(void)
 {
     uint32_t now_ms = HAL_GetTick();
-    motor_control_update(now_ms);
+    motor_control_result_t motor_result = motor_control_update(now_ms);
+    if (motor_result != MOTOR_CONTROL_OK)
+    {
+        (void)DEBUG_LOG_WARNING("motor update failed: %s",
+                                motor_control_result_name(motor_result));
+    }
     uint32_t elapsed_ms = (uint32_t)(now_ms - previous_sample_ms);
     if (elapsed_ms >= CONTROL_PERIOD_MS)
     {
