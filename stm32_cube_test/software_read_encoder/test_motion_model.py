@@ -90,6 +90,23 @@ class MotionModelTests(unittest.TestCase):
         robot.ingest("[ 102] INFO: pi period updated: 101 ms", 1.2)
         self.assertEqual(robot.pi_period_ms, 15)
 
+    def test_p_controller_logs_and_telemetry(self):
+        robot = RobotState()
+        robot.connection(True)
+        robot.ingest("[ 100] INFO: p target updated: L_x10=1200,R_x10=-800", 1.0)
+        robot.ingest("[ 101] INFO: p gain updated: L_x10000=80,R_x10000=100", 1.1)
+        self.assertEqual(robot.p_targets_rpm, {"L": 120.0, "R": -80.0})
+        self.assertEqual(robot.p_gains, {"L": 0.008, "R": 0.01})
+        robot.ingest("[ 102] INFO: p enabled; PWM starts at zero and is ramp-limited", 1.2)
+        robot.ingest("[ 200] INFO: encoder rear: RL total=0, period=0, p_enabled=1,p_l_pwm_pct=35,p_r_pwm_pct=-25; RR total=0, period=0", 1.3)
+        self.assertTrue(robot.p_enabled)
+        self.assertEqual(robot.mode, "p control")
+        self.assertEqual(robot.effective("RL"), 35)
+        self.assertEqual(robot.effective("FR"), -25)
+        robot.ingest("[ 201] INFO: p disabled; motors stopped", 1.4)
+        self.assertFalse(robot.p_enabled)
+        self.assertEqual(robot.mode, "stop")
+
 
 if __name__ == "__main__":
     unittest.main()

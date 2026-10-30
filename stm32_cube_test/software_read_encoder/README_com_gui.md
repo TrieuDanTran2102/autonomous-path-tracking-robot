@@ -29,10 +29,21 @@ Tham số: `--demo`, `--port`, `--baud` (đều tùy chọn).
 
 1. Cắm board STM32 (hoặc USB-UART) vào máy.
 2. Bấm **Refresh** để quét lại danh sách cổng. Rê chuột lên tên cổng để xem mô tả thiết bị.
-3. Chọn cổng trong ô **Port** (cũng có thể gõ tay, ví dụ `COM13`) và chọn **Baudrate** (mặc định 921600).
+3. Chọn cổng trong ô **Port**. Danh sách này chỉ chứa các cổng đang được hệ điều hành nhận;
+   không nhập tên COM thủ công. Chọn **Baudrate** từ danh sách tốc độ chuẩn (mặc định 921600).
 4. Bấm **Connect**. Muốn dừng thì bấm **Disconnect**.
 
 Cấu hình cố định: 8 data bits, parity None, 1 stop bit, không flow control.
+Khi khởi động, GUI ưu tiên tự chọn thiết bị có mô tả `USB-SERIAL CH340/CH341` hoặc VID
+`1A86` của WCH. Nếu không tìm thấy CH340, GUI dùng COM mặc định nếu có, sau đó mới chọn
+cổng đầu tiên. Khi người dùng đã chọn một cổng, Refresh giữ nguyên cổng đó nếu nó vẫn tồn tại.
+
+Ô **Command** có hai chế độ:
+
+- **Text** (mặc định): nhập lệnh bình thường như `start`, GUI tự thêm `CRLF`.
+- **HEX**: nhập các byte dạng `73 74 61 72 74 0D 0A`, `73746172740D0A` hoặc
+  `0x73 0x74 ...`. GUI gửi đúng byte đã nhập và không tự thêm ký tự kết thúc. Vì console
+  STM32 chờ xuống dòng, thêm `0D 0A` ở cuối khi gửi một lệnh bằng HEX.
 
 | Hệ điều hành | Tên cổng thường gặp |
 |---|---|
@@ -90,6 +101,12 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
 
 ## 6. Đồ thị và điều khiển
 
+- **▲ Thu gọn / ▼ Mở rộng**: ẩn hoặc hiện toàn bộ vùng chọn Port/Baudrate, Command,
+  lệnh nhanh, duty, chu kỳ PI và tham số P. Hàng tiêu đề, số mẫu và trạng thái kết nối vẫn
+  luôn hiển thị; các giá trị đang nhập không bị mất khi thu gọn.
+- Toàn bộ dashboard cuộn dọc bằng thanh cuộn ở mép phải hoặc con lăn chuột. Các card
+  CHANNELS, đồ thị và ROBOT MOTION giữ đủ chiều cao để chữ không chồng lên nhau; kéo thanh
+  chia ngang để phân bổ độ rộng các cột. Màn hình hẹp sẽ xuất hiện thêm thanh cuộn ngang.
 - **Time window**: 5, 10, 20, 30 hoặc 60 giây gần nhất (mặc định 20 s).
 - **Autoscale Y**: tự co giãn trục Y. Khi tắt, có thể kéo chuột để dịch chỉnh trục Y.
 - Checkbox **RL** và **RR** ở khung bên trái bật hoặc tắt từng đường.
@@ -102,9 +119,24 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
   GUI, không gửi xuống STM32 và không xóa file CSV đã lưu trên ổ đĩa.
 - **PI period**: chọn và gửi chu kỳ cố định của bộ lập lịch điều khiển tốc độ qua lệnh UART
   `pi period <ms>`; phạm vi 10--100 ms, mặc định/khuyến nghị là **10 ms**. Khi vừa kết nối,
-  GUI tự gửi `pi period` để đồng bộ giá trị hiện có từ firmware. Ở giai đoạn này nó mới quyết
-  định nhịp cập nhật feedback cho hai phía, chưa thay đổi PWM vì P và I chưa được cài đặt.
-- **Raw UART log**: bật hoặc tắt khung console dưới cùng (200 dòng gần nhất, tự cuộn).
+  GUI tự gửi `pi period` để đồng bộ giá trị hiện có từ firmware. Chu kỳ quyết định nhịp tính P
+  cho hai phía; nó chỉ tác động đến PWM sau khi **Enable P**.
+- **P speed**: đặt target RPM và Kp riêng cho bên trái/phải. **Set P** chỉ gửi cấu hình, chưa
+  chạy xe. **Enable P** gửi cấu hình rồi bật P; **Disable P** gửi `p off`, tắt driver ngay.
+  Kp dùng đơn vị PWM chuẩn hóa/RPM, trong phạm vi 0--0.0500; giá trị khởi tạo 0.0080 chỉ để
+  bắt đầu thử. Khi P đang bật, dòng telemetry cập nhật PWM P thực tế theo từng bên và các cột
+  `*_target_pct` trong CSV phản ánh ngõ ra P sau khi đã xét `limit`.
+- **Raw UART log**: bật hoặc tắt khung console dưới cùng; khung giữ **1000 dòng gần nhất**
+  và tự cuộn xuống dữ liệu mới.
+- Màu log: **INFO** xanh dương, **WARN** vàng, **ERROR/FAULT** đỏ, lệnh gửi **TX** xanh
+  lá và thông báo nội bộ **GUI** tím. Các nhãn bánh giữ cùng màu với dashboard: FL tím,
+  FR xanh lá, RL cyan và RR cam; timestamp/tên trường được làm dịu, giá trị được làm sáng.
+  Đây chỉ là màu hiển thị, không thay đổi chuỗi UART, parser hoặc dữ liệu CSV.
+- **⏸ Tạm dừng log / ▶ Tiếp tục log**: đóng băng hoặc tiếp tục phần chữ đang hiển thị.
+  Trong lúc tạm dừng, UART vẫn được đọc, encoder/CSV vẫn cập nhật và bộ đệm vẫn giữ 1000
+  dòng mới nhất. Khi tiếp tục, khung hiện ngay dữ liệu mới nhất.
+- **⛶ Phóng to / ↙ Thu nhỏ**: tạm ẩn phần điều khiển và dashboard để RAW UART LOG chiếm
+  gần toàn bộ cửa sổ; bấm lần nữa để khôi phục bố cục trước đó.
 
 Bộ nhớ được giới hạn: chỉ giữ tối đa **10 phút** dữ liệu gần nhất.
 

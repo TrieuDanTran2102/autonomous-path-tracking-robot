@@ -59,8 +59,9 @@ APP_TITLE = "STM32 Rear Wheel Encoder Monitor"
 
 DEFAULT_PORT = "COM13"
 DEFAULT_BAUD = 921600
-BAUD_CHOICES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
-                1000000, 1500000, 2000000, 3000000]
+BAUD_CHOICES = [1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600,
+                115200, 230400, 460800, 921600, 1000000, 1500000,
+                2000000, 3000000]
 
 NOMINAL_LOG_PERIOD_MS = 100.0     # firmware log period, used as fallback
 MAX_VALID_DT_MS = 10_000.0        # larger gaps are treated as "unknown" -> fallback
@@ -68,7 +69,7 @@ RETENTION_S = 600.0               # keep at most 10 minutes of samples
 MAX_SAMPLES = 300_000             # hard safety cap for very fast logs
 TIME_WINDOWS_S = (5, 10, 20, 30, 60)
 DEFAULT_WINDOW_S = 20
-CONSOLE_MAX_LINES = 200
+CONSOLE_MAX_LINES = 1000
 PLOT_REFRESH_MS = 16              # ~60 fps
 STATUS_REFRESH_MS = 250
 CONSOLE_FLUSH_MS = 100
@@ -102,6 +103,29 @@ LOG_RE = re.compile(
     r"(?P<rr_metrics>(?:,\s*[A-Za-z0-9_]+=-?\d+)*)"
 )
 METRIC_RE = re.compile(r"([A-Za-z0-9_]+)=(-?\d+)")
+
+
+def parse_hex_payload(text: str) -> bytes:
+    """Parse `AA BB`, `0xAA 0xBB`, or a continuous `AABB` hex string."""
+    value = text.strip()
+    if not value:
+        raise ValueError("Enter at least one hexadecimal byte")
+    tokens = [token for token in re.split(r"[\s,]+", value) if token]
+    if len(tokens) == 1:
+        token = tokens[0]
+        if token.lower().startswith("0x"):
+            token = token[2:]
+        if not token or len(token) % 2 != 0 or re.fullmatch(r"[0-9a-fA-F]+", token) is None:
+            raise ValueError("HEX data must contain complete byte pairs, for example 73 74 61 72 74 0D 0A")
+        return bytes.fromhex(token)
+    normalized: list[str] = []
+    for token in tokens:
+        if token.lower().startswith("0x"):
+            token = token[2:]
+        if len(token) != 2 or re.fullmatch(r"[0-9a-fA-F]{2}", token) is None:
+            raise ValueError("Each HEX byte must contain exactly two digits")
+        normalized.append(token)
+    return bytes.fromhex("".join(normalized))
 
 # Firmware builds before the unified rear-pair telemetry change used these
 # lines while only one rear wheel or one side group was running.
@@ -199,8 +223,113 @@ QStatusBar::item {{ border: none; }}
 QScrollBar:vertical {{ background: #0b0d10; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: #2b3440; border-radius: 5px; min-height: 24px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar:horizontal {{ background: #0b0d10; height: 10px; margin: 0; }}
+QScrollBar::handle:horizontal {{ background: #2b3440; border-radius: 5px; min-width: 24px; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QToolTip {{ background-color: {COLOR_PANEL}; color: {COLOR_TEXT}; border: 1px solid #2b3440; }}
 """
+
+
+# --------------------------------------------------------------------------- #
+# Raw UART log highlighting
+# --------------------------------------------------------------------------- #
+class ConsoleLogHighlighter(QtGui.QSyntaxHighlighter):
+    """Color log categories and telemetry fields without changing raw text."""
+
+    def __init__(self, document: QtGui.QTextDocument) -> None:
+        super().__init__(document)
+        self.timestamp_format = self._format("#64748b")
+        self.key_format = self._format("#8b97a6")
+        self.value_format = self._format("#e6edf3")
+        self.info_format = self._format("#58a6ff", bold=True)
+        self.warning_format = self._format(COLOR_YELLOW, bold=True)
+        self.error_format = self._format("#ff6b6b", bold=True)
+        self.debug_format = self._format("#a78bfa", bold=True)
+        self.tx_format = self._format("#4ade80")
+        self.tx_tag_format = self._format("#4ade80", bold=True)
+        self.gui_format = self._format("#c084fc")
+        self.gui_tag_format = self._format("#c084fc", bold=True)
+        self.success_format = self._format("#34d399", bold=True)
+        self.wheel_formats = {
+            "FL": self._format("#a78bfa", bold=True),
+            "FR": self._format("#8ee45b", bold=True),
+            "RL": self._format(COLOR_RL, bold=True),
+            "RR": self._format(COLOR_RR, bold=True),
+        }
+
+        self.timestamp_re = re.compile(r"^\[\s*\d+\]")
+        self.key_re = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*(?=\s*=)")
+        self.value_re = re.compile(r"(?<==)-?\d+(?:\.\d+)?%?")
+        self.severity_re = re.compile(
+            r"\b(INFO|WARN(?:ING)?|ERROR|ERR|FAULT|FAILED|FAIL|DEBUG)\b", re.IGNORECASE
+        )
+        self.wheel_re = re.compile(r"\b(FL|FR|RL|RR|REAR_LEFT|REAR_RIGHT)\b")
+        self.success_re = re.compile(
+            r"\b(command accepted|duty updated|duties updated|connected|enabled)\b",
+            re.IGNORECASE,
+        )
+
+    @staticmethod
+    def _format(color: str, *, bold: bool = False) -> QtGui.QTextCharFormat:
+        fmt = QtGui.QTextCharFormat()
+        fmt.setForeground(QtGui.QColor(color))
+        if bold:
+            fmt.setFontWeight(QtGui.QFont.Weight.DemiBold)
+        return fmt
+
+    def _apply(self, pattern: re.Pattern[str], text: str,
+               fmt: QtGui.QTextCharFormat) -> None:
+        for match in pattern.finditer(text):
+            self.setFormat(match.start(), match.end() - match.start(), fmt)
+
+    def highlightBlock(self, text: str) -> None:  # noqa: N802
+        upper = text.upper()
+
+        # Give locally generated messages a recognizable base color first.
+        if text.startswith("[TX"):
+            self.setFormat(0, len(text), self.tx_format)
+        elif any(token in upper for token in (" ERROR", " ERR", "FAULT", "FAILED")):
+            self.setFormat(0, len(text), self.error_format)
+        elif " WARN" in upper:
+            self.setFormat(0, len(text), self.warning_format)
+        elif text.startswith("[GUI]"):
+            self.setFormat(0, len(text), self.gui_format)
+
+        # Telemetry structure: dim timestamps/keys and emphasize values.
+        self._apply(self.timestamp_re, text, self.timestamp_format)
+        self._apply(self.key_re, text, self.key_format)
+        self._apply(self.value_re, text, self.value_format)
+        self._apply(self.success_re, text, self.success_format)
+
+        # Severity words stay vivid even when the rest of the line has a base color.
+        for match in self.severity_re.finditer(text):
+            severity = match.group(1).upper()
+            if severity == "INFO":
+                fmt = self.info_format
+            elif severity.startswith("WARN"):
+                fmt = self.warning_format
+            elif severity == "DEBUG":
+                fmt = self.debug_format
+            else:
+                fmt = self.error_format
+            self.setFormat(match.start(), match.end() - match.start(), fmt)
+
+        for match in self.wheel_re.finditer(text):
+            wheel = match.group(1)
+            if wheel == "REAR_LEFT":
+                wheel = "RL"
+            elif wheel == "REAR_RIGHT":
+                wheel = "RR"
+            self.setFormat(
+                match.start(), match.end() - match.start(), self.wheel_formats[wheel]
+            )
+
+        if text.startswith("[TX"):
+            end = text.find("]") + 1
+            if end > 0:
+                self.setFormat(0, end, self.tx_tag_format)
+        elif text.startswith("[GUI]"):
+            self.setFormat(0, 5, self.gui_tag_format)
 
 
 # --------------------------------------------------------------------------- #
@@ -477,6 +606,10 @@ class LineSource(QThread):
         """Send a console command; return an error message on failure."""
         return "This input source does not support sending commands"
 
+    def send_bytes(self, payload: bytes) -> str | None:
+        """Send raw bytes; return an error message on failure."""
+        return "This input source does not support sending raw bytes"
+
 
 class SerialReader(LineSource):
     """Reads a serial port (8N1, no flow control) and splits it into lines."""
@@ -493,13 +626,20 @@ class SerialReader(LineSource):
         """Write one CRLF-terminated command without racing the reader."""
         try:
             payload = (command + "\r\n").encode("ascii", errors="strict")
+        except UnicodeEncodeError as exc:
+            return f"Could not send command: {exc}"
+        return self.send_bytes(payload)
+
+    def send_bytes(self, payload: bytes) -> str | None:
+        """Write an exact byte sequence without adding a terminator."""
+        try:
             with self._serial_lock:
                 if self._serial is None or not self._serial.is_open:
                     return "Serial port is not connected"
                 self._serial.write(payload)
                 self._serial.flush()
-        except (UnicodeEncodeError, serial.SerialException, OSError, ValueError) as exc:
-            return f"Could not send command: {exc}"
+        except (serial.SerialException, OSError, ValueError) as exc:
+            return f"Could not send data: {exc}"
         return None
 
     def run(self) -> None:
@@ -728,6 +868,7 @@ class ChannelCard(QtWidgets.QFrame):
         layout.addWidget(self.checkbox)
         layout.addLayout(speed_row)
         layout.addLayout(grid)
+        self.setMinimumHeight(180)
 
     def is_enabled(self) -> bool:
         return self.checkbox.isChecked()
@@ -778,6 +919,7 @@ class DifferenceCard(QtWidgets.QFrame):
         )
         hint.setObjectName("muted")
         hint.setStyleSheet("font-size: 11px;")
+        hint.setWordWrap(True)
         self._set_status("NO DATA", COLOR_MUTED)
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -792,6 +934,7 @@ class DifferenceCard(QtWidgets.QFrame):
         layout.addSpacing(4)
         layout.addWidget(self.status_label)
         layout.addWidget(hint)
+        self.setMinimumHeight(170)
 
     def _set_status(self, text: str, color: str) -> None:
         self.status_label.setText(text)
@@ -881,6 +1024,96 @@ def _natural_key(text: str) -> list[object]:
     return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
 
 
+def _is_ch340_port(port: object) -> bool:
+    """Recognize common WCH CH340/CH341 USB-UART descriptors."""
+    fields = (getattr(port, "description", ""), getattr(port, "manufacturer", ""),
+              getattr(port, "product", ""), getattr(port, "hwid", ""))
+    identity = " ".join(str(field) for field in fields if field).upper()
+    vid = getattr(port, "vid", None)
+    return ("CH340" in identity or "CH341" in identity or
+            "USB-SERIAL CH34" in identity or vid == 0x1A86)
+
+
+class CommandHistoryLineEdit(QtWidgets.QLineEdit):
+    """Single-line command editor with terminal-style Up/Down history."""
+
+    MAX_HISTORY = 100
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._history_mode = "text"
+        self._histories: dict[str, list[str]] = {"text": [], "hex": []}
+        self._history_indices: dict[str, int] = {"text": 0, "hex": 0}
+        self._drafts: dict[str, str] = {"text": "", "hex": ""}
+
+    def set_history_mode(self, mode: str) -> None:
+        """Switch between independent Text and HEX histories."""
+        mode = mode if mode in self._histories else "text"
+        if mode == self._history_mode:
+            return
+
+        old_mode = self._history_mode
+        if self._history_indices[old_mode] == len(self._histories[old_mode]):
+            self._drafts[old_mode] = self.text()
+
+        self._history_mode = mode
+        self._history_indices[mode] = len(self._histories[mode])
+        self.setText(self._drafts[mode])
+        self.setCursorPosition(len(self.text()))
+
+    def add_to_history(self, value: str) -> None:
+        """Remember one successfully transmitted value."""
+        value = value.strip()
+        if not value:
+            return
+
+        history = self._histories[self._history_mode]
+        if not history or history[-1] != value:
+            history.append(value)
+            del history[:-self.MAX_HISTORY]
+        self._history_indices[self._history_mode] = len(history)
+        self._drafts[self._history_mode] = ""
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Up:
+            self._show_older_command()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Down:
+            self._show_newer_command()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _show_older_command(self) -> None:
+        history = self._histories[self._history_mode]
+        if not history:
+            return
+
+        index = self._history_indices[self._history_mode]
+        if index == len(history):
+            self._drafts[self._history_mode] = self.text()
+        if index > 0:
+            index -= 1
+            self._history_indices[self._history_mode] = index
+            self.setText(history[index])
+            self.setCursorPosition(len(self.text()))
+
+    def _show_newer_command(self) -> None:
+        history = self._histories[self._history_mode]
+        index = self._history_indices[self._history_mode]
+        if index >= len(history):
+            return
+
+        index += 1
+        self._history_indices[self._history_mode] = index
+        if index < len(history):
+            self.setText(history[index])
+        else:
+            self.setText(self._drafts[self._history_mode])
+        self.setCursorPosition(len(self.text()))
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, demo: bool, port: str, baud: int) -> None:
         super().__init__()
@@ -904,14 +1137,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._follow_target_end: float | None = None
         self._view_end: float | None = None
         self._auto_y_range: tuple[float, float] | None = None
+        self._motion_panel_width = 420
 
         # connection state
         self._worker: LineSource | None = None
         self._conn_state = "disconnected"      # disconnected | connecting | connected
+        self._ports_initialized = False
 
         # console state
         self._console_buffer: deque[str] = deque(maxlen=CONSOLE_MAX_LINES)
         self._console_pending: list[str] = []
+        self._console_paused = False
+        self._console_maximized = False
 
         self._build_ui()
         self._refresh_ports()
@@ -934,32 +1171,38 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_ui(self) -> None:
         central = QtWidgets.QWidget()
         root = QtWidgets.QVBoxLayout(central)
-        root.setContentsMargins(10, 10, 10, 6)
-        root.setSpacing(8)
-        root.addWidget(self._build_header())
+        root.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(12)
+        self.dashboard_layout = root
+        self.header_frame = self._build_header()
+        root.addWidget(self.header_frame)
 
-        body = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
-        body.setChildrenCollapsible(False)
-        body.addWidget(self._build_left_panel())
-        body.addWidget(self._build_plot_panel())
+        self.dashboard_body = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
+        self.dashboard_body.setChildrenCollapsible(False)
+        self.dashboard_body.setMinimumHeight(610)
+        self.dashboard_body.addWidget(self._build_left_panel())
+        self.dashboard_body.addWidget(self._build_plot_panel())
         self.motion_panel = MotionPanel(self.robot)
-        body.addWidget(self.motion_panel)
-        body.setStretchFactor(0, 0)
-        body.setStretchFactor(1, 1)
-        body.setStretchFactor(2, 0)
-        body.setSizes([280, 620, 440])
+        self.dashboard_body.addWidget(self.motion_panel)
+        self.dashboard_body.setStretchFactor(0, 0)
+        self.dashboard_body.setStretchFactor(1, 1)
+        self.dashboard_body.setStretchFactor(2, 0)
+        self.dashboard_body.setSizes([380, 920, 420])
 
         self.console_frame = self._build_console()
-        vertical = QtWidgets.QSplitter(Qt.Orientation.Vertical)
-        vertical.setChildrenCollapsible(False)
-        vertical.addWidget(body)
-        vertical.addWidget(self.console_frame)
-        vertical.setStretchFactor(0, 1)
-        vertical.setStretchFactor(1, 0)
-        vertical.setSizes([660, 150])
-        root.addWidget(vertical, 1)
+        root.addWidget(self.dashboard_body, 1)
+        root.addWidget(self.console_frame)
 
-        self.setCentralWidget(central)
+        self.dashboard_scroll = QtWidgets.QScrollArea()
+        self.dashboard_scroll.setWidgetResizable(True)
+        self.dashboard_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.dashboard_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.dashboard_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.dashboard_scroll.setWidget(central)
+        self.setCentralWidget(self.dashboard_scroll)
         self.setStatusBar(QtWidgets.QStatusBar())
 
     def _build_header(self) -> QtWidgets.QFrame:
@@ -980,7 +1223,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.count_label.setObjectName("mono")
         self.ts_label = QtWidgets.QLabel("FW timestamp: \u2014")
         self.ts_label.setObjectName("mono")
+        self.header_toggle_button = QtWidgets.QPushButton("▲ Thu gọn")
+        self.header_toggle_button.setFixedWidth(100)
+        self.header_toggle_button.setToolTip("Ẩn phần lựa chọn và điều chỉnh")
+        self.header_toggle_button.clicked.connect(self._toggle_header_controls)
         row1.addWidget(title)
+        row1.addWidget(self.header_toggle_button)
         row1.addStretch(1)
         row1.addWidget(self.count_label)
         row1.addSpacing(16)
@@ -990,19 +1238,25 @@ class MainWindow(QtWidgets.QMainWindow):
         row1.addWidget(self.status_text)
         outer.addLayout(row1)
 
+        # Keep the title, live counters, connection state and collapse button
+        # visible while all user-adjustable controls are hidden together.
+        self.header_controls = QtWidgets.QWidget()
+        controls_layout = QtWidgets.QVBoxLayout(self.header_controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(8)
+        outer.addWidget(self.header_controls)
+
         # row 2: serial controls
         row2 = QtWidgets.QHBoxLayout()
         row2.setSpacing(8)
         self.port_combo = QtWidgets.QComboBox()
-        self.port_combo.setEditable(True)
-        self.port_combo.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
+        self.port_combo.setEditable(False)
         self.port_combo.setMinimumWidth(170)
-        self.port_combo.setToolTip("Serial port (you can also type a port name)")
+        self.port_combo.setToolTip("Serial ports currently detected on this computer")
         self.baud_combo = QtWidgets.QComboBox()
-        self.baud_combo.setEditable(True)
-        self.baud_combo.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
+        self.baud_combo.setEditable(False)
         for value in BAUD_CHOICES:
-            self.baud_combo.addItem(str(value))
+            self.baud_combo.addItem(str(value), value)
         self.baud_combo.setCurrentText(str(self._initial_baud))
         self.baud_combo.setMinimumWidth(110)
         self.refresh_button = QtWidgets.QPushButton("Refresh")
@@ -1021,16 +1275,25 @@ class MainWindow(QtWidgets.QMainWindow):
                        self.refresh_button, self.connect_button, fmt):
             row2.addWidget(widget)
         row2.addStretch(1)
-        outer.addLayout(row2)
+        controls_layout.addLayout(row2)
 
         # row 3: STM32 motor-console command transmitter
         row3 = QtWidgets.QHBoxLayout()
         row3.setSpacing(8)
         command_caption = QtWidgets.QLabel("Command")
         command_caption.setObjectName("muted")
-        self.command_input = QtWidgets.QLineEdit()
+        self.command_mode_combo = QtWidgets.QComboBox()
+        self.command_mode_combo.addItem("Text", "text")
+        self.command_mode_combo.addItem("HEX", "hex")
+        self.command_mode_combo.setFixedWidth(82)
+        self.command_mode_combo.setToolTip("Text adds CRLF; HEX sends the entered bytes exactly")
+        self.command_mode_combo.currentIndexChanged.connect(self._on_command_mode_changed)
+        self.command_input = CommandHistoryLineEdit()
         self.command_input.setPlaceholderText(
             "Type a command, e.g. start, stop, clear, pi period 10"
+        )
+        self.command_input.setToolTip(
+            "Press Up/Down to browse commands sent successfully in this session"
         )
         self.command_input.setMaxLength(31)  # firmware console line buffer is 32 bytes
         self.command_input.returnPressed.connect(self._send_typed_command)
@@ -1038,15 +1301,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.send_button.clicked.connect(self._send_typed_command)
 
         row3.addWidget(command_caption)
+        row3.addWidget(self.command_mode_combo)
         row3.addWidget(self.command_input, 1)
         row3.addWidget(self.send_button)
-        outer.addLayout(row3)
+        controls_layout.addLayout(row3)
 
         quick_row = QtWidgets.QHBoxLayout()
         quick_row.setSpacing(6)
         self.command_buttons: list[QtWidgets.QPushButton] = []
         for label, command in (
             ("Start rear", "start"),
+            ("Rear right", "start right"),
             ("Front left", "start front left"),
             ("Left group", "start group left"),
             ("Right group", "start group right"),
@@ -1063,7 +1328,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.command_buttons.append(button)
             quick_row.addWidget(button)
         quick_row.addStretch(1)
-        outer.addLayout(quick_row)
+        controls_layout.addLayout(quick_row)
 
         maneuver_row = QtWidgets.QHBoxLayout()
         maneuver_caption = QtWidgets.QLabel("Maneuvers")
@@ -1133,9 +1398,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.duty_controls.extend((self.send_all_duties_button, self.read_duties_button))
         maneuver_row.addWidget(self.send_all_duties_button)
         maneuver_row.addWidget(self.read_duties_button)
-        outer.addLayout(maneuver_row)
+        controls_layout.addLayout(maneuver_row)
         row4.addStretch(1)
-        outer.addLayout(row4)
+        controls_layout.addLayout(row4)
 
         # Fixed PI-loop timing.  It is configurable now, although the actual
         # PI-to-PWM stage is deliberately added in a later task.
@@ -1167,13 +1432,89 @@ class MainWindow(QtWidgets.QMainWindow):
         pi_row.addWidget(self.set_pi_period_button)
         pi_row.addWidget(pi_hint)
         pi_row.addStretch(1)
-        outer.addLayout(pi_row)
+        controls_layout.addLayout(pi_row)
+
+        # P is deliberately explicit: setting target/gain does not move the
+        # robot until Enable P is pressed, and Disable P issues a hard stop.
+        p_row = QtWidgets.QHBoxLayout()
+        p_row.setSpacing(6)
+        p_caption = QtWidgets.QLabel("P speed")
+        p_caption.setObjectName("muted")
+        p_row.addWidget(p_caption)
+        self.p_target_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        self.p_gain_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        for side, label in (("L", "L RPM"), ("R", "R RPM")):
+            caption = QtWidgets.QLabel(label)
+            caption.setObjectName("mono")
+            target = QtWidgets.QDoubleSpinBox()
+            target.setRange(-500.0, 500.0)
+            target.setDecimals(1)
+            target.setSingleStep(10.0)
+            target.setSuffix(" rpm")
+            target.setKeyboardTracking(False)
+            target.setFixedWidth(100)
+            target.setToolTip(f"Signed target RPM for the {side.lower()} side")
+            self.p_target_spins[side] = target
+            p_row.addWidget(caption)
+            p_row.addWidget(target)
+        for side in ("L", "R"):
+            caption = QtWidgets.QLabel(f"Kp {side}")
+            caption.setObjectName("mono")
+            gain = QtWidgets.QDoubleSpinBox()
+            gain.setRange(0.0, 0.05)
+            gain.setDecimals(4)
+            gain.setSingleStep(0.001)
+            gain.setValue(0.008)
+            gain.setKeyboardTracking(False)
+            gain.setFixedWidth(78)
+            gain.setToolTip("Normalized PWM per RPM; start at 0.0080")
+            self.p_gain_spins[side] = gain
+            p_row.addWidget(caption)
+            p_row.addWidget(gain)
+        self.set_p_button = QtWidgets.QPushButton("Set P")
+        self.set_p_button.setToolTip("Send both P targets and gains; remains disarmed")
+        self.set_p_button.clicked.connect(self._send_p_settings)
+        self.enable_p_button = QtWidgets.QPushButton("Enable P")
+        self.enable_p_button.setToolTip("Enable closed-loop P control")
+        self.enable_p_button.clicked.connect(self._enable_p)
+        self.disable_p_button = QtWidgets.QPushButton("Disable P")
+        self.disable_p_button.setToolTip("Disable P control and stop all motors immediately")
+        self.disable_p_button.clicked.connect(self._disable_p)
+        self.read_p_button = QtWidgets.QPushButton("Read P")
+        self.read_p_button.clicked.connect(lambda: self._send_command("p"))
+        self.p_controls: list[QtWidgets.QWidget] = [
+            *self.p_target_spins.values(), *self.p_gain_spins.values(),
+            self.set_p_button, self.enable_p_button, self.disable_p_button, self.read_p_button,
+        ]
+        for widget in (self.set_p_button, self.enable_p_button,
+                       self.disable_p_button, self.read_p_button):
+            p_row.addWidget(widget)
+        p_row.addStretch(1)
+        controls_layout.addLayout(p_row)
         return frame
+
+    def _toggle_header_controls(self) -> None:
+        """Collapse/expand the top configuration area without losing its state."""
+        collapse = not self.header_controls.isHidden()
+        self.header_controls.setVisible(not collapse)
+        if collapse:
+            self.header_toggle_button.setText("▼ Mở rộng")
+            self.header_toggle_button.setToolTip("Hiện phần lựa chọn và điều chỉnh")
+        else:
+            self.header_toggle_button.setText("▲ Thu gọn")
+            self.header_toggle_button.setToolTip("Ẩn phần lựa chọn và điều chỉnh")
+
+        # Recalculate the scrollable dashboard immediately so the graph moves
+        # up when controls are collapsed and returns to place when expanded.
+        if hasattr(self, "dashboard_scroll"):
+            dashboard = self.dashboard_scroll.widget()
+            if dashboard is not None:
+                dashboard.adjustSize()
 
     def _build_left_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
-        panel.setMinimumWidth(270)
-        panel.setMaximumWidth(340)
+        panel.setMinimumWidth(360)
+        panel.setMaximumWidth(410)
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(8)
@@ -1195,6 +1536,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_plot_panel(self) -> QtWidgets.QWidget:
         container = QtWidgets.QWidget()
+        container.setMinimumWidth(475)
         layout = QtWidgets.QVBoxLayout(container)
         layout.setContentsMargins(4, 0, 0, 0)
         layout.setSpacing(6)
@@ -1257,6 +1599,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.raw_check.setChecked(True)
         self.raw_check.toggled.connect(self._on_raw_toggled)
 
+        self.motion_check = QtWidgets.QCheckBox("Robot motion")
+        self.motion_check.setChecked(True)
+        self.motion_check.setToolTip(
+            "Show or hide the robot motion panel and resize the chart automatically"
+        )
+        self.motion_check.toggled.connect(self._on_motion_toggled)
+
         bar.addWidget(window_caption)
         bar.addWidget(self.window_combo)
         bar.addSpacing(8)
@@ -1278,13 +1627,14 @@ class MainWindow(QtWidgets.QMainWindow):
         output_bar.addWidget(self.export_button)
         output_bar.addWidget(self.raw_check)
         output_bar.addWidget(self.smooth_check)
+        output_bar.addWidget(self.motion_check)
         output_bar.addStretch(1)
         layout.addLayout(output_bar)
 
         # plot
         self.plot = PlotArea()
         self.plot.setBackground("#090b0e")
-        self.plot.setMinimumHeight(260)
+        self.plot.setMinimumHeight(220)
         item = self.plot.getPlotItem()
         item.setMenuEnabled(False)
         item.hideButtons()
@@ -1331,36 +1681,85 @@ class MainWindow(QtWidgets.QMainWindow):
         layout = QtWidgets.QVBoxLayout(frame)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(4)
-        caption = QtWidgets.QLabel(f"RAW UART LOG  (last {CONSOLE_MAX_LINES} lines)")
-        caption.setObjectName("sectionTitle")
+
+        title_row = QtWidgets.QHBoxLayout()
+        title_row.setSpacing(6)
+        self.console_caption = QtWidgets.QLabel(
+            f"RAW UART LOG  (last {CONSOLE_MAX_LINES} lines)"
+        )
+        self.console_caption.setObjectName("sectionTitle")
+        color_legend = QtWidgets.QLabel(
+            '<span style="color:#58a6ff"><b>INFO</b></span> · '
+            f'<span style="color:{COLOR_YELLOW}"><b>WARN</b></span> · '
+            '<span style="color:#ff6b6b"><b>ERROR</b></span> · '
+            '<span style="color:#4ade80"><b>TX</b></span> · '
+            '<span style="color:#c084fc"><b>GUI</b></span>'
+        )
+        color_legend.setToolTip(
+            "RL: cyan · RR: cam · FL: tím · FR: xanh lá · giá trị: trắng"
+        )
+        self.console_pause_button = QtWidgets.QPushButton("⏸ Stop log")
+        self.console_pause_button.setToolTip(
+            "Đóng băng phần hiển thị; UART và bộ đệm vẫn tiếp tục nhận dữ liệu"
+        )
+        self.console_pause_button.clicked.connect(self._toggle_console_pause)
+        self.console_maximize_button = QtWidgets.QPushButton("⛶ Zoom in")
+        self.console_maximize_button.setToolTip(
+            "Phóng khung RAW UART LOG lên gần toàn bộ cửa sổ"
+        )
+        self.console_maximize_button.clicked.connect(self._toggle_console_maximized)
+        title_row.addWidget(self.console_caption)
+        title_row.addSpacing(10)
+        title_row.addWidget(color_legend)
+        title_row.addStretch(1)
+        title_row.addWidget(self.console_pause_button)
+        title_row.addWidget(self.console_maximize_button)
+
         self.console = QtWidgets.QPlainTextEdit()
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(CONSOLE_MAX_LINES)
         self.console.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
-        layout.addWidget(caption)
+        self.console_highlighter = ConsoleLogHighlighter(self.console.document())
+        layout.addLayout(title_row)
         layout.addWidget(self.console, 1)
-        frame.setMinimumHeight(90)
+        frame.setMinimumHeight(180)
         return frame
 
     # ------------------------------------------------------- serial ports ---
     def _refresh_ports(self) -> None:
-        current = self.port_combo.currentText().strip() or self._initial_port
+        current = self.port_combo.currentData()
         try:
             ports = sorted(list_ports.comports(), key=lambda p: _natural_key(p.device))
         except Exception as exc:  # noqa: BLE001
             ports = []
             self._log_system(f"Port scan failed: {exc}")
         devices = [p.device for p in ports]
+        ch340_index = next((i for i, port in enumerate(ports)
+                            if _is_ch340_port(port)), None)
         self.port_combo.clear()
         for i, p in enumerate(ports):
-            self.port_combo.addItem(p.device)
+            self.port_combo.addItem(p.device, p.device)
             self.port_combo.setItemData(i, p.description or p.device,
                                         Qt.ItemDataRole.ToolTipRole)
-        if current in devices:
+        if self._ports_initialized and current in devices:
             self.port_combo.setCurrentIndex(devices.index(current))
+        elif ch340_index is not None:
+            self.port_combo.setCurrentIndex(ch340_index)
+        elif self._initial_port in devices:
+            self.port_combo.setCurrentIndex(devices.index(self._initial_port))
+        elif devices:
+            self.port_combo.setCurrentIndex(0)
         else:
-            self.port_combo.setEditText(current)
-        self.statusBar().showMessage(f"Found {len(devices)} serial port(s)", 4000)
+            self.port_combo.addItem("No serial ports found", None)
+            self.port_combo.setCurrentIndex(0)
+        self._ports_initialized = True
+        self._apply_connection_ui()
+        selected = self.port_combo.currentData()
+        selected_port = next((p for p in ports if p.device == selected), None)
+        suffix = " · CH340 selected automatically" if (
+            selected_port is not None and _is_ch340_port(selected_port)) else ""
+        self.statusBar().showMessage(
+            f"Found {len(devices)} serial port(s){suffix}", 4000)
 
     # ---------------------------------------------------------- connection --
     def start_connection(self) -> None:
@@ -1378,17 +1777,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._demo:
             source = DemoSource(self)
         else:
-            port = self.port_combo.currentText().strip()
+            port = self.port_combo.currentData()
             if not port:
-                QtWidgets.QMessageBox.warning(self, APP_TITLE, "Please select or type a COM port.")
+                QtWidgets.QMessageBox.warning(
+                    self, APP_TITLE, "No serial port is available. Connect the device and press Refresh."
+                )
                 return
-            try:
-                baud = int(self.baud_combo.currentText().strip())
-                if baud <= 0:
-                    raise ValueError
-            except ValueError:
-                QtWidgets.QMessageBox.warning(self, APP_TITLE, "Baudrate must be a positive integer.")
-                return
+            baud = int(self.baud_combo.currentData())
             source = SerialReader(port, baud, self)
             self._log_system(f"Connecting to {port} @ {baud} 8N1 ...")
 
@@ -1439,6 +1834,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._send_command("duty")
             self._send_command("limit")
             self._send_command("pi period")
+            self._send_command("p")
 
     def _on_error(self, message: str, was_open: bool) -> None:
         self._log_system(message)
@@ -1464,17 +1860,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.connect_button.setProperty("role", "disconnect" if active else "connect")
         self.connect_button.style().unpolish(self.connect_button)
         self.connect_button.style().polish(self.connect_button)
+        has_port = self._demo or self.port_combo.currentData() is not None
+        self.connect_button.setEnabled(active or has_port)
         for widget in (self.port_combo, self.baud_combo, self.refresh_button):
             widget.setEnabled(not active)
         command_enabled = (self._conn_state == "connected"
                            and isinstance(self._worker, SerialReader))
         self.command_input.setEnabled(command_enabled)
+        self.command_mode_combo.setEnabled(command_enabled)
         self.send_button.setEnabled(command_enabled)
         for button in self.command_buttons:
             button.setEnabled(command_enabled)
         for widget in self.duty_controls:
             widget.setEnabled(command_enabled)
         for widget in self.pi_period_controls:
+            widget.setEnabled(command_enabled)
+        for widget in self.p_controls:
             widget.setEnabled(command_enabled)
 
     def _send_wheel_duty(self, wheel: str) -> bool:
@@ -1490,10 +1891,67 @@ class MainWindow(QtWidgets.QMainWindow):
     def _send_pi_period(self) -> bool:
         return self._send_command(f"pi period {self.pi_period_spin.value()}")
 
+    def _send_p_settings(self) -> bool:
+        left_target = self.p_target_spins["L"].value()
+        right_target = self.p_target_spins["R"].value()
+        left_gain = self.p_gain_spins["L"].value()
+        right_gain = self.p_gain_spins["R"].value()
+        if not self._send_command(f"p target {left_target:.1f} {right_target:.1f}"):
+            return False
+        return self._send_command(f"p gain {left_gain:.4f} {right_gain:.4f}")
+
+    def _enable_p(self) -> None:
+        if self._send_p_settings():
+            self._send_command("p on")
+
+    def _disable_p(self) -> None:
+        self._send_command("p off")
+
     def _send_typed_command(self) -> None:
-        command = self.command_input.text().strip()
-        if self._send_command(command):
+        value = self.command_input.text().strip()
+        mode = self.command_mode_combo.currentData()
+        sent = self._send_hex_payload(value) if mode == "hex" else self._send_command(value)
+        if sent:
+            self.command_input.add_to_history(value)
             self.command_input.clear()
+
+    def _on_command_mode_changed(self) -> None:
+        mode = self.command_mode_combo.currentData()
+        self.command_input.set_history_mode(mode)
+        if mode == "hex":
+            self.command_input.setMaxLength(512)
+            self.command_input.setPlaceholderText(
+                "HEX bytes, e.g. 73 74 61 72 74 0D 0A"
+            )
+        else:
+            self.command_input.setMaxLength(31)
+            self.command_input.setPlaceholderText(
+                "Type a command, e.g. start, stop, clear, pi period 10"
+            )
+
+    def _send_hex_payload(self, value: str) -> bool:
+        try:
+            payload = parse_hex_payload(value)
+        except ValueError as exc:
+            message = str(exc)
+            self._log_system(message)
+            self.statusBar().showMessage(message, 5000)
+            return False
+        worker = self._worker
+        if self._conn_state != "connected" or not isinstance(worker, SerialReader):
+            message = "Connect to the STM32 serial port before sending HEX data"
+            self._log_system(message)
+            self.statusBar().showMessage(message, 5000)
+            return False
+        error = worker.send_bytes(payload)
+        if error is not None:
+            self._log_system(error)
+            self.statusBar().showMessage(error, 7000)
+            return False
+        rendered = " ".join(f"{byte:02X}" for byte in payload)
+        self._enqueue_console(f"[TX HEX] {rendered}")
+        self.statusBar().showMessage(f"Sent {len(payload)} HEX byte(s)", 3000)
+        return True
 
     def _send_command(self, command: str) -> bool:
         """Send one command to the STM32 console over the active UART."""
@@ -1566,6 +2024,11 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.duty_spins[wheel.lower()].setValue(percent / 100.0)
             if PI_PERIOD_RE.search(line) is not None:
                 self.pi_period_spin.setValue(self.robot.pi_period_ms)
+            if ("p status:" in line.lower() or "p target updated:" in line.lower()
+                    or "p gain updated:" in line.lower()):
+                for side in ("L", "R"):
+                    self.p_target_spins[side].setValue(self.robot.p_targets_rpm[side])
+                    self.p_gain_spins[side].setValue(self.robot.p_gains[side])
             try:
                 sample = parse_encoder_line(line, self._builder)
             except Exception as exc:  # noqa: BLE001 - never crash on bad data
@@ -1886,11 +2349,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _enqueue_console(self, line: str) -> None:
         self._console_buffer.append(line)
-        if self.console_frame.isVisible():
+        if self.console_frame.isVisible() and not self._console_paused:
             self._console_pending.append(line)
 
     def _flush_console(self) -> None:
-        if not self._console_pending:
+        if self._console_paused or not self._console_pending:
             return
         lines = self._console_pending[-CONSOLE_MAX_LINES:]
         self._console_pending = []
@@ -1898,13 +2361,105 @@ class MainWindow(QtWidgets.QMainWindow):
         bar = self.console.verticalScrollBar()
         bar.setValue(bar.maximum())
 
+    def _reload_console_view(self) -> None:
+        """Render the newest buffered UART lines and move to the bottom."""
+        self._console_pending = []
+        self.console.setPlainText("\n".join(self._console_buffer))
+        bar = self.console.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _toggle_console_pause(self) -> None:
+        """Freeze only the console view while UART collection keeps running."""
+        self._console_paused = not self._console_paused
+        if self._console_paused:
+            self._console_pending = []
+            self.console_pause_button.setText("▶ Resume log")
+            self.console_pause_button.setToolTip(
+                "Cập nhật khung bằng dữ liệu UART mới nhất và tiếp tục hiển thị"
+            )
+            self.console_caption.setText(
+                f"RAW UART LOG  (đang tạm dừng · vẫn lưu {CONSOLE_MAX_LINES} dòng)"
+            )
+        else:
+            self.console_pause_button.setText("⏸ Stop log")
+            self.console_pause_button.setToolTip(
+                "Đóng băng phần hiển thị; UART và bộ đệm vẫn tiếp tục nhận dữ liệu"
+            )
+            self.console_caption.setText(
+                f"RAW UART LOG  (last {CONSOLE_MAX_LINES} lines)"
+            )
+            self._reload_console_view()
+
+    def _toggle_console_maximized(self) -> None:
+        """Give the raw UART console nearly all available dashboard space."""
+        self._console_maximized = not self._console_maximized
+        maximized = self._console_maximized
+        self.header_frame.setVisible(not maximized)
+        self.dashboard_body.setVisible(not maximized)
+
+        if maximized:
+            available_height = self.dashboard_scroll.viewport().height()
+            self.console_frame.setMinimumHeight(max(480, available_height - 28))
+            self.dashboard_layout.setStretch(1, 0)
+            self.dashboard_layout.setStretch(2, 1)
+            self.console_maximize_button.setText("↙ Zoom out")
+            self.console_maximize_button.setToolTip("Khôi phục dashboard và kích thước log")
+        else:
+            self.console_frame.setMinimumHeight(180)
+            self.dashboard_layout.setStretch(1, 1)
+            self.dashboard_layout.setStretch(2, 0)
+            self.console_maximize_button.setText("⛶ Zoom in")
+            self.console_maximize_button.setToolTip(
+                "Phóng khung RAW UART LOG lên gần toàn bộ cửa sổ"
+            )
+
+        dashboard = self.dashboard_scroll.widget()
+        if dashboard is not None:
+            dashboard.adjustSize()
+        self.dashboard_scroll.verticalScrollBar().setValue(0)
+
     def _on_raw_toggled(self, enabled: bool) -> None:
         self.console_frame.setVisible(enabled)
-        if enabled:
-            self._console_pending = []
-            self.console.setPlainText("\n".join(self._console_buffer))
-            bar = self.console.verticalScrollBar()
-            bar.setValue(bar.maximum())
+        self.dashboard_scroll.widget().adjustSize()
+        if enabled and not self._console_paused:
+            self._reload_console_view()
+
+    def _on_motion_toggled(self, enabled: bool) -> None:
+        """Show/hide the motion panel and give its space back to the chart."""
+        sizes = self.dashboard_body.sizes()
+
+        if not enabled:
+            if len(sizes) >= 3 and sizes[2] > 0:
+                self._motion_panel_width = sizes[2]
+            self.motion_panel.hide()
+            return
+
+        self.motion_panel.show()
+        QtCore.QTimer.singleShot(0, self._restore_motion_panel_width)
+
+    def _restore_motion_panel_width(self) -> None:
+        """Restore the last motion-panel width after Qt lays it out again."""
+        sizes = self.dashboard_body.sizes()
+        if len(sizes) < 3:
+            return
+
+        total_width = sum(sizes)
+        left_width = sizes[0]
+        if total_width <= left_width:
+            return
+
+        minimum_plot_width = 475
+        maximum_motion_width = total_width - left_width - minimum_plot_width
+        if maximum_motion_width <= 0:
+            return
+
+        minimum_motion_width = min(280, maximum_motion_width)
+        motion_width = max(
+            minimum_motion_width,
+            min(self._motion_panel_width, maximum_motion_width),
+        )
+        plot_width = max(minimum_plot_width, total_width - left_width - motion_width)
+        self.dashboard_body.setSizes([left_width, plot_width, motion_width])
 
     # -------------------------------------------------------------- close --
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
@@ -1936,7 +2491,8 @@ def main() -> int:
     app.setStyleSheet(STYLESHEET)
 
     window = MainWindow(demo=args.demo, port=args.port, baud=args.baud)
-    window.resize(1360, 840)
+    available = app.primaryScreen().availableGeometry()
+    window.resize(min(1680, available.width()), min(960, available.height()))
     window.show()
     if args.demo:
         QTimer.singleShot(0, window.start_connection)
