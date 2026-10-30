@@ -13,9 +13,11 @@ typedef struct
     int64_t total;
     float counts_per_rev;
     float rpm;
+    float control_filtered_rpm;
     float filtered_rpm;
     uint8_t inverted;
     uint8_t filter_initialized;
+    uint8_t control_filter_initialized;
 } encoder_state_t;
 
 static encoder_state_t rear_left;
@@ -42,8 +44,10 @@ int encoder_init(void)
     rear_left.delta = rear_right.delta = 0;
     rear_left.total = rear_right.total = 0;
     rear_left.rpm = rear_right.rpm = 0.0F;
+    rear_left.control_filtered_rpm = rear_right.control_filtered_rpm = 0.0F;
     rear_left.filtered_rpm = rear_right.filtered_rpm = 0.0F;
     rear_left.filter_initialized = rear_right.filter_initialized = 0U;
+    rear_left.control_filter_initialized = rear_right.control_filter_initialized = 0U;
 
     if (HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL) != HAL_OK ||
         HAL_TIM_Encoder_Start(&htim4, TIM_CHANNEL_ALL) != HAL_OK) return -1;
@@ -68,6 +72,16 @@ static void update_one(encoder_state_t *state, float dt_s, uint8_t is_16_bit)
     state->rpm = (state->counts_per_rev > 0.0F)
         ? ((float)delta * 60.0F) / (state->counts_per_rev * dt_s)
         : 0.0F;
+    if (state->control_filter_initialized == 0U)
+    {
+        state->control_filtered_rpm = state->rpm;
+        state->control_filter_initialized = 1U;
+    }
+    else
+    {
+        state->control_filtered_rpm += ENCODER_SPEED_EMA_ALPHA *
+                                       (state->rpm - state->control_filtered_rpm);
+    }
 }
 
 void encoder_update(float dt_s)
@@ -114,6 +128,12 @@ float encoder_get_rpm(motor_id_t motor)
 {
     encoder_state_t *state = state_for(motor);
     return state != 0 ? state->rpm : 0.0F;
+}
+
+float encoder_get_filtered_rpm(motor_id_t motor)
+{
+    encoder_state_t *state = state_for(motor);
+    return state != 0 ? state->control_filtered_rpm : 0.0F;
 }
 
 float encoder_get_speed_mps(motor_id_t motor)
