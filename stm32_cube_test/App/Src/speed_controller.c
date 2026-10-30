@@ -2,6 +2,13 @@
 
 #include <math.h>
 
+static float clamp_normalized(float value)
+{
+    if (value > 1.0F) return 1.0F;
+    if (value < -1.0F) return -1.0F;
+    return value;
+}
+
 static speed_controller_t *side_state(speed_controller_pair_t *pair, speed_side_t side)
 {
     if (pair == 0) return 0;
@@ -16,16 +23,19 @@ void speed_controller_pair_init(speed_controller_pair_t *pair)
     pair->left = (speed_controller_t){
         .front_motor = MOTOR_FRONT_LEFT,
         .rear_motor = MOTOR_REAR_LEFT,
-        .encoder_motor = MOTOR_REAR_LEFT
+        .encoder_motor = MOTOR_REAR_LEFT,
+        .kp = SPEED_CONTROLLER_DEFAULT_KP
     };
     pair->right = (speed_controller_t){
         .front_motor = MOTOR_FRONT_RIGHT,
         .rear_motor = MOTOR_REAR_RIGHT,
-        .encoder_motor = MOTOR_REAR_RIGHT
+        .encoder_motor = MOTOR_REAR_RIGHT,
+        .kp = SPEED_CONTROLLER_DEFAULT_KP
     };
     pair->period_ms = SPEED_CONTROLLER_DEFAULT_PERIOD_MS;
     pair->last_update_ms = 0U;
     pair->schedule_started = 0U;
+    pair->enabled = 0U;
 }
 
 const speed_controller_t *speed_controller_get(const speed_controller_pair_t *pair,
@@ -41,9 +51,32 @@ int speed_controller_set_target(speed_controller_pair_t *pair, speed_side_t side
                                 float target_rpm)
 {
     speed_controller_t *state = side_state(pair, side);
-    if (state == 0 || !isfinite(target_rpm)) return -1;
+    if (state == 0 || !isfinite(target_rpm) ||
+        fabsf(target_rpm) > SPEED_CONTROLLER_MAX_TARGET_RPM) return -1;
     state->target_rpm = target_rpm;
     return 0;
+}
+
+int speed_controller_set_kp(speed_controller_pair_t *pair, speed_side_t side, float kp)
+{
+    speed_controller_t *state = side_state(pair, side);
+    if (state == 0 || !isfinite(kp) || kp < 0.0F || kp > SPEED_CONTROLLER_MAX_KP)
+        return -1;
+    state->kp = kp;
+    return 0;
+}
+
+void speed_controller_set_enabled(speed_controller_pair_t *pair, int enabled)
+{
+    if (pair == 0) return;
+    pair->enabled = (enabled != 0) ? 1U : 0U;
+    pair->left.pwm_output = 0.0F;
+    pair->right.pwm_output = 0.0F;
+}
+
+int speed_controller_is_enabled(const speed_controller_pair_t *pair)
+{
+    return (pair != 0 && pair->enabled != 0U) ? 1 : 0;
 }
 
 int speed_controller_set_feedback(speed_controller_pair_t *pair, speed_side_t side,
@@ -97,6 +130,33 @@ int speed_controller_update_due(speed_controller_pair_t *pair, uint32_t now_ms)
     elapsed_periods = elapsed_ms / pair->period_ms;
     pair->last_update_ms += elapsed_periods * pair->period_ms;
     return 1;
+}
+
+int speed_controller_update_p(speed_controller_pair_t *pair)
+{
+    speed_controller_t *left;
+    speed_controller_t *right;
+    if (pair == 0) return -1;
+    left = &pair->left;
+    right = &pair->right;
+    if (pair->enabled == 0U)
+    {
+        left->pwm_output = 0.0F;
+        right->pwm_output = 0.0F;
+        return 0;
+    }
+    if (!isfinite(left->target_rpm) || !isfinite(left->measured_rpm) ||
+        !isfinite(left->kp) || !isfinite(right->target_rpm) ||
+        !isfinite(right->measured_rpm) || !isfinite(right->kp))
+    {
+        speed_controller_set_enabled(pair, 0);
+        return -1;
+    }
+    left->pwm_output = clamp_normalized(left->kp *
+                                         (left->target_rpm - left->measured_rpm));
+    right->pwm_output = clamp_normalized(right->kp *
+                                          (right->target_rpm - right->measured_rpm));
+    return 0;
 }
 
 int speed_controller_reset(speed_controller_pair_t *pair, speed_side_t side)

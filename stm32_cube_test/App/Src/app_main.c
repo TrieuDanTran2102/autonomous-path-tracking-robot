@@ -42,8 +42,7 @@ void app_init(void)
     /* With the calibrated forward direction, TIM4 counts decrease on REAR_RIGHT. */
     encoder_set_inverted(MOTOR_REAR_RIGHT, 1);
 
-    /* Prepare independent left/right speed-loop state. Open-loop commands
-     * remain the only source of motor PWM until the PI loop is added. */
+    /* The P speed loop remains disarmed until an explicit UART/GUI command. */
     speed_controller_pair_init(&speed_controllers);
 
     previous_sample_ms = HAL_GetTick();
@@ -66,12 +65,13 @@ void app_step(void)
 
     if (speed_controller_update_due(&speed_controllers, now_ms) != 0)
     {
-        /* Feedback is updated at the selected fixed PI period. The PI output
-         * stage is added in the next task and will consume these values. */
+        /* Use the 10-ms encoder EMA as feedback to avoid applying raw count
+         * quantization directly to PWM. */
         (void)speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_LEFT,
-                                            encoder_get_rpm(MOTOR_REAR_LEFT));
+                                            encoder_get_filtered_rpm(MOTOR_REAR_LEFT));
         (void)speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_RIGHT,
-                                            encoder_get_rpm(MOTOR_REAR_RIGHT));
+                                            encoder_get_filtered_rpm(MOTOR_REAR_RIGHT));
+        (void)speed_controller_update_p(&speed_controllers);
     }
 
     motor_console_process(now_ms);
