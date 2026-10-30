@@ -60,13 +60,42 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 
 UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
 
-## Chu kỳ bộ điều khiển PI
+## Bộ điều khiển P và chu kỳ cố định
 
 Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
 đồng bộ việc cập nhật feedback RPM của hai phía và được giữ độc lập với chu kỳ telemetry UART
 100 ms. Qua UART có thể gửi `pi period` để đọc, hoặc `pi period 20` để đổi trong phạm vi
 10--100 ms. GUI cũng có ô **PI period** và nút **Set** cho cùng lệnh này.
 
-Hiện tại đây mới là bộ lập lịch và cập nhật feedback cho hai trạng thái trái/phải; chưa có P/I
-và chưa thay đổi PWM vòng hở. Vì vậy thay đổi chu kỳ lúc này không làm xe tự đổi tốc độ. Giữ
-10 ms để chuẩn bị cho bước cài đặt P sau đó.
+Mỗi 10 ms (hoặc chu kỳ đã chọn), firmware lấy RPM EMA của encoder bánh sau và tính riêng cho
+từng phía:
+
+```text
+error = target_rpm - measured_rpm
+pwm_command = clamp(Kp * error, -1.0, +1.0)
+```
+
+Lệnh PWM của phía trái được đưa cùng dấu/cùng giá trị vào FL và RL; phía phải vào FR và RR.
+Vì FL/FR không có encoder, chúng được điều khiển theo RL/RR tương ứng. Giá trị P vẫn đi qua
+giới hạn `limit` và ramp của `motor_control`, nên `limit 30` kẹp ngõ ra thực tế ở 30% dù công
+thức P yêu cầu cao hơn.
+
+P **mặc định tắt** sau khi flash. Các lệnh UART:
+
+```text
+p                                  # đọc trạng thái, target, Kp, feedback và PWM P
+p target <left_rpm> <right_rpm>    # -500 .. 500 RPM
+p gain <left_kp> <right_kp>        # 0.0000 .. 0.0500 PWM/RPM
+p on                               # bật P; bắt đầu PWM từ 0 qua ramp
+p off                              # tắt P và stop driver ngay
+```
+
+`Kp` khởi tạo là `0.0080` PWM/RPM nhưng chỉ là giá trị thử an toàn, không phải giá trị đã hiệu
+chuẩn. Ví dụ `p target 100 100`, `p gain 0.008 0.008`, `p on`. Lệnh chạy vòng hở (`forward`,
+`start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt P để không có hai nguồn cùng điều
+khiển PWM.
+
+P thuần luôn có **sai số xác lập**: xe cần một PWM khác 0 để giữ tốc độ nên khi ổn định thường
+`measured_rpm` không hoàn toàn bằng `target_rpm`. Kp nhỏ giảm phản ứng/nhiễu nhưng tăng sai số;
+Kp lớn giảm sai số nhưng dễ kẹp ở 100%, rung hoặc dao động. Thành phần I sẽ được thêm sau để
+xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định.

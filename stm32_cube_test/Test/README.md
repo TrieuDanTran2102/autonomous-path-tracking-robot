@@ -28,9 +28,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_contro
 
 `speed_controller_pair_t` giữ hai trạng thái riêng. Mỗi phía liên kết encoder bánh sau
 với motor trước và sau cùng phía; trạng thái target, feedback, tích phân và ngõ ra
-không dùng chung. Module mới chỉ chuẩn bị cấu trúc dữ liệu, chưa tính PI hoặc phát PWM.
-Chu kỳ cố định mặc định là 10 ms; có thể xem hoặc đổi trong khoảng 10--100 ms
-bằng UART `pi period` hoặc `pi period 20`.
+không dùng chung. Module hiện tính P độc lập (`pwm = clamp(Kp * error, -1, 1)`);
+`motor_console` là nơi đưa hai PWM đó đến nhóm motor trái/phải. Chu kỳ cố định mặc định là
+10 ms; có thể xem hoặc đổi trong khoảng 10--100 ms bằng UART `pi period` hoặc `pi period 20`.
+Test host kiểm tra mapping, scheduler, saturation P và lệnh UART P. Đây vẫn không thay thế
+thử nghiệm trên xe thật với nguồn VM ổn định.
 
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -I App/Inc App/Src/speed_controller.c Test/speed_controller_structure_test.c -lm -o speed_controller_test.exe
