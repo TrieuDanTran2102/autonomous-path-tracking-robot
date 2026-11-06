@@ -1,39 +1,55 @@
 #include <stdio.h>
 #include "sdkconfig.h"
+#include "esp_err.h"
 
 #include "uart_protocol.h"
+#include "status.h"
 
-#include "driver/uart.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
 
-#define TEST_UART  UART_NUM_1
-#define TX_PIN     43
-#define RX_PIN     44
+static const char *TAG_TEST = "UART_TEST";
+
+static void uartTestTask(void *arg)
+{
+    while (1) {
+        esp_err_t err;
+
+        err = uart_protocol_send(CMD_IDLE, 0);
+        ESP_LOGI(TAG_TEST, "Send CMD_IDLE, result=%s",
+                 esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+
+        err = uart_protocol_send(CMD_SET_SPEED, 100);
+        ESP_LOGI(TAG_TEST, "Send CMD_SET_SPEED, data=100, result=%s",
+                 esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+
+        err = uart_protocol_send(CMD_SET_DIRECTION, 1);
+        ESP_LOGI(TAG_TEST, "Send CMD_SET_DIRECTION, data=1, result=%s",
+                 esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+
+        err = uart_protocol_send(CMD_STOP, 0);
+        ESP_LOGI(TAG_TEST, "Send CMD_STOP, result=%s",
+                 esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+}
 
 void app_main(void)
 {
-    // const uart_config_t cfg = {
-    //     .baud_rate  = 115200,
-    //     .data_bits  = UART_DATA_8_BITS,
-    //     .parity     = UART_PARITY_DISABLE,
-    //     .stop_bits  = UART_STOP_BITS_1,
-    //     .flow_ctrl  = UART_HW_FLOWCTRL_DISABLE,
-    //     .source_clk = UART_SCLK_DEFAULT,
-    // };
-
-    // uart_driver_install(TEST_UART, 256, 0, 0, NULL, 0);
-    // uart_param_config(TEST_UART, &cfg);
-    // uart_set_pin(TEST_UART, TX_PIN, RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-
-    // while (1) {
-    //     uart_write_bytes(TEST_UART, "hello world\r\n", 13);
-    //     vTaskDelay(pdMS_TO_TICKS(1000));
-    // }
-
-    uart_protocol_init();
+    ESP_ERROR_CHECK(status_init());
+    ESP_ERROR_CHECK(uart_protocol_init());
     
-    while (1)
-    {
-        uart_protocol_send(CMD_START, 0x0123);
-        vTaskDelay(pdMS_TO_TICKS(1000));    
-    }    
+    xTaskCreate(uartTestTask, "uartTestTask", 3072, NULL, 5, NULL);
+
+    // while (1)
+    // {
+    //     uart_protocol_send(CMD_START, 0x0123);
+    //     vTaskDelay(pdMS_TO_TICKS(1000));    
+    // }
+    // uart_protocol_send(CMD_START, 0x0123);
+    // vTaskDelay(pdMS_TO_TICKS(1000));
 }
