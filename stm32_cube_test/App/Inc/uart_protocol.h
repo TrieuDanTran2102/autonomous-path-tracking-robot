@@ -28,7 +28,7 @@ typedef struct __attribute__((packed)) // Ensure no padding is added by the comp
     uint16_t crc;
     uint8_t footer;
 } uart_packet_t; 
-// Verified packet: AA01022301D10055 (Little-endian)
+// Verified packet: AA0102230178E855 (Little-endian)
 
 typedef enum
 {
