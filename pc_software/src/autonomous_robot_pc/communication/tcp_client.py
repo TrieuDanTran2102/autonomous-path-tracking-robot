@@ -1,4 +1,4 @@
-"""Reliable PC-to-ESP32 socket transport."""
+"""Unimplemented PC transport placeholder; the PC-to-Pi API is not finalized."""
 
 
 class RobotTcpClient:

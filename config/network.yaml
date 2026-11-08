@@ -1,12 +1,14 @@
 schema_version: 1
-pc_to_esp32:
-  transport: tcp
-  esp32_host: 192.168.4.1
-  port: 9000
+pc_to_raspberry_pi:
+  transport: http # Proposed by RaspberryPi_FlowChart.pdf; API is not implemented
+  pi_host: null # Set after choosing the network topology
+  port: null # Set after defining the PC-Pi API
   connect_timeout_ms: 2000
-uart_esp32_to_stm32:
-  baud_rate: 921600
+uart_raspberry_pi_to_stm32:
+  device: null # Choose the Pi serial device and disable its serial console
+  baud_rate: 115200 # Matches STM32Cube USART3 configuration; verify on hardware
   data_bits: 8
   parity: none
   stop_bits: 1
-  crc: crc16_modbus
+  frame_format: null # A5/CRC16 proposal and AA..55 STM32 test are incompatible
+  checksum: null

@@ -51,40 +51,48 @@
   - Thử nhiều setpoint, tải và điện áp pin.
   - **Output:** bốn bánh bám tốc độ trong sai số mục tiêu đã chốt.
 
-## 4. Giao tiếp STM32–ESP32–PC
+## 4. Giao tiếp STM32–Raspberry Pi 4–PC
 
 - 4.1 Đặc tả protocol
   - Chốt frame, CRC, sequence, message type và timeout.
   - Tạo test vector chung cho C/Python.
   - **Output:** protocol versioned, parser hai đầu cho cùng kết quả.
-- 4.2 UART STM32–ESP32
-  - Chốt pin/baud; tạo RX buffer và parser không blocking.
+- 4.2 UART STM32–Pi 4
+  - Đối chiếu Pi GPIO14/15 với STM32 PB11/PB10, 115200 baud 8N1; kiểm mức 3,3 V và GND chung.
+  - Chốt một frame duy nhất thay cho ba mô tả đang khác nhau; tạo RX buffer và parser không blocking, nối command handler và ACK.
   - Test loopback, CRC sai, mất byte và tải liên tục.
   - **Output:** telemetry/lệnh đi hai chiều không treo vòng điều khiển.
-- 4.3 Wi-Fi ESP32–PC
-  - Thiết lập TCP, reconnect và heartbeat.
+- 4.3 Wi-Fi Pi 4–PC
+  - Chốt API/transport; PDF Pi gợi ý HTTP nhưng chưa có endpoint/payload.
+  - Thiết lập reconnect và heartbeat, xác định chiều pose/waypoint/telemetry.
   - Đo latency, packet loss và hành vi khi tắt Wi-Fi.
   - **Output:** mất link được phát hiện và xe dừng trong thời gian quy định.
 
 ## 5. Camera định vị
 
 - 5.1 Lắp camera và hiệu chuẩn
+  - Chuyển camera USB sang Raspberry Pi 4; `pc_software` chỉ là bản thử local cho đến khi port.
   - Cố định camera; khóa focus/exposure nếu hỗ trợ.
   - Hiệu chuẩn intrinsic và homography pixel–mét.
   - Đo sai số trên lưới điểm phủ sân thử.
   - **Output:** tọa độ thế giới có sai số nằm trong giới hạn nghiệm thu.
 - 5.2 ArUco pose
+  - Port/reuse pipeline ArUco/pose đã kiểm thử trên PC sang Pi và đo hiệu năng trên Pi.
   - Thiết kế/in marker, đo kích thước và offset với tâm xe.
   - Detect ID, tâm, heading; lọc nhiễu và reject outlier.
   - Xử lý marker mất/che khuất, gắn timestamp và quality.
   - **Output:** stream `(x, y, heading)` ổn định ở FPS mục tiêu.
+- 5.3 Model nhận dạng trên Pi (tùy chọn)
+  - Chốt nhiệm vụ, dữ liệu huấn luyện, runtime và contract input/output trước khi triển khai. Tensor `64 x 64 x 3` trong PDF chỉ là ví dụ.
+  - Không dùng kết quả model để vượt quyền dừng an toàn của STM32.
+  - **Output:** kết quả nhận dạng được kiểm thử định lượng hoặc ghi rõ không thuộc bản nghiệm thu cơ sở.
 
 ## 6. Vẽ, nạp và bám quỹ đạo
 
 - 6.1 Công cụ waypoint
   - Click/drag/xóa điểm trên ảnh sân; chuyển pixel sang mét.
   - Nội suy khoảng cách điểm, đặt tốc độ và kiểm tra biên sân.
-  - Lưu/đọc CSV; gửi theo chunk có ACK.
+  - Lưu/đọc CSV; sau khi chốt API PC-Pi và UART mới gửi theo chunk có ACK.
   - **Output:** nạp lại cùng file tạo đúng cùng quỹ đạo.
 - 6.2 Pure Pursuit
   - Chọn lookahead point, curvature và điều kiện kết thúc.
@@ -111,7 +119,7 @@
 ## 8. Fail-safe, tích hợp và nghiệm thu
 
 - 8.1 Fail-safe
-  - Test mất PC, mất ESP32, pose cũ, sensor lỗi, pin yếu và watchdog.
+  - Test mất PC, mất Pi 4, camera/pose cũ, sensor lỗi, pin yếu và watchdog.
   - Kiểm tra STOP/E-stop luôn ưu tiên.
   - **Output:** mọi lỗi đưa xe về trạng thái xác định, motor không chạy ngoài ý muốn.
 - 8.2 Kiểm thử hệ thống
