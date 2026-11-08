@@ -1,5 +1,7 @@
 # ESP32-S3 firmware
 
+> **Mẫu thử lịch sử:** kiến trúc đích đã chuyển sang Raspberry Pi 4 theo `documents/architecture/raspberry_pi_migration.md`. Thư mục ESP-IDF này được giữ để đối chiếu, không phải firmware sẽ nạp cho hệ thống Pi.
+
 Firmware ESP-IDF cho ESP32-S3 N16R8. ESP32 là gateway truyền dữ liệu, không trực tiếp điều khiển motor.
 
 ## Trách nhiệm

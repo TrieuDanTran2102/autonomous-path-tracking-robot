@@ -1,5 +1,7 @@
 # ESP32 tests
 
+These are legacy gateway test ideas. The target integration uses Raspberry Pi 4; see `documents/architecture/raspberry_pi_migration.md`.
+
 - Wi-Fi reconnect after access point interruption.
 - TCP frame fragmentation/coalescing.
 - UART CRC error, malformed length and lost sequence.
