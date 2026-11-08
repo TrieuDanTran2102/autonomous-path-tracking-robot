@@ -1,6 +1,6 @@
 # Raspberry Pi 4 software - kiến trúc đích
 
-Thư mục này mô tả ứng dụng **sẽ chạy trên Raspberry Pi 4** thay gateway ESP32. Mã thử UART hiện nằm trong `RaspberryPi/Workspace_WIN/uart_protocol.py` (frame 8 byte `AA…55`, CRC16/MODBUS); `main.py` ở đó còn trống. **Chưa có app camera/pose, model weights, kết nối PC-Pi hoặc luồng Pi-STM32 điều khiển xe end-to-end.**
+Thư mục này xác định ứng dụng **sẽ chạy trên Raspberry Pi 4** thay gateway ESP32. Hiện mới có tài liệu thiết kế; **chưa có chương trình Pi để chạy, chưa có model weights và chưa có kết nối PC-Pi/UART hoạt động**.
 
 ## Vai trò
 
@@ -23,7 +23,7 @@ Pi không điều khiển PWM. STM32 phải tự dừng khi pose/link quá hạn
 ## Việc cần làm trước khi chạy thật
 
 - Chốt nguồn cho Pi/camera bằng power budget đo thực; kiểm tra boot/USB/Wi-Fi khi motor khởi động.
-- Lấy frame `AA…55`/CRC16 đang có ở Pi và STM32 làm **prototype để kiểm thử**, rồi chốt payload pose/waypoint, ACK, sequence/heartbeat và timeout. Tài liệu `0xA5` cũ không tương thích với prototype này.
+- Chốt packet UART và PC-Pi API, ACK/sequence/heartbeat; giải quyết mâu thuẫn giữa frame cũ `0xA5`/CRC16, sơ đồ `AA...55` và parser STM32 hiện có.
 - Port và test localizer trên Pi; đo valid Hz, tỷ lệ pose, sai số sân, độ trễ đến STM32.
 - Tạo bộ dữ liệu và model nếu cần pipeline nhận dạng; bảo đảm kết quả model không vượt quyền dừng của STM32.
 
