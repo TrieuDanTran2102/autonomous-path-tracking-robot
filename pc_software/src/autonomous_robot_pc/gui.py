@@ -479,7 +479,7 @@ class RobotApp(QtWidgets.QMainWindow):
             buttons.addWidget(button)
         controls_layout.addLayout(buttons)
         note = QtWidgets.QLabel(
-            "Commands locked until the ESP32/STM32 payload and safety checks are implemented."
+            "Commands locked until the Pi 4/STM32 payload and safety checks are implemented."
         )
         note.setObjectName("muted")
         note.setWordWrap(True)

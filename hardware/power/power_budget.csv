@@ -1,6 +1,6 @@
 rail,load,voltage_v,typical_current_a,peak_current_a,source,status
 motor,4 motors,TBD,TBD,TBD,traction_battery,measure_stall_current
 logic_5v,STM32 board,5.0,TBD,TBD,5v_buck,measure
-logic_5v,ESP32-S3 board,5.0,TBD,TBD,5v_buck,measure_wifi_peak
+logic_5v,Raspberry Pi 4 Model B,5.0,TBD,TBD,5v_buck,measure_wifi_usb_inference_peak
 logic_5v,ToF sensors x3,5.0,TBD,TBD,5v_buck,check_module_regulator
-usb,overhead camera,5.0,TBD,TBD,PC_or_powered_hub,measure
+usb,overhead camera,5.0,TBD,TBD,RaspberryPi4_or_powered_hub,measure_usb_peak

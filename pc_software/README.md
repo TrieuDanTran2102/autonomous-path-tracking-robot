@@ -1,13 +1,13 @@
 # PC software
 
-Ứng dụng Python chạy trên máy tính, xử lý camera đặt trên cao và quản lý quỹ đạo.
+Ứng dụng Python chạy trên máy tính, hiện xử lý camera USB local và quản lý quỹ đạo. Theo kiến trúc đích mới, camera USB sẽ cắm vào Raspberry Pi 4; pipeline local trên PC là bản thử thuật toán/giao diện và chưa phải client nhận ảnh/pose từ Pi.
 
 ## Chức năng
 
 - Hiệu chuẩn camera và phép biến đổi pixel → tọa độ sân thử.
 - Nhận ArUco gắn trên xe, xuất pose `(x, y, heading, timestamp)`.
 - Vẽ, kiểm tra, lưu và nạp waypoint dạng CSV.
-- Gửi pose/waypoint/lệnh ARM–START–STOP tới ESP32 qua Wi-Fi.
+- Dự kiến trao đổi waypoint/lệnh cấp cao và pose/telemetry với Raspberry Pi 4 qua Wi-Fi; API chưa triển khai.
 - Nhận telemetry, hiển thị trạng thái và lưu log định lượng.
 
 ## Cài đặt và chạy từ thư mục gốc repository (PowerShell)
@@ -91,4 +91,4 @@ Khi không thấy marker, luồng xuất `MARKER_MISSING` với `pose=None`. N�
 
 Các con số này chỉ có ý nghĩa khi tọa độ thật được đo độc lập trên sân. Test tự động dùng lưới giả lập để kiểm tra phép tính, chưa thay thế phép đo trên phần cứng.
 
-Ô motor hiện hiển thị `No telemetry` vì phần nhận dữ liệu motor qua ESP32 chưa được triển khai. Các nút ARM, START, STOP đã có chỗ trên giao diện nhưng đang khóa. Giao thức mới mô tả loại frame, chưa chốt payload lệnh và firmware ESP32/STM32 vẫn là bộ khung, vì vậy chưa thể điều khiển xe thật một cách tin cậy. Giao diện hiện chỉ phục vụ camera và chuẩn bị quỹ đạo; chưa truyền pose, waypoint hoặc lệnh qua Wi-Fi.
+Ô motor hiện hiển thị `No telemetry` vì phần nhận dữ liệu motor qua Pi chưa được triển khai. Các nút ARM, START, STOP đã có chỗ trên giao diện nhưng đang khóa. Pi và STM32 có prototype UART 8 byte/CRC16, nhưng chưa có app Pi camera/pose, API PC-Pi, payload pose/waypoint hay command dispatch trên STM32. Giao diện hiện chỉ phục vụ camera local và chuẩn bị quỹ đạo; chưa truyền pose, waypoint hoặc lệnh qua Wi-Fi. Xem [quyết định chuyển kiến trúc](../documents/architecture/raspberry_pi_migration.md) để phân biệt mã đang có với kiến trúc đích.
