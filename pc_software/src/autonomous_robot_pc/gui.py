@@ -1,0 +1,1000 @@
+"""Dark Qt dashboard for camera localization, route setup and motor overview."""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import yaml
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from autonomous_robot_pc.camera.aruco_localizer import MarkerOffset
+from autonomous_robot_pc.camera.calibration import (
+    CalibrationCheckPoint,
+    FloorCalibration,
+    evaluate_calibration,
+    save_calibration_report,
+)
+from autonomous_robot_pc.camera.camera_stream import CameraWorker, CapturedFrame
+from autonomous_robot_pc.camera.demo_camera import DemoCamera
+from autonomous_robot_pc.camera.pose_filter import PoseFilterConfig
+from autonomous_robot_pc.camera.pose_stream import (
+    PoseEstimator,
+    PoseRateTracker,
+    PoseSample,
+    PoseStatus,
+    PoseStream,
+)
+from autonomous_robot_pc.models import Waypoint
+from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
+from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
+from autonomous_robot_pc.path.path_validation import validate_waypoints
+
+COLOR_BG = "#0b0d10"
+COLOR_PANEL = "#12161c"
+COLOR_BORDER = "#232a33"
+COLOR_TEXT = "#d7dde5"
+COLOR_MUTED = "#8b97a6"
+WHEEL_COLORS = {"FL": "#a78bfa", "FR": "#9de16f", "RL": "#22d3ee", "RR": "#ff9f1a"}
+
+STYLESHEET = f"""
+QWidget {{
+    background: {COLOR_BG}; color: {COLOR_TEXT};
+    font-family: "Segoe UI", "Inter", Arial, sans-serif; font-size: 13px;
+}}
+QFrame#panel, QGroupBox {{
+    background: {COLOR_PANEL}; border: 1px solid {COLOR_BORDER}; border-radius: 6px;
+}}
+QGroupBox {{ margin-top: 10px; padding: 10px 8px 8px; font-weight: 600; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 5px; color: {COLOR_MUTED}; }}
+QLabel {{ background: transparent; }}
+QLabel#title {{ font-size: 18px; font-weight: 700; }}
+QLabel#sectionTitle {{ color: {COLOR_MUTED}; font-size: 11px; font-weight: 700; }}
+QLabel#muted {{ color: {COLOR_MUTED}; }}
+QLabel#value {{ font-family: Consolas, monospace; font-size: 14px; }}
+QPushButton {{
+    background: #1a2029; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 7px 12px; color: {COLOR_TEXT};
+}}
+QPushButton:hover {{ background: #222b36; border-color: #3a4757; }}
+QPushButton:pressed {{ background: #10151b; }}
+QPushButton:disabled {{ background: #11151a; border-color: #1e252d; color: #566170; }}
+QPushButton[role="primary"] {{ background: #1565c0; border-color: #1e7be0; color: white; font-weight: 700; }}
+QPushButton[role="danger"] {{ background: #8e2424; border-color: #b33333; color: white; font-weight: 700; }}
+QDoubleSpinBox, QListWidget {{
+    background: #07090b; border: 1px solid #2b3440; border-radius: 4px;
+    padding: 5px 7px; color: {COLOR_TEXT}; font-family: Consolas, monospace;
+}}
+QDoubleSpinBox:focus, QListWidget:focus {{ border-color: #1f6feb; }}
+QListWidget::item:selected {{ background: #1f6feb; color: white; }}
+QSplitter::handle {{ background: #151a21; }}
+"""
+
+class CameraView(QtWidgets.QLabel):
+    clicked = QtCore.Signal(float, float)
+
+    def __init__(self) -> None:
+        super().__init__("CAMERA OFFLINE\nOpen camera to view the arena")
+        self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(460, 340)
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Expanding,
+        )
+        self.setStyleSheet(
+            "QLabel { background: #07090b; border: 1px solid #2b3440; "
+            "border-radius: 4px; color: #8b97a6; font-size: 16px; }"
+        )
+        self._source: QtGui.QPixmap | None = None
+        self._display_size: tuple[int, int] | None = None
+
+    def set_frame(self, frame) -> None:
+        height, width = frame.shape[:2]
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        image = QtGui.QImage(
+            rgb.data, width, height, rgb.strides[0],
+            QtGui.QImage.Format.Format_RGB888,
+        )
+        self._source = QtGui.QPixmap.fromImage(image.copy())
+        self._render()
+
+    def clear_frame(self) -> None:
+        self._source = None
+        self._display_size = None
+        self.setPixmap(QtGui.QPixmap())
+        self.setText("CAMERA OFFLINE\nOpen camera to view the arena")
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._render()
+
+    def _render(self) -> None:
+        if self._source is None:
+            return
+        scaled = self._source.scaled(
+            self.size(),
+            QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+            QtCore.Qt.TransformationMode.SmoothTransformation,
+        )
+        self._display_size = (scaled.width(), scaled.height())
+        self.setPixmap(scaled)
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
+        if self._source is None or self._display_size is None:
+            return
+        display_width, display_height = self._display_size
+        left = (self.width() - display_width) / 2
+        top = (self.height() - display_height) / 2
+        x = event.position().x() - left
+        y = event.position().y() - top
+        if 0 <= x < display_width and 0 <= y < display_height:
+            self.clicked.emit(
+                x * self._source.width() / display_width,
+                y * self._source.height() / display_height,
+            )
+
+
+class MotorCanvas(QtWidgets.QWidget):
+    """Static four-wheel overview; no speed is implied without telemetry."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumHeight(280)
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QtGui.QColor("#0d1218"))
+        scale = min(self.width() / 300, self.height() / 280)
+        painter.translate((self.width() - 300 * scale) / 2, (self.height() - 280 * scale) / 2)
+        painter.scale(scale, scale)
+
+        painter.setPen(QtGui.QPen(QtGui.QColor("#5b6b7a"), 2))
+        painter.setBrush(QtGui.QColor("#25313c"))
+        painter.drawRoundedRect(QtCore.QRectF(105, 42, 90, 198), 16, 16)
+        painter.setBrush(QtGui.QColor("#19232d"))
+        painter.drawRoundedRect(QtCore.QRectF(122, 80, 56, 120), 9, 9)
+        painter.setPen(QtGui.QColor(COLOR_TEXT))
+        painter.drawText(QtCore.QRectF(100, 13, 100, 24), QtCore.Qt.AlignmentFlag.AlignCenter, "FRONT ▲")
+        painter.setPen(QtGui.QColor(COLOR_MUTED))
+        painter.drawText(QtCore.QRectF(118, 128, 64, 25), QtCore.Qt.AlignmentFlag.AlignCenter, "ROBOT")
+        painter.drawText(QtCore.QRectF(118, 246, 64, 22), QtCore.Qt.AlignmentFlag.AlignCenter, "REAR")
+
+        for code, x, y in (("FL", 65, 82), ("FR", 235, 82), ("RL", 65, 204), ("RR", 235, 204)):
+            color = QtGui.QColor(WHEEL_COLORS[code])
+            painter.setPen(QtGui.QPen(QtGui.QColor("#718296"), 2, QtCore.Qt.PenStyle.DashLine))
+            painter.setBrush(QtGui.QColor("#111923"))
+            painter.drawRoundedRect(QtCore.QRectF(x - 24, y - 32, 48, 64), 12, 12)
+            painter.setPen(QtGui.QPen(color, 2))
+            painter.setBrush(QtGui.QColor("#343a32"))
+            painter.drawEllipse(QtCore.QPointF(x, y), 19, 19)
+            painter.setBrush(color)
+            painter.drawEllipse(QtCore.QPointF(x, y), 4, 4)
+            label_x = 5 if code.endswith("L") else 254
+            painter.setPen(color)
+            painter.drawText(
+                QtCore.QRectF(label_x, y - 10, 40, 22),
+                QtCore.Qt.AlignmentFlag.AlignCenter, code,
+            )
+        painter.end()
+
+
+class RobotApp(QtWidgets.QMainWindow):
+    CAMERA_OPEN_TIMEOUT_S = 5.0
+    CAMERA_FRAME_TIMEOUT_S = 3.0
+
+    def __init__(self, config_dir: Path) -> None:
+        super().__init__()
+        self.config_dir = config_dir
+        with (config_dir / "camera.yaml").open(encoding="utf-8") as stream:
+            camera_config = yaml.safe_load(stream)
+        settings = camera_config["camera"]
+        marker = camera_config["aruco"]
+        self.camera_settings = (
+            int(settings["device_index"]),
+            int(settings["width_px"]),
+            int(settings["height_px"]),
+            int(settings.get("fps", 0)),
+        )
+        self.camera_worker: CameraWorker | DemoCamera | None = None
+        self.retiring_workers: list[CameraWorker] = []
+        self.demo_source: DemoCamera | None = None
+        self.demo_mode = False
+        self._real_calibration: FloorCalibration | None = None
+        self.camera_phase = "offline"
+        self.camera_opened_at = 0.0
+        self.camera_last_frame_at = 0.0
+        self.marker_id = int(marker["vehicle_marker_id"])
+        self.dictionary = str(marker["dictionary"])
+        offset_config = marker.get("marker_to_robot_center") or {}
+        self.marker_offset = MarkerOffset(
+            float(offset_config.get("forward_m", 0.0)),
+            float(offset_config.get("left_m", 0.0)),
+        )
+        filter_config = PoseFilterConfig(**(camera_config.get("pose_filter") or {}))
+        calibration_name = camera_config.get("calibration", {}).get("homography_file")
+        self.calibration_path = (
+            config_dir / calibration_name if calibration_name else config_dir / "camera_homography.npy"
+        )
+        self.calibration: FloorCalibration | None = None
+        self.calibration_error: str | None = None
+        if self.calibration_path.is_file():
+            try:
+                self.calibration = FloorCalibration.load(self.calibration_path)
+            except (OSError, ValueError) as exc:
+                self.calibration_error = str(exc)
+        self.pose_estimator = PoseEstimator(
+            self.marker_id, self.dictionary, self.calibration, self.marker_offset, filter_config
+        )
+        self.pose_stream = PoseStream()
+        self.pose_rate = PoseRateTracker()
+        self.pose_logger: PoseCsvLogger | None = None
+        self.pose_log_dir = config_dir.parent / "test_data" / "runs"
+
+        self.waypoints: list[Waypoint] = []
+        self.corner_clicks: list[tuple[float, float]] = []
+        self.check_points: list[CalibrationCheckPoint] = []
+        self.calibrating = False
+        self.checking_calibration = False
+        self.pending_check_world: tuple[float, float] | None = None
+        self.setWindowTitle("Autonomous Robot | PC Dashboard")
+        self.resize(1500, 840)
+        self.setMinimumSize(1180, 690)
+        self._build_ui()
+        self.frame_timer = QtCore.QTimer(self)
+        self.frame_timer.setInterval(40)
+        self.frame_timer.timeout.connect(self._poll_camera)
+        self.frame_timer.start()
+        if self.calibration_error:
+            self._set_status(f"Calibration could not be loaded: {self.calibration_error}")
+
+    def _build_ui(self) -> None:
+        central = QtWidgets.QWidget()
+        root = QtWidgets.QVBoxLayout(central)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+        self.setCentralWidget(central)
+
+        header = QtWidgets.QFrame()
+        header.setObjectName("panel")
+        header_row = QtWidgets.QHBoxLayout(header)
+        title = QtWidgets.QLabel("AUTONOMOUS ROBOT  /  PC DASHBOARD")
+        title.setObjectName("title")
+        self.camera_state = QtWidgets.QLabel("CAMERA OFFLINE")
+        self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
+        motor_state = QtWidgets.QLabel("MOTOR LINK: UNAVAILABLE")
+        motor_state.setStyleSheet("color: #f5c518; font-weight: 700;")
+        header_row.addWidget(title)
+        header_row.addStretch()
+        header_row.addWidget(self.camera_state)
+        header_row.addSpacing(20)
+        header_row.addWidget(motor_state)
+        root.addWidget(header)
+
+        body = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.addWidget(self._build_setup_panel())
+        body.addWidget(self._build_camera_panel())
+        body.addWidget(self._build_motor_panel())
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setStretchFactor(2, 0)
+        body.setSizes([315, 850, 315])
+        root.addWidget(body, 1)
+
+        self.status_label = QtWidgets.QLabel("Ready. Open camera to begin.")
+        self.status_label.setObjectName("muted")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+
+    def _build_setup_panel(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QFrame()
+        panel.setObjectName("panel")
+        panel.setMinimumWidth(280)
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setSpacing(10)
+
+        camera_box = QtWidgets.QGroupBox("CAMERA")
+        camera_layout = QtWidgets.QVBoxLayout(camera_box)
+        camera_row = QtWidgets.QHBoxLayout()
+        self.open_button = QtWidgets.QPushButton("Open camera")
+        self.open_button.setProperty("role", "primary")
+        self.open_button.clicked.connect(self.open_camera)
+        close_button = QtWidgets.QPushButton("Close")
+        close_button.clicked.connect(self.close_camera)
+        camera_row.addWidget(self.open_button)
+        camera_row.addWidget(close_button)
+        camera_layout.addLayout(camera_row)
+        demo_row = QtWidgets.QHBoxLayout()
+        self.demo_button = QtWidgets.QPushButton("Start demo")
+        self.demo_button.clicked.connect(self.start_demo)
+        self.hide_marker_checkbox = QtWidgets.QCheckBox("Hide marker")
+        self.hide_marker_checkbox.setEnabled(False)
+        self.hide_marker_checkbox.toggled.connect(self._toggle_demo_marker)
+        self.jump_button = QtWidgets.QPushButton("Inject jump")
+        self.jump_button.setEnabled(False)
+        self.jump_button.clicked.connect(self._inject_demo_jump)
+        demo_row.addWidget(self.demo_button)
+        demo_row.addWidget(self.hide_marker_checkbox)
+        demo_row.addWidget(self.jump_button)
+        camera_layout.addLayout(demo_row)
+        layout.addWidget(camera_box)
+
+        calibration_box = QtWidgets.QGroupBox("FLOOR CALIBRATION")
+        calibration_layout = QtWidgets.QVBoxLayout(calibration_box)
+        dimensions = QtWidgets.QHBoxLayout()
+        self.floor_width = self._number(2.0, 0.01, 1000, " m")
+        self.floor_height = self._number(1.5, 0.01, 1000, " m")
+        dimensions.addWidget(QtWidgets.QLabel("Width"))
+        dimensions.addWidget(self.floor_width)
+        dimensions.addWidget(QtWidgets.QLabel("Height"))
+        dimensions.addWidget(self.floor_height)
+        calibration_layout.addLayout(dimensions)
+        calibration_button = QtWidgets.QPushButton("Select 4 floor corners")
+        calibration_button.clicked.connect(self.begin_calibration)
+        calibration_layout.addWidget(calibration_button)
+        hint = QtWidgets.QLabel("Click: top-left → top-right → bottom-right → bottom-left.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        calibration_layout.addWidget(hint)
+        offset_hint = QtWidgets.QLabel(
+            f"Marker → centre: forward {self.marker_offset.forward_m:+.3f} m, "
+            f"left {self.marker_offset.left_m:+.3f} m (camera.yaml)"
+        )
+        offset_hint.setObjectName("muted")
+        offset_hint.setWordWrap(True)
+        calibration_layout.addWidget(offset_hint)
+
+        check_title = QtWidgets.QLabel("INDEPENDENT GRID CHECK")
+        check_title.setObjectName("sectionTitle")
+        calibration_layout.addWidget(check_title)
+        check_row = QtWidgets.QHBoxLayout()
+        self.check_world_x = self._number(0.0, -1000, 1000, " m")
+        self.check_world_y = self._number(0.0, -1000, 1000, " m")
+        check_row.addWidget(QtWidgets.QLabel("X"))
+        check_row.addWidget(self.check_world_x)
+        check_row.addWidget(QtWidgets.QLabel("Y"))
+        check_row.addWidget(self.check_world_y)
+        calibration_layout.addLayout(check_row)
+        check_button = QtWidgets.QPushButton("Click measured point on image")
+        check_button.clicked.connect(self.begin_calibration_check)
+        calibration_layout.addWidget(check_button)
+        check_actions = QtWidgets.QHBoxLayout()
+        clear_button = QtWidgets.QPushButton("Clear checks")
+        clear_button.clicked.connect(self.clear_calibration_checks)
+        export_button = QtWidgets.QPushButton("Export errors CSV")
+        export_button.clicked.connect(self.export_calibration_checks)
+        check_actions.addWidget(clear_button)
+        check_actions.addWidget(export_button)
+        calibration_layout.addLayout(check_actions)
+        self.check_report_label = QtWidgets.QLabel("0 check points · use ≥9 across the floor")
+        self.check_report_label.setObjectName("muted")
+        self.check_report_label.setWordWrap(True)
+        calibration_layout.addWidget(self.check_report_label)
+        layout.addWidget(calibration_box)
+
+        path_box = QtWidgets.QGroupBox("WAYPOINTS")
+        path_layout = QtWidgets.QVBoxLayout(path_box)
+        hint = QtWidgets.QLabel("Click the calibrated camera image to add a point.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        path_layout.addWidget(hint)
+        speed_row = QtWidgets.QHBoxLayout()
+        speed_row.addWidget(QtWidgets.QLabel("Target speed"))
+        self.target_speed = self._number(0.15, 0.01, 10, " m/s")
+        speed_row.addWidget(self.target_speed)
+        path_layout.addLayout(speed_row)
+        self.path_list = QtWidgets.QListWidget()
+        self.path_list.setMinimumHeight(150)
+        path_layout.addWidget(self.path_list, 1)
+        row = QtWidgets.QHBoxLayout()
+        for label, callback in (
+            ("Load CSV", self.load_path),
+            ("Save CSV", self.save_path),
+            ("Delete", self.delete_waypoint),
+            ("Clear", self.clear_waypoints),
+        ):
+            button = QtWidgets.QPushButton(label)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+        path_layout.addLayout(row)
+        layout.addWidget(path_box, 1)
+        return panel
+
+    def _build_camera_panel(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QFrame()
+        panel.setObjectName("panel")
+        panel.setMinimumWidth(460)
+        layout = QtWidgets.QVBoxLayout(panel)
+        title = QtWidgets.QLabel("CAMERA  /  ARENA VIEW")
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+        self.camera_view = CameraView()
+        self.camera_view.clicked.connect(self._on_preview_click)
+        layout.addWidget(self.camera_view, 1)
+        self.pose_label = QtWidgets.QLabel("POSE  —  waiting for camera")
+        self.pose_label.setObjectName("value")
+        self.pose_label.setWordWrap(True)
+        layout.addWidget(self.pose_label)
+        self.pose_rate_label = QtWidgets.QLabel("POSE STREAM  /  0.0 Hz  /  valid 0/0")
+        self.pose_rate_label.setObjectName("muted")
+        layout.addWidget(self.pose_rate_label)
+        self.pose_event_label = QtWidgets.QLabel("LAST POSE EVENT  /  —")
+        self.pose_event_label.setObjectName("muted")
+        layout.addWidget(self.pose_event_label)
+        self.pose_log_label = QtWidgets.QLabel("POSE LOG  /  waiting for camera")
+        self.pose_log_label.setObjectName("muted")
+        self.pose_log_label.setWordWrap(True)
+        layout.addWidget(self.pose_log_label)
+        return panel
+
+    def _build_motor_panel(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QFrame()
+        panel.setObjectName("panel")
+        panel.setMinimumWidth(285)
+        layout = QtWidgets.QVBoxLayout(panel)
+        title = QtWidgets.QLabel("ROBOT MOTION  /  MOTORS")
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+        self.motor_canvas = MotorCanvas()
+        layout.addWidget(self.motor_canvas, 1)
+        self.motor_pose = QtWidgets.QLabel("Camera pose: waiting for marker")
+        self.motor_pose.setObjectName("muted")
+        self.motor_pose.setWordWrap(True)
+        layout.addWidget(self.motor_pose)
+
+        cards = QtWidgets.QGridLayout()
+        for index, code in enumerate(("FL", "FR", "RL", "RR")):
+            card = QtWidgets.QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background: #0f1318; border: 1px solid {COLOR_BORDER}; "
+                f"border-left: 4px solid {WHEEL_COLORS[code]}; border-radius: 4px; }}"
+                "QLabel { border: none; background: transparent; }"
+            )
+            card_layout = QtWidgets.QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 6, 8, 6)
+            wheel_label = QtWidgets.QLabel(code)
+            wheel_label.setStyleSheet(f"color: {WHEEL_COLORS[code]}; font-weight: 700;")
+            value = QtWidgets.QLabel("—")
+            value.setStyleSheet("font: 700 20px Consolas;")
+            note = QtWidgets.QLabel("No telemetry")
+            note.setObjectName("muted")
+            card_layout.addWidget(wheel_label)
+            card_layout.addWidget(value)
+            card_layout.addWidget(note)
+            cards.addWidget(card, index // 2, index % 2)
+        layout.addLayout(cards)
+
+        controls = QtWidgets.QGroupBox("ROBOT COMMANDS")
+        controls_layout = QtWidgets.QVBoxLayout(controls)
+        buttons = QtWidgets.QHBoxLayout()
+        for name in ("ARM", "START", "STOP"):
+            button = QtWidgets.QPushButton(name)
+            button.setEnabled(False)
+            if name == "STOP":
+                button.setProperty("role", "danger")
+            buttons.addWidget(button)
+        controls_layout.addLayout(buttons)
+        note = QtWidgets.QLabel(
+            "Commands locked until the ESP32/STM32 payload and safety checks are implemented."
+        )
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        controls_layout.addWidget(note)
+        layout.addWidget(controls)
+        return panel
+
+    @staticmethod
+    def _number(value: float, minimum: float, maximum: float, suffix: str) -> QtWidgets.QDoubleSpinBox:
+        widget = QtWidgets.QDoubleSpinBox()
+        widget.setRange(minimum, maximum)
+        widget.setDecimals(3)
+        widget.setSingleStep(0.05)
+        widget.setValue(value)
+        widget.setSuffix(suffix)
+        return widget
+
+    def _set_status(self, message: str) -> None:
+        self.status_label.setText(message)
+
+    def open_camera(self) -> None:
+        if self.camera_phase != "offline":
+            return
+        self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
+        if self.retiring_workers:
+            self._set_status("Camera driver is still releasing the previous attempt. Please wait.")
+            return
+        self.camera_worker = CameraWorker(*self.camera_settings)
+        self.pose_rate = PoseRateTracker()
+        self.pose_event_label.setText("LAST POSE EVENT  /  —")
+        self.pose_log_label.setText("POSE LOG  /  waiting for camera")
+        self.camera_phase = "opening"
+        self.camera_opened_at = time.monotonic()
+        self.camera_state.setText("CAMERA CONNECTING")
+        self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
+        self.open_button.setEnabled(False)
+        self.demo_button.setEnabled(False)
+        self._set_status("Opening camera…")
+        self.camera_worker.start()
+
+    def start_demo(self) -> None:
+        if self.camera_phase != "offline":
+            return
+        self.demo_source = DemoCamera(self.marker_id, self.dictionary)
+        self._real_calibration = self.calibration
+        self.calibration = FloorCalibration.from_corners(
+            [(0, 0), (959, 0), (959, 539), (0, 539)],
+            self.floor_width.value(), self.floor_height.value(),
+        )
+        self.pose_estimator.calibration = self.calibration
+        self.demo_mode = True
+        self.camera_worker = self.demo_source
+        self.pose_rate = PoseRateTracker()
+        self.pose_event_label.setText("LAST POSE EVENT  /  —")
+        self.pose_log_label.setText("POSE LOG  /  waiting for demo")
+        self.camera_phase = "opening"
+        self.camera_opened_at = time.monotonic()
+        self.camera_state.setText("DEMO STARTING")
+        self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
+        self.open_button.setEnabled(False)
+        self.demo_button.setEnabled(False)
+        self.hide_marker_checkbox.setEnabled(True)
+        self.jump_button.setEnabled(True)
+        self._set_status("Starting synthetic camera demo. No USB camera is used.")
+        self.demo_source.start()
+
+    def _toggle_demo_marker(self, hidden: bool) -> None:
+        if self.demo_source is not None:
+            self.demo_source.hidden = hidden
+
+    def _inject_demo_jump(self) -> None:
+        if self.demo_source is not None:
+            self.demo_source.inject_jump()
+            self._set_status("Demo: the next marker frame will jump; watch for POSE REJECTED.")
+
+    def close_camera(self) -> None:
+        self.calibrating = False
+        self.checking_calibration = False
+        self.pending_check_world = None
+        self.corner_clicks.clear()
+        was_active = self.camera_phase != "offline"
+        worker = self.camera_worker
+        self.camera_worker = None
+        if worker is not None:
+            worker.stop()
+            if isinstance(worker, CameraWorker) and worker.is_alive():
+                self.retiring_workers.append(worker)
+        if self.demo_mode:
+            self.calibration = self._real_calibration
+            self.pose_estimator.calibration = self.calibration
+            self._real_calibration = None
+            self.demo_source = None
+            self.demo_mode = False
+        self.hide_marker_checkbox.blockSignals(True)
+        self.hide_marker_checkbox.setChecked(False)
+        self.hide_marker_checkbox.blockSignals(False)
+        self.hide_marker_checkbox.setEnabled(False)
+        self.jump_button.setEnabled(False)
+        self.demo_button.setEnabled(True)
+        self.camera_phase = "offline"
+        self.camera_view.clear_frame()
+        self.camera_state.setText("CAMERA OFFLINE")
+        self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
+        self.pose_label.setText("POSE  —  camera closed")
+        self.motor_pose.setText("Camera pose: waiting for marker")
+        self.open_button.setEnabled(not self.retiring_workers)
+        if was_active:
+            now_ns = time.monotonic_ns()
+            self._record_pose(
+                PoseSample(
+                    time.time_ns() // 1_000_000,
+                    now_ns,
+                    None,
+                    PoseStatus.CAMERA_OFFLINE,
+                    0.0,
+                ),
+                has_frame=False,
+            )
+        self._finish_pose_log()
+        self.pose_rate = PoseRateTracker()
+        self.pose_rate_label.setText("POSE STREAM  /  0.0 Hz  /  valid 0/0")
+        self._set_status("Camera closed.")
+
+    def _poll_camera(self) -> None:
+        self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
+        if self.camera_phase == "offline":
+            self.open_button.setEnabled(not self.retiring_workers)
+            self.demo_button.setEnabled(True)
+            return
+        worker = self.camera_worker
+        if worker is None:
+            return
+        for event, detail in worker.take_events():
+            if event == "opened":
+                self.camera_phase = "live"
+                self.camera_last_frame_at = time.monotonic()
+                self.pose_estimator.start_tracking(time.monotonic_ns())
+                self._start_pose_log()
+                self.camera_state.setText("DEMO LIVE" if self.demo_mode else "CAMERA LIVE")
+                self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
+                self._set_status(
+                    "Demo live. Hide marker or inject a jump to test pose states."
+                    if self.demo_mode else "Camera open. Looking for vehicle marker."
+                )
+            elif event == "error":
+                self.close_camera()
+                self._set_status(f"Camera error: {detail}")
+                return
+            elif event == "closed":
+                self.close_camera()
+                self._set_status("Camera disconnected.")
+                return
+        if self.camera_phase == "opening":
+            if time.monotonic() - self.camera_opened_at > self.CAMERA_OPEN_TIMEOUT_S:
+                self.close_camera()
+                self._set_status("Camera did not respond within 5 seconds. Check the connection.")
+            return
+        frame = worker.take_frame()
+        if frame is not None:
+            self.camera_last_frame_at = time.monotonic()
+            self._update_frame(frame)
+        elif time.monotonic() - self.camera_last_frame_at > self.CAMERA_FRAME_TIMEOUT_S:
+            self.close_camera()
+            self._set_status("Camera stopped sending frames. Check the connection.")
+        if self.camera_phase == "live":
+            lost = self.pose_estimator.poll_timeout(
+                time.monotonic_ns(), time.time_ns() // 1_000_000
+            )
+            if lost is not None:
+                self._record_pose(lost, has_frame=False)
+                self.pose_event_label.setText("LAST POSE EVENT  /  POSE_LOST")
+                self.pose_label.setText("POSE LOST  —  marker absent beyond timeout")
+                self.motor_pose.setText("Camera pose: lost")
+            self._refresh_pose_metrics()
+
+    def _update_frame(self, captured: CapturedFrame) -> None:
+        try:
+            estimate = self.pose_estimator.estimate(captured)
+        except (ValueError, cv2.error) as exc:
+            self.close_camera()
+            self._set_status(f"Camera processing error: {exc}")
+            return
+        sample = estimate.sample
+        observation = estimate.observation
+        self._record_pose(sample, has_frame=True)
+        self.pose_rate.add(sample)
+        if not sample.valid:
+            self.pose_event_label.setText(f"LAST POSE EVENT  /  {sample.status.value}")
+        frame = captured.image
+        self._draw_waypoints(frame)
+        if observation is None:
+            if sample.status is PoseStatus.POSE_LOST:
+                self.pose_label.setText("POSE LOST  —  marker absent beyond timeout")
+                self.motor_pose.setText("Camera pose: lost")
+            else:
+                self.pose_label.setText("MARKER MISSING  —  waiting for timeout")
+                self.motor_pose.setText("Camera pose: marker temporarily missing")
+        else:
+            cv2.polylines(frame, [observation.corners.astype("int32")], True, (0, 220, 70), 3)
+            center = tuple(round(value) for value in observation.center_px)
+            front = tuple(round(value) for value in observation.forward_px)
+            cv2.arrowedLine(frame, center, front, (0, 220, 70), 3)
+            if sample.status is PoseStatus.UNCALIBRATED:
+                self.pose_label.setText(
+                    f"MARKER {self.marker_id}  /  pixel ({center[0]}, {center[1]})  /  floor not calibrated"
+                )
+                self.motor_pose.setText("Camera pose: floor not calibrated")
+            elif sample.valid and sample.pose is not None:
+                pose = sample.pose
+                heading_deg = math.degrees(pose.heading_rad)
+                self.pose_label.setText(
+                    f"ROBOT CENTRE  /  X {pose.x_m:.3f} m  /  Y {pose.y_m:.3f} m  /  "
+                    f"HEADING {heading_deg:.1f}°  /  {pose.timestamp_ms} ms"
+                )
+                self.motor_pose.setText(
+                    f"Camera pose: ({pose.x_m:.2f}, {pose.y_m:.2f}) m · heading {heading_deg:.1f}°"
+                )
+                if self.calibration is not None:
+                    centre_x, centre_y = self.calibration.world_to_pixel(pose.x_m, pose.y_m)
+                    if math.isfinite(centre_x) and math.isfinite(centre_y):
+                        robot_centre = (round(centre_x), round(centre_y))
+                        cv2.line(frame, center, robot_centre, (255, 80, 220), 2)
+                        cv2.drawMarker(
+                            frame, robot_centre, (255, 80, 220), cv2.MARKER_CROSS, 18, 2
+                        )
+            else:
+                if sample.status is PoseStatus.OUTLIER_REJECTED:
+                    self.pose_label.setText("POSE REJECTED  —  motion jump exceeds filter limits")
+                    self.motor_pose.setText("Camera pose: rejected outlier")
+                else:
+                    self.pose_label.setText("POSE INVALID  —  check calibration geometry")
+                    self.motor_pose.setText("Camera pose: invalid geometry")
+        for index, point in enumerate(self.corner_clicks):
+            pixel = tuple(round(value) for value in point)
+            cv2.circle(frame, pixel, 7, (0, 200, 255), -1)
+            cv2.putText(
+                frame, str(index + 1), pixel, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 200, 255), 2
+            )
+        self.camera_view.set_frame(frame)
+
+    def _refresh_pose_metrics(self) -> None:
+        metrics = self.pose_rate.metrics()
+        latest = self.pose_stream.latest()
+        quality = f"{latest.quality:.2f}" if latest is not None else "—"
+        self.pose_rate_label.setText(
+            f"POSE STREAM  /  {metrics.valid_hz:.1f} Hz  /  "
+            f"valid {metrics.valid_count}/{metrics.total_count} "
+            f"({metrics.valid_ratio * 100:.1f}%)  /  quality {quality}"
+        )
+
+    def _start_pose_log(self) -> None:
+        try:
+            self.pose_logger = PoseCsvLogger.start(self.pose_log_dir, demo=self.demo_mode)
+        except OSError as exc:
+            self.pose_log_label.setText(f"POSE LOG  /  error: {exc}")
+        else:
+            self.pose_log_label.setText(f"POSE LOG  /  {self.pose_logger.path}")
+
+    def _record_pose(self, sample: PoseSample, *, has_frame: bool) -> None:
+        self.pose_stream.publish(sample)
+        if self.pose_logger is None:
+            return
+        try:
+            self.pose_logger.write(sample, has_frame=has_frame)
+        except OSError as exc:
+            self.pose_logger.close()
+            self.pose_logger = None
+            self.pose_log_label.setText(f"POSE LOG  /  write error: {exc}")
+
+    def _finish_pose_log(self) -> None:
+        logger = self.pose_logger
+        self.pose_logger = None
+        if logger is None:
+            return
+        try:
+            logger.close()
+            summary = summarize_pose_csv(logger.path)
+        except (OSError, ValueError) as exc:
+            self.pose_log_label.setText(f"POSE LOG  /  summary error: {exc}")
+            return
+        self.pose_log_label.setText(
+            f"RUN LOG  /  {logger.path}\n"
+            f"RUN SUMMARY  /  {summary.valid_hz:.2f} valid Hz  /  "
+            f"{summary.valid_count}/{summary.frame_count} valid "
+            f"({summary.valid_ratio * 100:.1f}%)  /  "
+            f"{summary.frame_hz:.2f} frame Hz  /  {summary.duration_s:.1f} s"
+        )
+
+    def _draw_waypoints(self, frame) -> None:
+        if self.calibration is None:
+            return
+        pixels = [
+            self.calibration.world_to_pixel(point.x_m, point.y_m)
+            for point in self.waypoints
+        ]
+        for index, (x, y) in enumerate(pixels):
+            pixel = (round(x), round(y))
+            cv2.circle(frame, pixel, 5, (255, 170, 0), -1)
+            cv2.putText(
+                frame, str(index), (pixel[0] + 7, pixel[1] - 7),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 170, 0), 2,
+            )
+            if index:
+                previous = tuple(round(value) for value in pixels[index - 1])
+                cv2.line(frame, previous, pixel, (255, 170, 0), 2)
+        for index, check in enumerate(() if self.demo_mode else self.check_points, start=1):
+            pixel = (round(check.pixel_x), round(check.pixel_y))
+            cv2.drawMarker(frame, pixel, (200, 80, 230), cv2.MARKER_CROSS, 14, 2)
+            cv2.putText(
+                frame, f"C{index}", (pixel[0] + 7, pixel[1] + 7),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 80, 230), 2,
+            )
+
+    def begin_calibration(self) -> None:
+        if self.demo_mode:
+            self._set_status("Demo calibration is temporary; use a real camera to save calibration.")
+            return
+        if self.camera_phase != "live":
+            QtWidgets.QMessageBox.information(self, "Calibration", "Open the camera first.")
+            return
+        self.calibrating = True
+        self.checking_calibration = False
+        self.pending_check_world = None
+        self.corner_clicks.clear()
+        self._set_status("Calibration: click corner 1 of 4 (top-left).")
+
+    def begin_calibration_check(self) -> None:
+        if self.demo_mode:
+            self._set_status("Use a real camera for floor accuracy checks.")
+            return
+        if self.camera_phase != "live" or self.calibration is None:
+            self._set_status("Open the camera and calibrate the floor before checking error.")
+            return
+        self.calibrating = False
+        self.corner_clicks.clear()
+        self.checking_calibration = True
+        self.pending_check_world = (
+            self.check_world_x.value(), self.check_world_y.value()
+        )
+        self._set_status(
+            f"Click measured floor point ({self.pending_check_world[0]:.3f}, "
+            f"{self.pending_check_world[1]:.3f}) m on the image."
+        )
+
+    def clear_calibration_checks(self) -> None:
+        self.checking_calibration = False
+        self.pending_check_world = None
+        self.check_points.clear()
+        self.check_report_label.setText("0 check points · use ≥9 across the floor")
+        self._set_status("Calibration check points cleared.")
+
+    def export_calibration_checks(self) -> None:
+        if self.calibration is None or not self.check_points:
+            self._set_status("Record at least one measured check point before export.")
+            return
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            "Export homography errors",
+            str(self.config_dir / "calibration_check.csv"),
+            "CSV files (*.csv)",
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != ".csv":
+            path = path.with_suffix(".csv")
+        try:
+            save_calibration_report(
+                path, evaluate_calibration(self.calibration, self.check_points)
+            )
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.critical(self, "Calibration check", str(exc))
+            return
+        self._set_status(f"Calibration errors saved to {path}")
+
+    def _refresh_calibration_report(self) -> None:
+        if self.calibration is None or not self.check_points:
+            self.check_report_label.setText("0 check points · use ≥9 across the floor")
+            return
+        report = evaluate_calibration(self.calibration, self.check_points)
+        self.check_report_label.setText(
+            f"{report.count} points · mean {report.mean_error_m * 100:.1f} cm · "
+            f"RMSE {report.rmse_m * 100:.1f} cm · max {report.max_error_m * 100:.1f} cm"
+        )
+
+    def _on_preview_click(self, x: float, y: float) -> None:
+        if self.camera_phase != "live":
+            return
+        if self.calibrating:
+            self.corner_clicks.append((x, y))
+            if len(self.corner_clicks) < 4:
+                self._set_status(f"Calibration: click corner {len(self.corner_clicks) + 1} of 4.")
+                return
+            try:
+                calibration = FloorCalibration.from_corners(
+                    self.corner_clicks, self.floor_width.value(), self.floor_height.value()
+                )
+                calibration.save(self.calibration_path)
+            except (ValueError, OSError, cv2.error) as exc:
+                QtWidgets.QMessageBox.critical(self, "Calibration", str(exc))
+            else:
+                self.calibration = calibration
+                self.pose_estimator.calibration = calibration
+                self.pose_estimator.start_tracking(time.monotonic_ns())
+                self.check_points.clear()
+                self._refresh_calibration_report()
+                self._set_status(f"Calibration saved to {self.calibration_path}")
+            finally:
+                self.calibrating = False
+                self.corner_clicks.clear()
+            return
+        if self.checking_calibration:
+            self.checking_calibration = False
+            world = self.pending_check_world
+            self.pending_check_world = None
+            if world is None:
+                return
+            point = CalibrationCheckPoint(x, y, *world)
+            self.check_points.append(point)
+            try:
+                report = evaluate_calibration(self.calibration, self.check_points)
+            except ValueError as exc:
+                self.check_points.pop()
+                self._set_status(f"Cannot evaluate check point: {exc}")
+                return
+            self._refresh_calibration_report()
+            self._set_status(
+                f"Check point {report.count}: error {report.residuals[-1].error_m * 100:.1f} cm. "
+                "Measure more independent points across the floor."
+            )
+            return
+        if self.calibration is None:
+            self._set_status("Calibrate the floor before adding waypoints on the image.")
+            return
+        world_x, world_y = self.calibration.pixel_to_world(x, y)
+        self.waypoints.append(
+            Waypoint(len(self.waypoints), world_x, world_y, self.target_speed.value())
+        )
+        self._refresh_path()
+        self._set_status(f"Added waypoint {len(self.waypoints) - 1}.")
+
+    def _refresh_path(self) -> None:
+        self.path_list.clear()
+        for point in self.waypoints:
+            self.path_list.addItem(
+                f"{point.index}: ({point.x_m:.2f}, {point.y_m:.2f}) m  "
+                f"{point.target_speed_mps:.2f} m/s"
+            )
+
+    def load_path(self) -> None:
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Load waypoints", str(self.config_dir / "paths"), "CSV files (*.csv)"
+        )
+        if not filename:
+            return
+        try:
+            waypoints = load_waypoints(Path(filename))
+            errors = validate_waypoints(waypoints)
+            if errors:
+                raise ValueError("; ".join(errors))
+        except (OSError, KeyError, ValueError) as exc:
+            QtWidgets.QMessageBox.critical(self, "Waypoints", str(exc))
+            return
+        self.waypoints = waypoints
+        self._refresh_path()
+        self._set_status(f"Loaded {len(waypoints)} waypoints from {filename}")
+
+    def save_path(self) -> None:
+        errors = validate_waypoints(self.waypoints)
+        if errors:
+            QtWidgets.QMessageBox.critical(self, "Waypoints", "; ".join(errors))
+            return
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save waypoints", str(self.config_dir / "paths"), "CSV files (*.csv)"
+        )
+        if filename:
+            path = Path(filename)
+            if path.suffix.lower() != ".csv":
+                path = path.with_suffix(".csv")
+            try:
+                save_waypoints(path, self.waypoints)
+            except OSError as exc:
+                QtWidgets.QMessageBox.critical(self, "Waypoints", str(exc))
+            else:
+                self._set_status(f"Saved {len(self.waypoints)} waypoints to {path}")
+
+    def delete_waypoint(self) -> None:
+        index = self.path_list.currentRow()
+        if index < 0:
+            return
+        del self.waypoints[index]
+        self.waypoints = [
+            Waypoint(position, point.x_m, point.y_m, point.target_speed_mps)
+            for position, point in enumerate(self.waypoints)
+        ]
+        self._refresh_path()
+
+    def clear_waypoints(self) -> None:
+        self.waypoints.clear()
+        self._refresh_path()
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self.frame_timer.stop()
+        self.close_camera()
+        super().closeEvent(event)
+
+
+def run_gui(config_dir: Path, *, demo: bool = False) -> None:
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        app = QtWidgets.QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLESHEET)
+    window = RobotApp(config_dir)
+    window.show()
+    if demo:
+        window.start_demo()
+    app.exec()

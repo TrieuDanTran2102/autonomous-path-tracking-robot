@@ -8,7 +8,19 @@ aruco:
   dictionary: DICT_4X4_50
   vehicle_marker_id: 0
   marker_size_m: 0.10
+  # From marker centre to robot centre; marker's top edge points forward.
+  marker_to_robot_center:
+    forward_m: 0.0 # TODO: measure on the assembled robot
+    left_m: 0.0    # positive is toward the robot's left
 calibration:
   intrinsics_file: null
   homography_file: null
   world_origin_description: "Góc trái-dưới sân thử"
+pose_filter:
+  position_alpha: 0.35
+  heading_alpha: 0.35
+  max_translation_speed_mps: 1.0
+  max_turn_speed_radps: 4.0
+  max_position_jump_m: 0.25
+  max_heading_jump_rad: 1.57
+  lost_timeout_ms: 300
