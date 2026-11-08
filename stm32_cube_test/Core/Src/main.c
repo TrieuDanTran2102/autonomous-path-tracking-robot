@@ -175,8 +175,8 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
   /* USART1 (PA9/PA10) is the accessible UART header used for bootloader/debug. */
-  debug_log_init(&huart1);
-  // debug_log_init(&huart3);
+  // debug_log_init(&huart1);
+  debug_log_init(&huart3);
   (void)DEBUG_LOG_INFO("boot: STM32 motor controller starting");
   app_init();
 

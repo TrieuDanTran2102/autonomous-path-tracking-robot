@@ -1,0 +1,7 @@
+# Môi trường ảo và cấu hình VS Code riêng từng máy
+venv/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
