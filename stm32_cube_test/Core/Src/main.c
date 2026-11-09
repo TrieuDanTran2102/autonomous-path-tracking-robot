@@ -72,7 +72,8 @@ const osThreadAttr_t taskUart_attributes = {
 osThreadId_t taskMotorHandle;
 const osThreadAttr_t taskMotor_attributes = {
   .name = "taskMotor",
-  .stack_size = 128 * 4,
+  /* app_step() includes the 384-byte formatted UART log buffer. */
+  .stack_size = 256 * 4,
   .priority = (osPriority_t) osPriorityBelowNormal,
 };
 /* Definitions for taskStatus */
@@ -755,6 +756,10 @@ void taskMotor_handle(void *argument)
   /* Infinite loop */
   for(;;)
   {
+    /* Run the application state machine continuously.  This reads UART1
+     * console commands, refreshes motor targets, updates the PWM ramp and
+     * samples both rear encoders. */
+    app_step();
     osDelay(1);
   }
   /* USER CODE END taskMotor_handle */

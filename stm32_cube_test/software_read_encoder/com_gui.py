@@ -76,6 +76,9 @@ CONSOLE_FLUSH_MS = 100
 STALE_AFTER_S = 3.0               # no encoder line for this long -> "Waiting"
 MAX_LINE_BYTES = 65_536
 SERIAL_EMIT_INTERVAL_S = 0.02
+# The current STM32 console polls one RX byte per application cycle.  Pace
+# text commands so a whole line is not lost to UART overrun at 921600 baud.
+COMMAND_BYTE_GAP_S = 0.010
 
 MISMATCH_OK_PCT = 5.0
 MISMATCH_WARN_PCT = 10.0
@@ -623,12 +626,22 @@ class SerialReader(LineSource):
         self._serial_lock = threading.Lock()
 
     def send_command(self, command: str) -> str | None:
-        """Write one CRLF-terminated command without racing the reader."""
+        """Write one paced CRLF-terminated command without racing the reader."""
         try:
             payload = (command + "\r\n").encode("ascii", errors="strict")
         except UnicodeEncodeError as exc:
             return f"Could not send command: {exc}"
-        return self.send_bytes(payload)
+        try:
+            with self._serial_lock:
+                if self._serial is None or not self._serial.is_open:
+                    return "Serial port is not connected"
+                for byte in payload:
+                    self._serial.write(bytes((byte,)))
+                    self._serial.flush()
+                    time.sleep(COMMAND_BYTE_GAP_S)
+        except (serial.SerialException, OSError, ValueError) as exc:
+            return f"Could not send data: {exc}"
+        return None
 
     def send_bytes(self, payload: bytes) -> str | None:
         """Write an exact byte sequence without adding a terminator."""

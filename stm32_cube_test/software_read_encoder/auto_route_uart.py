@@ -41,9 +41,9 @@ def wait_for_step(duration_s: float) -> None:
 def build_route(args: argparse.Namespace) -> list[RouteStep]:
     return [
         RouteStep("forward", 4.0, "forward 1/4"),
-        RouteStep("turn left", args.turn_left, "turn left"),
+        RouteStep("rotate left", args.rotate_left_90, "rotate left 90 degrees (timed)"),
         RouteStep("forward", 4.0, "forward 2/4"),
-        RouteStep("turn right", args.turn_right, "turn right"),
+        RouteStep("rotate right", args.rotate_right_90, "rotate right 90 degrees (timed)"),
         RouteStep("forward", 4.0, "forward 3/4"),
         RouteStep("rotate left", args.rotate_180, "timed 180-degree turn"),
         RouteStep("forward", args.final_forward, "final forward 4/4"),
@@ -55,10 +55,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", default="COM13", help="serial port (default: COM13)")
     parser.add_argument("--baud", type=int, default=921600,
                         help="UART baudrate (default: 921600)")
-    parser.add_argument("--turn-left", type=float, default=1.0,
-                        help="left curve duration in seconds (default: 1.0)")
-    parser.add_argument("--turn-right", type=float, default=1.0,
-                        help="right curve duration in seconds (default: 1.0)")
+    parser.add_argument("--rotate-left-90", type=float, default=1.0,
+                        help="timed rotate-left 90 duration in seconds (default: 1.0)")
+    parser.add_argument("--rotate-right-90", type=float, default=1.0,
+                        help="timed rotate-right 90 duration in seconds (default: 1.0)")
     parser.add_argument("--rotate-180", type=float, default=2.0,
                         help="timed rotate-left duration in seconds (default: 2.0)")
     parser.add_argument("--final-forward", type=float, default=4.0,
@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--yes", action="store_true",
                         help="skip the safety confirmation")
     args = parser.parse_args()
-    for name in ("turn_left", "turn_right", "rotate_180", "final_forward"):
+    for name in ("rotate_left_90", "rotate_right_90", "rotate_180", "final_forward"):
         if getattr(args, name) <= 0.0:
             parser.error(f"--{name.replace('_', '-')} must be greater than zero")
     return args

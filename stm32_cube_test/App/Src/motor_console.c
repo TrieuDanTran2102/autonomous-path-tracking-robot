@@ -14,10 +14,14 @@
 #define MOTOR_CONSOLE_REPORT_PERIOD_MS 100U
 #define MOTOR_CONSOLE_TURN_INNER_SCALE  0.80F
 
-/* Open-loop demo route timings. Calibrate the two turn values on the floor. */
+/*
+ * Open-loop demo route timings.  The 90-degree corners use an in-place
+ * rotation instead of a shallow differential-speed curve.  Calibrate the
+ * three rotation values on the actual floor, battery and payload.
+ */
 #define AUTO_ROUTE_FORWARD_MS        4000U
-#define AUTO_ROUTE_TURN_LEFT_MS      1000U
-#define AUTO_ROUTE_TURN_RIGHT_MS     1000U
+#define AUTO_ROUTE_ROTATE_LEFT_90_MS  1000U
+#define AUTO_ROUTE_ROTATE_RIGHT_90_MS 1000U
 #define AUTO_ROUTE_ROTATE_180_MS     2000U
 #define AUTO_ROUTE_FINAL_FORWARD_MS  4000U
 
@@ -28,7 +32,7 @@
  */
 #define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.96F
 #define MOTOR_CONSOLE_DUTY_FRONT_RIGHT  1.00F
-#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.97F
+#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.98F
 #define MOTOR_CONSOLE_DUTY_REAR_RIGHT   0.98F
 
 typedef enum
@@ -203,9 +207,9 @@ static const char *auto_route_step_name(auto_route_step_t step)
     switch (step)
     {
         case AUTO_ROUTE_FORWARD_1: return "forward 1/4";
-        case AUTO_ROUTE_TURN_LEFT: return "turn left";
+        case AUTO_ROUTE_TURN_LEFT: return "rotate left 90 (timed)";
         case AUTO_ROUTE_FORWARD_2: return "forward 2/4";
-        case AUTO_ROUTE_TURN_RIGHT: return "turn right";
+        case AUTO_ROUTE_TURN_RIGHT: return "rotate right 90 (timed)";
         case AUTO_ROUTE_FORWARD_3: return "forward 3/4";
         case AUTO_ROUTE_ROTATE_180: return "rotate left 180 (timed)";
         case AUTO_ROUTE_FINAL_FORWARD: return "final forward 4/4";
@@ -227,12 +231,12 @@ static void select_auto_route_step(auto_route_step_t step, uint32_t now_ms)
             duration_ms = AUTO_ROUTE_FORWARD_MS;
             break;
         case AUTO_ROUTE_TURN_LEFT:
-            console_mode = MOTOR_CONSOLE_TURN_LEFT;
-            duration_ms = AUTO_ROUTE_TURN_LEFT_MS;
+            console_mode = MOTOR_CONSOLE_ROTATE_LEFT;
+            duration_ms = AUTO_ROUTE_ROTATE_LEFT_90_MS;
             break;
         case AUTO_ROUTE_TURN_RIGHT:
-            console_mode = MOTOR_CONSOLE_TURN_RIGHT;
-            duration_ms = AUTO_ROUTE_TURN_RIGHT_MS;
+            console_mode = MOTOR_CONSOLE_ROTATE_RIGHT;
+            duration_ms = AUTO_ROUTE_ROTATE_RIGHT_90_MS;
             break;
         case AUTO_ROUTE_ROTATE_180:
             console_mode = MOTOR_CONSOLE_ROTATE_LEFT;
