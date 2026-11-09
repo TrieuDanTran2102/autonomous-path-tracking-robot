@@ -2,12 +2,11 @@
 UART Packet Generator (Tkinter)
 
 1) Tạo packet:
-       HEADER | COMMAND | DATA LENGTH | DATA (2 byte, little-endian) | CRC (2 byte, little-endian) | FOOTER
-   CRC: CRC-16/MODBUS (poly 0x8005 dạng đảo = 0xA001, init 0xFFFF,
-        refin/refout = true, xorout = 0x0000, check("123456789") = 0x4B37)
-       Phạm vi tính: COMMAND, DATA LENGTH, DATA (byte thấp, byte cao)
+       HEADER | COMMAND | DATA LENGTH | DATA (2 byte, little-endian) | SEQ | CRC (1 byte) | FOOTER
+   CRC: CRC-8/AUTOSAR (poly 0x2F, init 0xFF, xorout 0xFF, MSB-first,
+        không đảo bit, check("123456789") = 0xDF)
+       Phạm vi tính (5 byte): COMMAND, DATA LENGTH, DATA (byte thấp, byte cao), SEQ
        (không gồm HEADER, CRC và FOOTER)
-       CRC 16 bit được gửi byte thấp trước, byte cao sau (little-endian)
 
 2) ASCII TO HEX (đọc lại dữ liệu nhận từ Hercules):
        - ASCII -> HEX      : mỗi ký tự -> 1 byte theo encoding đã chọn
@@ -31,6 +30,7 @@ from tkinter import ttk
 DEFAULT_HEADER = "0xAA"
 DEFAULT_DATA_LENGTH = "0x02"
 DEFAULT_FOOTER = "0x55"
+DEFAULT_SEQ = "0x01"   # seq = 0x00 dành cho status không trả lời lệnh nào
 
 DATA_BYTE_COUNT = 2  # DATA là giá trị 16-bit -> luôn gồm 2 byte trong packet
 
@@ -47,6 +47,7 @@ class Packet:
     command: int
     data_length: int
     data: int
+    seq: int
     crc: int
     footer: int
     hex_string: str
@@ -82,40 +83,45 @@ def parse_hex(text, field_name, max_value):
     return value
 
 
-# Bảng tra 16 phần tử cho CRC-16/MODBUS (xử lý 4 bit mỗi lần).
-# Mục i = kết quả của 4 bước "dịch phải, nếu bit thấp = 1 thì XOR 0xA001"
-# bắt đầu từ giá trị i. Giống hệt bảng trong firmware C.
-CRC16_NIBBLE_TBL = (
-    0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
-    0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400,
+# CRC-8/AUTOSAR: poly 0x2F, init 0xFF, xorout 0xFF, MSB-first (không đảo bit)
+CRC8_POLY = 0x2F
+CRC8_INIT = 0xFF
+CRC8_XOROUT = 0xFF
+
+# Bảng tra 16 phần tử (xử lý 4 bit mỗi lần). Giống hệt bảng trong firmware C.
+CRC8_NIBBLE_TBL = (
+    0x00, 0x2F, 0x5E, 0x71, 0xBC, 0x93, 0xE2, 0xCD,
+    0x57, 0x78, 0x09, 0x26, 0xEB, 0xC4, 0xB5, 0x9A,
 )
 
 
-def crc16_modbus(data):
-    """CRC-16/MODBUS trên một dãy byte (bytes / bytearray / list[int])."""
-    crc = 0xFFFF
+def crc8_autosar(data):
+    """CRC-8/AUTOSAR trên một dãy byte. Test vector: b"123456789" -> 0xDF."""
+    crc = CRC8_INIT
     for byte in data:
         crc ^= byte
-        crc = (crc >> 4) ^ CRC16_NIBBLE_TBL[crc & 0x0F]
-        crc = (crc >> 4) ^ CRC16_NIBBLE_TBL[crc & 0x0F]
-    return crc
+        # Trong C, (uint8_t)(crc << 4) tự cắt 8 bit; Python phải mask & 0xFF
+        crc = ((crc << 4) & 0xFF) ^ CRC8_NIBBLE_TBL[crc >> 4]
+        crc = ((crc << 4) & 0xFF) ^ CRC8_NIBBLE_TBL[crc >> 4]
+    return crc ^ CRC8_XOROUT
 
 
-def calculate_crc(header, command, data_length, data):
+def calculate_crc(command, data_length, data, seq):
     """
-    Tính CRC-16/MODBUS trên: command, data_length, data (low, high).
-    HEADER không nằm trong phạm vi tính CRC (tham số header giữ lại để
-    chữ ký hàm khớp với firmware). Trả về số nguyên 16 bit.
+    CRC-8 trên 5 byte: command, data_length, data (thấp), data (cao), seq.
+    HEADER và FOOTER không nằm trong vùng CRC. Giống calculate_crc() trong firmware.
     """
-    return crc16_modbus(bytes([
+    return crc8_autosar(bytes([
         command,
         data_length,
         data & 0xFF,
         (data >> 8) & 0xFF,
+        seq,
     ]))
 
 
-def generate_packet(header_text, command_text, length_text, data_text, footer_text):
+def generate_packet(header_text, command_text, length_text, data_text,
+                    seq_text, footer_text):
     """
     Parse + kiểm tra dữ liệu nhập, tính CRC và dựng packet.
     Ném PacketError nếu có lỗi.
@@ -124,6 +130,7 @@ def generate_packet(header_text, command_text, length_text, data_text, footer_te
     command = parse_hex(command_text, "COMMAND", 0xFF)
     data_length = parse_hex(length_text, "DATA LENGTH", 0xFF)
     data = parse_hex(data_text, "DATA", 0xFFFF)   # 16-bit
+    seq = parse_hex(seq_text, "SEQ", 0xFF)
     footer = parse_hex(footer_text, "FOOTER", 0xFF)
 
     # DATA luôn được đưa vào packet dưới dạng 2 byte
@@ -134,7 +141,7 @@ def generate_packet(header_text, command_text, length_text, data_text, footer_te
             f"{DATA_BYTE_COUNT} byte (0x{DATA_BYTE_COUNT:02X})."
         )
 
-    crc = calculate_crc(header, command, data_length, data)
+    crc = calculate_crc(command, data_length, data, seq)
 
     # DATA little-endian: byte thấp trước, byte cao sau
     packet_bytes = bytes([
@@ -143,12 +150,11 @@ def generate_packet(header_text, command_text, length_text, data_text, footer_te
         data_length,
         data & 0xFF,
         (data >> 8) & 0xFF,
-        # CRC little-endian: byte thấp trước, byte cao sau
-        crc & 0xFF,
-        (crc >> 8) & 0xFF,
+        seq,
+        crc,
         footer,
     ])
-    return Packet(header, command, data_length, data, crc, footer,
+    return Packet(header, command, data_length, data, seq, crc, footer,
                   packet_bytes.hex().upper())
 
 
@@ -274,13 +280,14 @@ def hex_string_to_hex(text):
 # PHẦN GIAO DIỆN
 # =============================================================================
 
-FIELDS = ["HEADER", "COMMAND", "DATA LENGTH", "DATA", "CRC", "FOOTER"]
-EDITABLE = {"HEADER", "COMMAND", "DATA LENGTH", "DATA", "FOOTER"}
+FIELDS = ["HEADER", "COMMAND", "DATA LENGTH", "DATA", "SEQ", "CRC", "FOOTER"]
+EDITABLE = {"HEADER", "COMMAND", "DATA LENGTH", "DATA", "SEQ", "FOOTER"}
 DEFAULTS = {
     "HEADER": DEFAULT_HEADER,
     "COMMAND": "",
     "DATA LENGTH": DEFAULT_DATA_LENGTH,
     "DATA": "",
+    "SEQ": DEFAULT_SEQ,
     "CRC": "",
     "FOOTER": DEFAULT_FOOTER,
 }
@@ -332,16 +339,16 @@ class PacketApp:
     def _build_ui(self, frame):
         self.packet_frame = frame
 
-        # Bảng 6 cột: hàng 0 = tiêu đề, hàng 1 = ô giá trị
+        # Bảng 7 cột: hàng 0 = tiêu đề, hàng 1 = ô giá trị
         for col, name in enumerate(FIELDS):
             tk.Label(
-                frame, text=name, width=14, relief="solid", borderwidth=1,
+                frame, text=name, width=12, relief="solid", borderwidth=1,
                 bg="#d9e2f3", font=("Segoe UI", 10, "bold"), pady=4,
             ).grid(row=0, column=col, sticky="nsew")
 
             editable = name in EDITABLE
             entry = tk.Entry(
-                frame, textvariable=self.vars[name], width=14,
+                frame, textvariable=self.vars[name], width=12,
                 justify="center", font=("Consolas", 12),
                 relief="solid", borderwidth=1,
                 state="normal" if editable else "readonly",
@@ -360,7 +367,7 @@ class PacketApp:
             readonlybackground="white", font=("Consolas", 14, "bold"),
             relief="solid", borderwidth=1, justify="center",
         )
-        out.grid(row=3, column=0, columnspan=6, sticky="nsew", ipady=8)
+        out.grid(row=3, column=0, columnspan=7, sticky="nsew", ipady=8)
         self.output_entry = out
 
         # Dòng thông báo lỗi / trạng thái
@@ -368,12 +375,12 @@ class PacketApp:
             frame, textvariable=self.status_var, anchor="w", justify="left",
             wraplength=640, fg="red", font=("Segoe UI", 10),
         )
-        self.status_label.grid(row=4, column=0, columnspan=6, sticky="w",
+        self.status_label.grid(row=4, column=0, columnspan=7, sticky="w",
                                pady=(8, 0))
 
         # Nút
         btns = tk.Frame(frame)
-        btns.grid(row=5, column=0, columnspan=6, pady=(12, 0))
+        btns.grid(row=5, column=0, columnspan=7, pady=(12, 0))
         for text, cmd in (("Generate", self.on_generate),
                           ("Copy", self.on_copy),
                           ("Clear", self.on_clear)):
@@ -473,6 +480,7 @@ class PacketApp:
                 self.vars["COMMAND"].get(),
                 self.vars["DATA LENGTH"].get(),
                 self.vars["DATA"].get(),
+                self.vars["SEQ"].get(),
                 self.vars["FOOTER"].get(),
             )
         except PacketError as exc:
@@ -486,7 +494,7 @@ class PacketApp:
             self._set_status(f"Lỗi không xác định: {exc}", error=True)
             return
 
-        self.vars["CRC"].set(f"0x{pkt.crc:04X}")
+        self.vars["CRC"].set(f"0x{pkt.crc:02X}")
         self.output_var.set(pkt.hex_string)
         self._set_status("Tạo packet thành công.")
 
@@ -522,7 +530,7 @@ class PacketApp:
             self.encoding_combo.config(state="readonly")
             self.escape_check.config(state="normal")
         else:
-            self.input_label_var.set("HEX String Input:  (vd: AA 01 02 23 01 78 E8 55)")
+            self.input_label_var.set("HEX String Input:  (vd: AA 01 02 23 01 01 9E 55)")
             self.encoding_combo.config(state="disabled")
             self.escape_check.config(state="disabled")
         self._set_conv_status("")
