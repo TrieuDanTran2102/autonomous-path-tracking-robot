@@ -123,3 +123,98 @@ P thuần luôn có **sai số xác lập**: xe cần một PWM khác 0 để gi
 `measured_rpm` không hoàn toàn bằng `target_rpm`. Kp nhỏ giảm phản ứng/nhiễu nhưng tăng sai số;
 Kp lớn giảm sai số nhưng dễ kẹp ở 100%, rung hoặc dao động. Thành phần I sẽ được thêm sau để
 xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định.
+
+---
+
+# Tổng hợp module UART (STM32 ↔ Raspberry Pi)
+
+## 1. Tổng quan
+
+- **huart3** là kênh giao thức với Pi. Chỉ truyền gói 8 byte nhị phân.
+- **huart1** là kênh log cho người đọc (`DEBUG_LOG_*`), không lẫn với giao thức.
+- Nhận bằng `HAL_UART_Receive_DMA` (8 byte cố định), xử lý bằng RTOS (CMSIS-RTOS2).
+- Có 2 task: `taskUart` (nhận và kiểm tra gói) và `taskStatus` (log và gửi phản hồi). Module motor sẽ là task thứ ba.
+
+## 2. Luồng xử lý
+
+```
+ESP32/Pi ──8 byte──► DMA ─► HAL_UART_RxCpltCallback (ISR)
+                              │ copy 8 byte + DWT timestamp
+                              ▼
+                        messageQueue (16 × uart_msg_t)
+                              ▼
+                          taskUart
+          kiểm tra: header → footer → length → CRC
+              │ lỗi                       │ hợp lệ
+              ▼                           ▼
+     status_post_error()        track_seq() → status_post_ack()
+              └──────────► statusQueue (16 × status_event_t) ◄──┘
+                                    ▼
+                               taskStatus
+                  log (huart1) + gửi gói phản hồi (huart3)
+```
+
+Nguyên tắc: ISR chỉ copy và đẩy queue rồi re-arm DMA. `taskUart` không log. Việc format và log nằm hết ở `taskStatus`.
+
+## 3. Khung gói (8 byte)
+
+```
+AA | cmd | len | data (2 byte, little-endian) | seq | crc8 | 55
+```
+
+| Trường | Kích thước | Ghi chú |
+|---|---|---|
+| header | 1 | `0xAA` |
+| command | 1 | `uart_command_t` (START, STOP, SET_SPEED...) |
+| data_length | 1 | luôn bằng `PACKET_DATA_LEN` = 2, vẫn được kiểm tra |
+| data | 2 | little-endian |
+| seq | 1 | 1..255 rồi quay về 1. `PACKET_SEQ_NONE` (0) nghĩa là status không trả lời lệnh nào |
+| crc | 1 | CRC-8/AUTOSAR |
+| footer | 1 | `0x55` |
+
+- `uart_packet_t` là struct `packed`, có `_Static_assert(sizeof == 8)`.
+- Gói mẫu: `AA01022301019E55` (START, data=0x0123, seq=1).
+
+## 4. CRC-8/AUTOSAR
+
+- Poly `0x2F`, init `0xFF`, xorout `0xFF`, MSB-first, không đảo bit. Dùng bảng nibble 16 phần tử.
+- Vùng tính CRC gồm 5 byte: `command, data_length, data_low, data_high, seq`. Header và footer không nằm trong vùng này.
+- Vector kiểm tra: `crc8_autosar("123456789") == 0xDF` (đã chạy thử, đúng).
+- Phải khớp từng byte với `uart_protocol.py` bên Pi.
+
+## 5. Kiểm tra gói nhận
+
+Thứ tự kiểm tra: header, footer, length, CRC. Cả bốn lỗi đều gửi status với `seq = PACKET_SEQ_NONE`, vì gói đã hỏng thì seq trong đó không còn đáng tin.
+
+| Mã | Giá trị | arg0 | arg1 |
+|---|---|---|---|
+| `ACK_UART` | 0x10 | latency (µs) | 0 |
+| `ERR_UART_BAD_HEADER` | 0x11 | header nhận | header mong đợi |
+| `ERR_UART_BAD_FOOTER` | 0x12 | footer nhận | footer mong đợi |
+| `ERR_UART_BAD_LENGTH` | 0x13 | length nhận | 0 |
+| `ERR_UART_BAD_CRC` | 0x14 | crc nhận | crc tính |
+| `ACK_MOTOR` | 0x20 | (motor lib) | |
+
+## 6. Status và phản hồi
+
+- `status_event_t`: `{src, code, seq, arg0, arg1, tick}`. Dùng khởi tạo chỉ định, không khởi tạo theo vị trí.
+- `status_post_ack(src, code, timestamp, seq)` và `status_post_error(src, code, arg0, arg1, seq)` đều dùng `osMessageQueuePut` với timeout 0, và trả 0 nếu queue đầy.
+- Mỗi handler trong `status_handlers[]` làm hai việc: đóng gói phản hồi bằng `uart_protocol_encode(..., ev->seq)` rồi gửi về Pi qua huart3, và `DEBUG_LOG` kèm ` seq=%u`.
+- Pi nhận được seq của lệnh nó vừa gửi, nên ghép được ACK với lệnh.
+
+## 7. Theo dõi seq (`track_seq`)
+
+
+- `track_seq` so sánh `seq` của gói hợp lệ vừa nhận với seq mong đợi (`expected = last_seq % 255 + 1`, chu kỳ 1..255). Hàm chỉ phân loại và cảnh báo, không từ chối gói.
+- Gói không vượt qua bước kiểm tra header, footer, length hoặc CRC sẽ không đi qua `track_seq`. Vì vậy, một gói bị loại ở các bước này có thể khiến gói hợp lệ tiếp theo bị cảnh báo `SEQ_GAP`.
+
+Cách phân loại dựa trên `ahead = (seq - expected + 255) % 255`:
+
+| Kết quả | Điều kiện | `last_seq` | Mã status | Hành vi của `taskUart` |
+|---|---|---|---|---|
+| `SEQ_OK` | `ahead == 0` | cập nhật | không có | ACK và thực thi bình thường |
+| `SEQ_GAP` | `1 ≤ ahead ≤ 127` | cập nhật | `ERR_UART_SEQ_GAP` (0x15) | ACK và thực thi, cảnh báo mất gói |
+| `SEQ_DUP` | `seq == last_seq` | giữ nguyên | `ERR_UART_SEQ_DUP` (0x16) | ACK lại, không thực thi lại |
+| `SEQ_BACK` | `ahead > 127` | cập nhật | `ERR_UART_SEQ_BACK` (0x17) | ACK và thực thi, cảnh báo |
+
+Các cảnh báo đi qua `statusQueue` và được log trên huart1 bởi `taskStatus`. Chúng không gửi gói về Pi, vì đó không phải lỗi của gói.

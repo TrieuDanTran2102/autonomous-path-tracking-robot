@@ -21,6 +21,9 @@ typedef enum {
     ERR_UART_BAD_FOOTER         = 0x12,
     ERR_UART_BAD_LENGTH         = 0x13,
     ERR_UART_BAD_CRC            = 0x14,
+    ERR_UART_SEQ_GAP            = 0x15,
+    ERR_UART_SEQ_DUP            = 0x16,
+    ERR_UART_SEQ_BACK           = 0x17,
 
     // Motor group (0x2_)
     ACK_MOTOR                   = 0x20,
@@ -34,14 +37,15 @@ typedef enum {
 typedef struct {
     uint8_t  src;     // status_src_t
     uint8_t  code;    // status_id_t
+    uint8_t  seq;     // seq cua lenh dang tra loi (PACKET_SEQ_NONE neu khong co)
     uint16_t arg0;
     uint16_t arg1;
     uint32_t tick;
 } status_event_t;
 
 void status_init(void);
-int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1);
-int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp);
+int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
+int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
 
 void taskStatus_handle(void *argument);
 typedef void (*status_handle_t)(const status_event_t *ev);  

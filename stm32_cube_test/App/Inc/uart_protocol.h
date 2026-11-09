@@ -17,6 +17,7 @@
 #define PACKET_HEADER 0xAAU
 #define PACKET_FOOTER 0x55U
 #define PACKET_DATA_LEN 0x02U
+#define PACKET_SEQ_NONE 0U // status không trả lời lệnh nào
 
 typedef struct __attribute__((packed)) // Ensure no padding is added by the compiler
 {
@@ -24,11 +25,13 @@ typedef struct __attribute__((packed)) // Ensure no padding is added by the comp
     uint8_t command;
     uint8_t data_length;
     uint16_t data;
+    uint8_t seq;
     // uint16_t checksum;
-    uint16_t crc;
+    uint8_t crc;
     uint8_t footer;
 } uart_packet_t; 
-// Verified packet: AA0102230178E855 (Little-endian)
+_Static_assert(sizeof(uart_packet_t) == UART_RXHBUFFER_SIZE, "uart_packet_t phai dung 8 byte (khop DMA va uart_msg_t)");
+// Verified packet: AA01022301019E55 (START, data=0x0123, seq=1)
 
 typedef enum
 {
@@ -43,36 +46,20 @@ typedef enum
     CMD_MAX_COMMANDS
 } uart_command_t;
 
+typedef enum {SEQ_OK = 0, SEQ_GAP, SEQ_DUP, SEQ_BACK } seq_result_t;
+
 typedef struct {
     uint8_t raw[UART_RXHBUFFER_SIZE];
     uint32_t timestamp;
 } uart_msg_t;
 
 
-typedef void (*uart_command_handler_t)(uint16_t data); // => Motor.c/Motor.h 
+typedef void (*uart_command_handler_t)(uint16_t data, uint8_t seq); // => Motor.c/Motor.h 
 
 void uart_protocol_init(void);
-void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data);
+void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data, uint8_t seq);
 void uartTask_handle(void *argument);
 // => Motor.c/Motor.h
 void uart_protocol_register_command_handler(uart_command_t command, uart_command_handler_t handler);
 
 #endif
-
-// ==========================================
-// TODO LIST:
-// STT | Nội dung công việc                  | Status
-// ----|-------------------------------------|----------
-// 01  | Xu ly packet.data                   | Not started
-// 02  | Co che feedback                     | Untested
-// 03  | Co che log loi                      | Untested
-// 04  | Co che log thoi gian                | Completed
-// 05  | Queue luu lenh                      | Not started
-// 06  | Queue luu packet                    | Completed
-// ==========================================
-
-/*
-NOTE:
-1. Co che dang ky ham xu ly yeu cau cac ham xu ly ben thu vien motor phai theo 1 template
-2. Co che push command nam trong uartTask 
-*/

@@ -1,29 +1,28 @@
-# uart_protocol.py - bản Python của uart_protocol.c / status.c, dùng cho Raspberry Pi (CRC-16/MODBUS)
+# uart_protocol.py - Raspberry Pi side, CRC-8/AUTOSAR (Python 3.8+)
 from __future__ import annotations
 
 import logging
 import queue
 import struct
 import threading
-from dataclasses import dataclass
 from enum import IntEnum
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Iterator, NamedTuple
 
 import serial  # pip install pyserial
 
 log = logging.getLogger("uart")
 
 BAUD = 115200
-PACKET_HEADER = 0xAA
-PACKET_FOOTER = 0x55
-PACKET_DATA_LEN = 0x02
-TX_QUEUE_LEN = 16
-STATUS_QUEUE_LEN = 16
+HEADER, FOOTER, DATA_LEN = 0xAA, 0x55, 0x02
+QUEUE_LEN = 16
+SEQ_NONE = 0  # status không trả lời lệnh nào
 
-# header, command, data_length, data, crc, footer (little-endian, packed)
-_PACKET = struct.Struct("<BBBHHB")
-_BODY = struct.Struct("<BBH")  # command, data_length, data -> vùng tính CRC
-PACKET_SIZE = _PACKET.size  # 8
+# khung 8 byte: AA | cmd | len | data(2, little-endian) | seq | crc8 | 55
+_PACKET = struct.Struct("<BBBHBBB")  # header, command, data_length, data, seq, crc, footer
+_BODY = struct.Struct("<BBHB")       # vùng tính CRC: command, data_length, data, seq
+PACKET_SIZE = _PACKET.size           # 8
+assert PACKET_SIZE == 8
+_STOP = object()                     # sentinel để dừng task đọc queue
 
 
 class Command(IntEnum):
@@ -48,6 +47,12 @@ class Status(IntEnum):
     ERR_MOTOR_SPEED_RANGE = 0x25
 
 
+class StatusMsg(NamedTuple):
+    id: int
+    data: int
+    seq: int
+
+
 def status_to_str(s: int) -> str:
     try:
         return Status(s).name
@@ -55,165 +60,172 @@ def status_to_str(s: int) -> str:
         return "UNKNOWN"
 
 
-def calculate_crc(command: int, length: int, data: int) -> int:
-    """CRC-16/MODBUS (poly 0xA001 reflected, init 0xFFFF) trên command, length, data."""
-    crc = 0xFFFF
-    for b in _BODY.pack(command, length, data):
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
-    return crc
+def _seq_str(seq: int) -> str:
+    return "-" if seq == SEQ_NONE else str(seq)
 
 
-def encode(command: int, data: int) -> bytes:
-    return _PACKET.pack(PACKET_HEADER, command, PACKET_DATA_LEN, data,
-                        calculate_crc(command, PACKET_DATA_LEN, data), PACKET_FOOTER)
+# ---- CRC-8/AUTOSAR (poly 0x2F, init 0xFF, xorout 0xFF, MSB-first) dạng bảng tra ----
+CRC8_POLY = 0x2F
+CRC8_INIT = 0xFF
+CRC8_XOROUT = 0xFF
 
 
-@dataclass(frozen=True)
-class StatusMsg:  # tương đương status_msg_t
-    id: int
-    data: int
+def _crc8_entry(n: int) -> int:
+    c = n
+    for _ in range(8):
+        c = ((c << 1) ^ CRC8_POLY) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+    return c
 
 
-def _validate(raw: bytes) -> Optional[StatusMsg]:
-    header, command, length, data, crc, footer = _PACKET.unpack(raw)
-    if header != PACKET_HEADER:
-        log.warning("Invalid header rx=0x%02X", header)
-        return None
-    if footer != PACKET_FOOTER:
+_CRC8_TABLE = tuple(map(_crc8_entry, range(256)))
+
+
+def crc8(data: bytes) -> int:
+    crc = CRC8_INIT
+    for b in data:
+        crc = _CRC8_TABLE[crc ^ b]
+    return crc ^ CRC8_XOROUT
+
+
+def encode(command: int, data: int, seq: int) -> bytes:
+    crc = crc8(_BODY.pack(command, DATA_LEN, data, seq))
+    return _PACKET.pack(HEADER, command, DATA_LEN, data, seq, crc, FOOTER)
+
+
+def _decode_frame(buf: bytearray) -> StatusMsg | None:
+    """buf[0] đã là HEADER (PacketParser căn chỉnh sẵn). Không copy dữ liệu."""
+    _, command, length, data, seq, crc, footer = _PACKET.unpack_from(buf)
+    if footer != FOOTER:
         log.warning("Invalid footer rx=0x%02X", footer)
-        return None
-    if length != PACKET_DATA_LEN:
+    elif length != DATA_LEN:
         log.warning("Invalid data length rx=%u", length)
-        return None
-    expect = calculate_crc(command, length, data)
-    if crc != expect:
-        log.warning("Invalid crc rx=0x%04X cal=0x%04X", crc, expect)
-        return None
-    return StatusMsg(command, data)  # gói nhận về: command = status id
+    elif crc != (cal := crc8(_BODY.pack(command, length, data, seq))):
+        log.warning("Invalid crc rx=0x%02X cal=0x%02X", crc, cal)
+    else:
+        return StatusMsg(command, data, seq)  # gói nhận về: command = status id
+    return None
 
 
 class PacketParser:
     def __init__(self) -> None:
         self._buf = bytearray()
 
-    def feed(self, chunk: bytes) -> List[StatusMsg]:
-        self._buf += chunk
-        out: List[StatusMsg] = []
-        while True:
-            idx = self._buf.find(PACKET_HEADER)
-            if idx < 0:
-                self._buf.clear()
-                break
-            if idx > 0:
-                del self._buf[:idx]
-            if len(self._buf) < PACKET_SIZE:
-                break
-            msg = _validate(bytes(self._buf[:PACKET_SIZE]))
-            if msg is None:
-                del self._buf[0]  # lệch khung: bỏ 1 byte rồi tìm header kế tiếp
-                continue
-            del self._buf[:PACKET_SIZE]
-            out.append(msg)
-        return out
+    def feed(self, chunk: bytes) -> Iterator[StatusMsg]:
+        buf = self._buf
+        buf += chunk
+        while (i := buf.find(HEADER)) >= 0:
+            del buf[:i]                      # bỏ rác trước header
+            if len(buf) < PACKET_SIZE:
+                return                       # chờ thêm byte
+            if (msg := _decode_frame(buf)) is None:
+                del buf[0]                   # lệch khung: bỏ 1 byte, tìm header kế tiếp
+            else:
+                del buf[:PACKET_SIZE]
+                yield msg
+        buf.clear()                          # không còn header nào
 
 
+# ---- handler mặc định ----
 StatusHandler = Callable[[StatusMsg], None]
+_ACK_TEXT = {Status.ACK_UART: "Command Valid", Status.ACK_MOTOR: "Command Executed"}
+
+
+def _on_ack(msg: StatusMsg) -> None:
+    log.info("%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id], msg.data,
+             _seq_str(msg.seq))
+
+
+def _on_error(msg: StatusMsg) -> None:
+    log.error("%s rx=0x%02X seq=%s", status_to_str(msg.id), msg.data, _seq_str(msg.seq))
+
+
+def _put(q: queue.Queue, item) -> bool:
+    try:
+        q.put_nowait(item)
+    except queue.Full:
+        return False
+    return True
 
 
 class UartProtocol:
     def __init__(self, port: str = "/dev/serial0", baudrate: int = BAUD) -> None:
         self._ser = serial.Serial(port, baudrate, timeout=0.02)
         self._parser = PacketParser()
-        self._tx_q: "queue.Queue[bytes]" = queue.Queue(maxsize=TX_QUEUE_LEN)
-        self._status_q: "queue.Queue[StatusMsg]" = queue.Queue(maxsize=STATUS_QUEUE_LEN)
-        self._handlers: Dict[int, StatusHandler] = {
-            Status.ACK_UART: self._on_uart_ack,
-            Status.ACK_MOTOR: self._on_motor_ack,
-            Status.ERR_UART_BAD_HEADER: self._on_error,
-            Status.ERR_UART_BAD_FOOTER: self._on_error,
-            Status.ERR_UART_BAD_LENGTH: self._on_error,
-            Status.ERR_UART_BAD_CRC: self._on_error,
+        self._tx_q: queue.Queue = queue.Queue(QUEUE_LEN)
+        self._status_q: queue.Queue = queue.Queue(QUEUE_LEN)
+        self._next_seq = 1                   # seq lệnh gửi đi: 1..255, không dùng 0
+        self._seq_lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._handlers: dict[int, StatusHandler] = {
+            **dict.fromkeys(_ACK_TEXT, _on_ack),
+            **dict.fromkeys((s for s in Status if s.name.startswith("ERR_")), _on_error),
         }
-        self._stop = threading.Event()
         self._threads = [
-            threading.Thread(target=self._tx_task, name="uartTxTask", daemon=True),
-            threading.Thread(target=self._rx_task, name="uartRxTask", daemon=True),
-            threading.Thread(target=self._status_task, name="statusTask", daemon=True),
+            threading.Thread(target=fn, name=name, daemon=True)
+            for name, fn in (("uartTxTask", self._tx_task),
+                             ("uartRxTask", self._rx_task),
+                             ("statusTask", self._status_task))
         ]
 
     # ---- API ----
-    def start(self) -> None:
+    def __enter__(self) -> UartProtocol:
         for t in self._threads:
             t.start()
+        return self
 
-    def stop(self) -> None:
-        self._stop.set()
+    def __exit__(self, *exc) -> None:
+        self._stopping.set()
+        self._tx_q.put(_STOP)
+        self._status_q.put(_STOP)
         for t in self._threads:
             t.join(timeout=1.0)
         self._ser.close()
 
-    def send(self, command: int, data: int = 0) -> bool:  # uart_protocol_send
-        if not 0 <= command < 0x05 or not 0 <= data <= 0xFFFF:
-            return False
-        try:
-            self._tx_q.put_nowait(encode(command, data))
-            return True
-        except queue.Full:
-            return False
+    def send(self, command: int, data: int = 0) -> int:
+        """Đưa lệnh vào hàng đợi TX.
 
-    def register_status_handler(self, status_id: int, handler: StatusHandler) -> None:
-        self._handlers[int(status_id)] = handler
+        Trả về seq (1..255) nếu thành công, SEQ_NONE (0) nếu thất bại (lệnh không hợp lệ,
+        data ngoài 0..65535, hàng đợi đầy). Thất bại không tiêu thụ seq.
+        """
+        with self._seq_lock:
+            seq = self._next_seq
+            try:
+                frame = encode(Command(command), data, seq)  # Command() tự kiểm tra lệnh hợp lệ
+            except (ValueError, struct.error):               # lệnh lạ hoặc data ngoài 0..65535
+                return SEQ_NONE
+            if not _put(self._tx_q, frame):
+                return SEQ_NONE
+            self._next_seq = seq % 255 + 1
+            return seq
+
+    def on_status(self, status_id: int) -> Callable[[StatusHandler], StatusHandler]:
+        def register(fn: StatusHandler) -> StatusHandler:
+            self._handlers[int(status_id)] = fn
+            return fn
+        return register
 
     def status_post(self, msg: StatusMsg) -> bool:
-        try:
-            self._status_q.put_nowait(msg)
-            return True
-        except queue.Full:
-            return False
+        return _put(self._status_q, msg)
 
     # ---- tasks ----
     def _tx_task(self) -> None:
-        while not self._stop.is_set():
-            try:
-                pkt = self._tx_q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            if self._ser.write(pkt):
-                log.info("Send successfully!")
+        for frame in iter(self._tx_q.get, _STOP):
+            if self._ser.write(frame):
+                log.info("Send successfully! seq=%u %s", frame[5], frame.hex(" ").upper())
 
     def _rx_task(self) -> None:
-        while not self._stop.is_set():
-            chunk = self._ser.read(max(1, self._ser.in_waiting))
-            for msg in self._parser.feed(chunk):
+        while not self._stopping.is_set():
+            for msg in self._parser.feed(self._ser.read(self._ser.in_waiting or 1)):
                 if not self.status_post(msg):
                     log.warning("Status queue full. Status dropped")
 
     def _status_task(self) -> None:
-        while not self._stop.is_set():
-            try:
-                msg = self._status_q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            handler = self._handlers.get(msg.id)
-            if handler is None:
-                log.warning("Unknown status id=0x%02X data=%u", msg.id, msg.data)
+        for msg in iter(self._status_q.get, _STOP):
+            if (handler := self._handlers.get(msg.id)) is None:
+                log.warning("Unknown status id=0x%02X data=%u seq=%s",
+                            msg.id, msg.data, _seq_str(msg.seq))
                 continue
             try:
                 handler(msg)
             except Exception:
                 log.exception("status handler 0x%02X failed", msg.id)
-
-    # ---- handler mặc định ----
-    @staticmethod
-    def _on_uart_ack(msg: StatusMsg) -> None:
-        log.info("%s Command Valid (%u us)", status_to_str(msg.id), msg.data)
-
-    @staticmethod
-    def _on_motor_ack(msg: StatusMsg) -> None:
-        log.info("%s Command Executed (%u us)", status_to_str(msg.id), msg.data)
-
-    @staticmethod
-    def _on_error(msg: StatusMsg) -> None:
-        log.error("%s rx=0x%02X", status_to_str(msg.id), msg.data)

@@ -4,15 +4,15 @@ Kiến trúc đích: PC ↔ Pi 4 qua Wi-Fi và Pi 4 ↔ STM32 qua UART3. PDF `ou
 
 USART3 trên `stm32_cube_test` dùng PB10 TX, PB11 RX, 115200 baud 8N1. Sơ đồ Pi nối GPIO14 TX -> PB11 RX và PB10 TX -> GPIO15 RX. Mức tín hiệu TTL 3,3 V, GND chung; không nối chân nguồn qua UART. Xác nhận lại trên board thật trước khi cấp điện.
 
-## Prototype UART hiện có và tài liệu cũ
+## Chưa tương thích giữa các mô tả frame
 
 | Nguồn | Dạng hiện có | Trạng thái |
 |---|---|---|
-| Tài liệu protocol cũ | SOF `0xA5`, sequence, length, CRC16/MODBUS | Đề xuất lịch sử, khác prototype Pi/STM32 |
-| PDF Raspberry Pi | `AA ... 55`, ID_CMD, Data_len, Data, Checksum | Sơ đồ ý tưởng, không định nghĩa checksum byte-level |
-| `RaspberryPi/Workspace_WIN/uart_protocol.py` và `stm32_cube_test/App/Inc/uart_protocol.h` | 8 byte `AA | command | 02 | data uint16 LE | CRC16 LE | 55` | Codec/parser hai đầu đã có; STM32 chưa dispatch lệnh motor |
+| Tài liệu protocol cũ | SOF `0xA5`, sequence, length, CRC16/MODBUS | Đề xuất, chưa đồng bộ với STM32 |
+| PDF Raspberry Pi | `AA ... 55`, ID_CMD, Data_len, Data, Checksum | Sơ đồ ý tưởng; ID_CMD và format chưa hoàn thiện |
+| `stm32_cube_test/App/Inc/uart_protocol.h` | Frame cố định 8 byte, checksum cộng | Parser thử nghiệm; command handler còn bị comment, phản hồi TODO |
 
-CRC-16/MODBUS của prototype tính trên `command`, `length` và `data` (4 byte), rồi ghi little-endian. Pi có hàng đợi TX/RX và giải mã status; STM32 nhận qua DMA, kiểm CRC và có code gửi status. **Đây chưa phải protocol tự hành:** payload chỉ có 16 bit, chưa mang được pose/waypoint; sequence, heartbeat, timeout, ACK ứng dụng và command dispatch vẫn cần chốt/kiểm thử. `pc_software` có enum message type/CRC helper nhưng socket client chưa thực hiện. Không bật lệnh chạy thật chỉ vì parser nhận đúng một gói.
+**Không gửi gói điều khiển thật trước khi chọn một format duy nhất.** Phải chốt magic, version, length, byte order, payload, checksum/CRC, sequence, ACK, heartbeat, timeout và test vector chung Pi/STM32. `pc_software` hiện chỉ có enum message type/CRC helper; socket client chưa thực hiện.
 
 ## Frame ứng viên từ tài liệu cũ - chỉ để đối chiếu
 

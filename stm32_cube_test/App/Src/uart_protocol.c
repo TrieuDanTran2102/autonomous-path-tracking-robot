@@ -30,107 +30,114 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     }
 }
 
-// static uint16_t calculate_checksum(uint8_t header, uint8_t command, uint8_t data_length, uint16_t data) {
-//         return (uint16_t)(
-//           header
-//         + command
-//         + data_length
-//         + (data & 0xFFU)
-//         + ((data >> 8) & 0xFFU)
-//     );
-// }
+// CRC-8/AUTOSAR: poly 0x2F, init 0xFF, xorout 0xFF, MSB-first (khong dao bit)
+#define CRC8_POLY   0x2FU
+#define CRC8_INIT   0xFFU
+#define CRC8_XOROUT 0xFFU
 
-static const uint16_t crc16_nibble_tbl[16] = {
-    0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
-    0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400
+static const uint8_t crc8_nibble_tbl[16] = {
+    0x00, 0x2F, 0x5E, 0x71, 0xBC, 0x93, 0xE2, 0xCD,
+    0x57, 0x78, 0x09, 0x26, 0xEB, 0xC4, 0xB5, 0x9A
 };
 
-static uint16_t crc16_modbus(const uint8_t *data, size_t length)
+// Test vector: crc8_autosar("123456789", 9) == 0xDF
+static uint8_t crc8_autosar(const uint8_t *data, size_t length)
 {
-    uint16_t crc = 0xFFFF;
+    uint8_t crc = CRC8_INIT;
 
     while (length--)
     {
         crc ^= *data++;
-        crc = (crc >> 4) ^ crc16_nibble_tbl[crc & 0x0F];
-        crc = (crc >> 4) ^ crc16_nibble_tbl[crc & 0x0F];
+        crc = (uint8_t)(crc << 4) ^ crc8_nibble_tbl[crc >> 4];
+        crc = (uint8_t)(crc << 4) ^ crc8_nibble_tbl[crc >> 4];
     }
-    return crc;
+    return (uint8_t)(crc ^ CRC8_XOROUT);
 }
 
-static uint16_t calculate_crc(uint8_t command, uint8_t data_length, uint16_t data)
+// CRC tren 5 byte: command, data_length, data (thap), data (cao), seq. Header/footer khong nam trong vung CRC.
+static uint8_t calculate_crc(uint8_t command, uint8_t data_length, uint16_t data, uint8_t seq)
 {
-    uint8_t buf[4] = {
+    uint8_t buf[5] = {
         command,
         data_length,
         (uint8_t)(data & 0xFF),
-        (uint8_t)((data >> 8) & 0xFF)
+        (uint8_t)((data >> 8) & 0xFF),
+        seq
     };
-    return crc16_modbus(buf, sizeof(buf));
+    return crc8_autosar(buf, sizeof(buf));
 }
 
-void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data) {
+void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data, uint8_t seq) {
     if (packet == NULL) return;
     *packet = (uart_packet_t){
         .header = PACKET_HEADER,
         .command = command,
         .data_length = PACKET_DATA_LEN,
         .data = data,
-        // .checksum = calculate_checksum(PACKET_HEADER, command, 0x20, data),
-        .crc = calculate_crc(command, PACKET_DATA_LEN, data),
+        .seq = seq,
+        .crc = calculate_crc(command, PACKET_DATA_LEN, data, seq),
         .footer = PACKET_FOOTER
     };
 }
 
 static int uart_protocol_process(void) {
-    // static char log_buffer[128];
-    // int len = snprintf(log_buffer, sizeof(log_buffer),
-    //         "\nHeader: 0x%02X\r\n"
-    //         "Command: 0x%02X\r\n"
-    //         "Data Length: 0x%02X\r\n"
-    //         "Data: 0x%04X\r\n"
-    //         "Checksum: 0x%04X\r\n"
-    //         "Footer: 0x%02X\r\n", 
-    //         packet.header,
-    //         packet.command,
-    //         packet.data_length,
-    //         packet.data,    
-    //         packet.checksum,
-    //         packet.footer
-    //     );
-    // HAL_UART_Transmit(&huart3, (uint8_t*)log_buffer, len, 100);
-
-    // Validate the packet
+    // Validate the packet (goi hong => seq khong con dang tin => PACKET_SEQ_NONE)
     if (packet.header != PACKET_HEADER) {
-        if (!status_post_error(SRC_UART, ERR_UART_BAD_HEADER, packet.header, PACKET_HEADER)) {
-            DEBUG_LOG_ERROR("Status queue full. Status dropped");
+        if (!status_post_error(SRC_UART, ERR_UART_BAD_HEADER, packet.header, PACKET_HEADER, PACKET_SEQ_NONE)) {
+            // DEBUG_LOG_ERROR("Status queue full. Status dropped");
+            // => status_drops++;
         }
         return 0;
     }
 
     if (packet.footer != PACKET_FOOTER) {
-        if (!status_post_error(SRC_UART, ERR_UART_BAD_FOOTER, packet.footer, PACKET_FOOTER)) {
-            DEBUG_LOG_ERROR("Status queue full. Status dropped");
+        if (!status_post_error(SRC_UART, ERR_UART_BAD_FOOTER, packet.footer, PACKET_FOOTER, PACKET_SEQ_NONE)) {
+            // DEBUG_LOG_ERROR("Status queue full. Status dropped");
         }
         return 0;
     }
 
     if (packet.data_length != PACKET_DATA_LEN) {
-        if (!status_post_error(SRC_UART, ERR_UART_BAD_LENGTH, packet.data_length, 0)) {
-            DEBUG_LOG_ERROR("Status queue full. Status dropped");
+        if (!status_post_error(SRC_UART, ERR_UART_BAD_LENGTH, packet.data_length, 0, PACKET_SEQ_NONE)) {
+            // DEBUG_LOG_ERROR("Status queue full. Status dropped");
         }
         return 0;
     }
 
-    uint16_t calculated_crc = calculate_crc(packet.command, packet.data_length, packet.data); 
+    uint8_t calculated_crc = calculate_crc(packet.command, packet.data_length, packet.data, packet.seq); 
     if (calculated_crc != packet.crc) {
-        if (!status_post_error(SRC_UART, ERR_UART_BAD_CRC, packet.crc, calculated_crc)) {
-            DEBUG_LOG_ERROR("Status queue full. Status dropped");
+        if (!status_post_error(SRC_UART, ERR_UART_BAD_CRC, packet.crc, calculated_crc, PACKET_SEQ_NONE)) {
+            // DEBUG_LOG_ERROR("Status queue full. Status dropped");
         }
         return 0;
     }
 
     return 1;
+}
+
+// Phat hien mat goi (chi log, khong tu choi goi)
+static seq_result_t  track_seq(uint8_t seq) {
+static uint8_t last_seq = PACKET_SEQ_NONE;
+
+    if (seq == PACKET_SEQ_NONE) return SEQ_OK;
+    if (last_seq == PACKET_SEQ_NONE) { last_seq = seq; return SEQ_OK; }
+
+    if (seq == last_seq) {                       // retry: giữ nguyên last_seq
+        status_post_error(SRC_UART, ERR_UART_SEQ_DUP, seq, 0, seq);
+        return SEQ_DUP;
+    }
+
+    uint8_t expected = (uint8_t)(last_seq % 255U + 1U);
+    uint8_t ahead = (uint8_t)(((int)seq - (int)expected + 255) % 255);  // 0..254
+    last_seq = seq;
+
+    if (ahead == 0) return SEQ_OK;
+    if (ahead <= 127) {
+        status_post_error(SRC_UART, ERR_UART_SEQ_GAP, expected, seq, seq);
+        return SEQ_GAP;
+    }
+    status_post_error(SRC_UART, ERR_UART_SEQ_BACK, expected, seq, seq);
+    return SEQ_BACK;
 }
 
 void uartTask_handle(void *argument)
@@ -144,16 +151,22 @@ void uartTask_handle(void *argument)
         memcpy(&packet, msg.raw, sizeof(uart_packet_t));
         if (uart_protocol_process()) {     
             uint32_t latency_us = DWT_CyclesToUs(DWT_GetCycles() - msg.timestamp);
-            // if (!status_post_ack(SRC_UART, ACK_UART, latency_us)) {
-            //     // DEBUG_LOG_ERROR("Status queue full; status dropped");
-            // }
-            status_post_ack(SRC_UART, ACK_UART, latency_us);
 
+            seq_result_t sr = track_seq(packet.seq);
+
+            // if (!status_post_ack(SRC_UART, ACK_UART, latency_us, packet.seq)) {
+            //     // DEBUG_LOG_ERROR("Status queue full; status dropped");
+            //     // => status_drops++;
+            // }
+            status_post_ack(SRC_UART, ACK_UART, latency_us, packet.seq);
+
+            if (sr != SEQ_DUP) {
             // push packet vao commandQueue
                 // Call execution function from table => Push into queue, uart countinue receiving new packet
                 // if (packet.command < CMD_MAX_COMMANDS && command_handlers[packet.command] != NULL) {
-                //     command_handlers[packet.command](packet.data);
+                //     command_handlers[packet.command](packet.data, packet.seq);
                 // }  
+            }
         }
     }
   }
@@ -175,17 +188,19 @@ In motor_control.c:
 extern volatile uint32_t uart_rx_timestamp;
 
 // Các hàm xử lý thuộc CHÍNH CHỦ thư viện Motor
-void motor_handle_start(uint16_t data) {
+void motor_handle_start(uint16_t data, uint8_t seq) {
     uint32_t current_time = DWT_GetMicroseconds();
 
     DEBUG_LOG_INFO("Motor Speed set to: %u | Latency from UART: %lu us", data, current_time - uart_rx_timestamp);
 
     // Execute command...
+    // status_post_ack(SRC_MOTOR, ACK_MOTOR, ..., seq);
 }
-void motor_handle_stop(uint16_t data)  {
+void motor_handle_stop(uint16_t data, uint8_t seq)  {
     (void)data;
+    (void)seq;
 }
-void motor_handle_speed(uint16_t data) {}
+void motor_handle_speed(uint16_t data, uint8_t seq) {}
 
 void motor_init(void) {
     // Thư viện Motor tự đăng ký các hàm của mình vào bảng của UART
