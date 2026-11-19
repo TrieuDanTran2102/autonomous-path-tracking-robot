@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robot Pi · Giám sát</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1220; color: #e8eef8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    header { padding: 22px clamp(16px, 3vw, 40px); border-bottom: 1px solid #26354e; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; align-items: center; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    h2 { font-size: 1rem; margin: 0 0 15px; color: #a9c2e7; }
+    p { margin: 8px 0; }
+    .subtitle, .muted { color: #9aaec9; }
+    main { padding: 22px clamp(16px, 3vw, 40px); display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; max-width: 1600px; margin: auto; }
+    .card { grid-column: span 4; padding: 20px; border: 1px solid #26354e; border-radius: 14px; background: #121e30; min-width: 0; }
+    .wide { grid-column: span 8; }
+    .full { grid-column: span 12; }
+    .kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #24334a; }
+    .kv:last-child { border: 0; }
+    .kv span:last-child { text-align: right; overflow-wrap: anywhere; }
+    .pill { border-radius: 999px; padding: 4px 9px; font-weight: 700; background: #26354e; }
+    .good { color: #79e6b1; }
+    .bad { color: #ff9f99; }
+    .warn { color: #ffd47d; }
+    .banner { border: 1px solid #775029; background: #352817; color: #ffda9a; padding: 13px 17px; border-radius: 10px; }
+    .camera { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #050911; border-radius: 9px; }
+    input, textarea, button { font: inherit; border-radius: 8px; }
+    input, textarea { color: #e8eef8; background: #0b1423; border: 1px solid #3b5272; padding: 9px 11px; }
+    textarea { width: 100%; min-height: 130px; resize: vertical; font-family: ui-monospace, monospace; }
+    button { cursor: pointer; border: 0; padding: 10px 16px; color: #081121; background: #84c9ff; font-weight: 700; }
+    button:hover { background: #a9daff; }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .toolbar input { width: min(270px, 60vw); }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #26354e; }
+    .scroll { max-height: 260px; overflow: auto; }
+    code, pre { color: #d5eaff; }
+    pre { font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 1000px) { .card, .wide { grid-column: span 6; } }
+    @media (max-width: 650px) { .card, .wide, .full { grid-column: span 12; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div><h1>Robot Pi · Giám sát</h1><p class="subtitle">Camera · ArUco · UART · waypoint</p></div>
+    <div class="toolbar"><span id="connection" class="pill warn">Đang kết nối…</span><input id="token" type="password" autocomplete="off" placeholder="Bearer token nếu có"><button id="connect" type="button">Kết nối</button></div>
+  </header>
+  <main>
+    <div class="full banner">Chế độ giám sát và chuẩn bị waypoint. ARM / START / STOP chưa khả dụng vì STM32 chưa xác nhận thực thi lệnh và watchdog an toàn.</div>
+    <section class="card wide"><h2>Camera</h2><img id="preview" class="camera" alt="Khung hình camera chưa sẵn sàng"><p id="preview-note" class="muted">Đang chờ camera…</p></section>
+    <section class="card"><h2>Trạng thái</h2><div id="status"></div></section>
+    <section class="card"><h2>Pose xe</h2><div id="pose"></div></section>
+    <section class="card"><h2>Chất lượng 5 giây</h2><div id="metrics"></div></section>
+    <section class="card"><h2>UART STM32</h2><div id="uart"></div></section>
+    <section class="card wide"><h2>Waypoint chuẩn bị</h2><p class="muted">Dữ liệu chỉ lưu trong RAM của Pi; chưa gửi tới STM32.</p><div class="scroll"><table><thead><tr><th>#</th><th>x (m)</th><th>y (m)</th><th>tốc độ (m/s)</th></tr></thead><tbody id="waypoint-list"></tbody></table></div></section>
+    <section class="card"><h2>Nhập waypoint</h2><textarea id="waypoint-input" spellcheck="false">{"waypoints":[{"x_m":0,"y_m":0,"target_speed_mps":0.1},{"x_m":1,"y_m":0.5,"target_speed_mps":0.2}]}</textarea><p><button id="save" type="button">Lưu waypoint</button></p><p id="save-result" class="muted"></p></section>
+    <section class="card full"><h2>Sự kiện gần đây</h2><div class="scroll"><pre id="events">Chưa có dữ liệu.</pre></div></section>
+  </main>
+  <script>
+    (() => {
+      'use strict';
+      const $ = id => document.getElementById(id);
+      let token = '';
+      let imageUrl = null;
+      const auth = () => token ? { Authorization: `Bearer ${token}` } : {};
+      const fmt = (value, digits = 2) => Number.isFinite(value) ? Number(value).toFixed(digits) : '—';
+      const kv = (key, value) => {
+        const row = document.createElement('div'); row.className = 'kv';
+        const label = document.createElement('span'); label.textContent = key;
+        const data = document.createElement('span'); data.textContent = value ?? '—';
+        row.append(label, data); return row;
+      };
+      function rows(id, entries) {
+        const root = $(id); root.replaceChildren();
+        entries.forEach(([key, value]) => root.append(kv(key, value)));
+      }
+      async function request(path, options = {}) {
+        const response = await fetch(path, { cache: 'no-store', ...options,
+          headers: { ...auth(), ...(options.headers || {}) } });
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+        return response;
+      }
+      async function json(path, options) { return (await request(path, options)).json(); }
+      async function refresh() {
+        try {
+          const [status, poseResult, metrics, waypoints] = await Promise.all([
+            json('/v1/status'), json('/v1/pose'), json('/v1/metrics'), json('/v1/waypoints')
+          ]);
+          $('connection').textContent = 'Đã kết nối'; $('connection').className = 'pill good';
+          rows('status', [['Camera', status.camera], ['Frame quá hạn', status.camera_stale ? 'Có' : 'Không'],
+            ['Đã hiệu chuẩn', status.calibrated ? 'Có' : 'Chưa'], ['Số waypoint', status.waypoint_count],
+            ['Log', status.log_error || 'Đang ghi']]);
+          const sample = poseResult.sample;
+          rows('pose', [['Trạng thái', sample?.status ?? 'Chưa có frame'],
+            ['x (m)', fmt(sample?.pose?.x_m)], ['y (m)', fmt(sample?.pose?.y_m)],
+            ['góc (rad)', fmt(sample?.pose?.heading_rad)], ['Quality', fmt(sample?.quality)],
+            ['Thời gian', sample ? new Date(sample.timestamp_ms).toLocaleTimeString() : '—']]);
+          rows('metrics', [['Valid Hz', fmt(metrics.valid_hz, 1)],
+            ['Tỉ lệ valid', `${fmt(metrics.valid_ratio * 100, 1)}%`],
+            ['Frame valid / tổng', `${metrics.valid_count} / ${metrics.total_count}`]]);
+          rows('uart', [['Kết nối', status.uart], ['Lỗi', status.uart_error || '—'],
+            ['Status gần nhất', status.last_uart_status?.name || '—'],
+            ['Sequence', status.last_uart_status?.seq ?? '—']]);
+          const list = $('waypoint-list'); list.replaceChildren();
+          waypoints.waypoints.forEach((point, index) => {
+            const tr = document.createElement('tr');
+            [index, point.x_m, point.y_m, point.target_speed_mps].forEach(value => {
+              const td = document.createElement('td'); td.textContent = value; tr.append(td);
+            }); list.append(tr);
+          });
+        } catch (error) {
+          $('connection').textContent = error.message.includes('401') ? 'Cần token' : 'Mất kết nối';
+          $('connection').className = 'pill bad';
+        }
+      }
+      async function preview() {
+        try {
+          const blob = await (await request('/v1/frame.jpg')).blob();
+          const nextUrl = URL.createObjectURL(blob);
+          $('preview').src = nextUrl;
+          if (imageUrl) URL.revokeObjectURL(imageUrl);
+          imageUrl = nextUrl;
+          $('preview-note').textContent = 'Ảnh xem trước cập nhật khoảng 2 lần/giây.';
+        } catch {
+          $('preview-note').textContent = 'Camera chưa có ảnh xem trước.';
+        }
+      }
+      async function events() {
+        try {
+          const result = await json('/v1/events');
+          $('events').textContent = result.events.slice(-12).reverse().map(e => JSON.stringify(e)).join('\n') || 'Chưa có dữ liệu.';
+        } catch { /* status indicator handles connection errors */ }
+      }
+      $('connect').addEventListener('click', () => { token = $('token').value.trim(); refresh(); preview(); events(); });
+      $('save').addEventListener('click', async () => {
+        try {
+          const payload = JSON.parse($('waypoint-input').value);
+          const result = await json('/v1/waypoints', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          $('save-result').textContent = `Đã lưu ${result.staged_count} điểm. Chưa gửi STM32.`;
+          refresh();
+        } catch (error) { $('save-result').textContent = `Không lưu được: ${error.message}`; }
+      });
+      refresh(); preview(); events();
+      setInterval(refresh, 1000);
+      setInterval(preview, 2000);
+      setInterval(events, 3000);
+    })();
+  </script>
+</body>
+</html>

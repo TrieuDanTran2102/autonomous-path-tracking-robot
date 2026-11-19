@@ -1,0 +1,5 @@
+/config.local.yaml
+/calibration/
+/logs/
+/captures/
+/.pytest-tmp/

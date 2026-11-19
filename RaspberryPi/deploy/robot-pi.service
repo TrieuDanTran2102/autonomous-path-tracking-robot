@@ -1,0 +1,13 @@
+[Unit]
+Description=Autonomous robot Raspberry Pi perception service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/autonomous-path-tracking-robot/RaspberryPi
+ExecStart=%h/autonomous-path-tracking-robot/RaspberryPi/.venv/bin/robot-pi run --config %h/autonomous-path-tracking-robot/RaspberryPi/config.local.yaml
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

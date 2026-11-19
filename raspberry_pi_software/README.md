@@ -1,6 +1,10 @@
 # Raspberry Pi 4 software - kiến trúc đích
 
-Thư mục này xác định ứng dụng **sẽ chạy trên Raspberry Pi 4** thay gateway ESP32. Hiện mới có tài liệu thiết kế; **chưa có chương trình Pi để chạy, chưa có model weights và chưa có kết nối PC-Pi/UART hoạt động**.
+Ứng dụng Pi hiện được xây trong [RaspberryPi/](../RaspberryPi/README.md).
+Thư mục `raspberry_pi_software` giữ tài liệu kiến trúc; xem README ở trên để cài,
+chạy thử trên WSL và xem API/giới hạn tích hợp phần cứng.
+
+Thư mục này xác định kiến trúc ứng dụng **sẽ chạy trên Raspberry Pi 4** thay gateway ESP32. Phần mềm camera, pose, API chẩn đoán và UART read-only đã có trong `RaspberryPi/`; **chưa có model weights, điều khiển motor qua UART hay hệ thống chạy tự động đã kiểm chứng trên Pi**.
 
 ## Vai trò
 

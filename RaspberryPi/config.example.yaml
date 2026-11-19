@@ -1,0 +1,32 @@
+schema_version: 1
+camera:
+  source: 0                 # /dev/video0 on Pi; video file path works for offline tests
+  width_px: 1280
+  height_px: 720
+  fps: 30
+  retry_seconds: 2
+aruco:
+  dictionary: DICT_4X4_50
+  marker_id: 0
+  marker_offset_forward_m: 0.0  # measure on the assembled robot
+  marker_offset_left_m: 0.0
+calibration:
+  homography_file: null    # e.g. calibration/floor.npy, made with robot-pi calibrate
+pose_filter:
+  position_alpha: 0.35
+  heading_alpha: 0.35
+  max_translation_speed_mps: 1.0
+  max_turn_speed_radps: 4.0
+  max_position_jump_m: 0.25
+  max_heading_jump_rad: 1.57
+  lost_timeout_ms: 300
+http:
+  host: 127.0.0.1          # set 0.0.0.0 only on trusted LAN and with token
+  port: 8765
+  token: null              # required if host is not loopback
+uart:
+  device: null             # e.g. /dev/serial0; null disables hardware access
+  baud_rate: 115200
+  read_timeout_s: 0.1
+logging:
+  directory: logs
