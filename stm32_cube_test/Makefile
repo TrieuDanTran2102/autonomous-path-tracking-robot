@@ -52,6 +52,7 @@ App/Src/system_error.c \
 App/Src/uart_protocol.c \
 App/Src/dwt.c \
 App/Src/status.c \
+App/Src/link_watchdog.c\
 Core/Src/stm32f4xx_it.c \
 Core/Src/stm32f4xx_hal_msp.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc.c \

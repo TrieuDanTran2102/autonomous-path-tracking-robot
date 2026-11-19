@@ -32,6 +32,12 @@ typedef enum {
     ERR_MOTOR_INVALID_CMD       = 0x23,
     ERR_MOTOR_CMD_QUEUE_FULL    = 0x24,
     ERR_MOTOR_SPEED_RANGE       = 0x25,
+
+    // System group (0x3_)
+    ACK_HEARTBEAT               = 0x30,
+    EVT_LINK_ACTIVE             = 0x31,
+    EVT_LINK_FAILSAFE           = 0x32,
+    EVT_LINK_CMD_BLOCKED        = 0x33,
 } status_id_t;
 
 typedef struct {

@@ -1,5 +1,6 @@
 #include "uart_protocol.h"
-#include <stdint-gcc.h>
+// #include "status.h"
+#include "link_watchdog.h"
 
 extern UART_HandleTypeDef huart3;
 
@@ -17,6 +18,7 @@ void uart_protocol_init(void) {
     DWT_Init();
     messageQueueHandle = osMessageQueueNew (16, sizeof(uart_msg_t), &messageQueue_attributes);
     taskUartHandle = osThreadNew(uartTask_handle, NULL, &taskUart_attributes);
+    link_watchdog_init();
     HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_packet_t));
 }
 
@@ -117,8 +119,7 @@ static int uart_protocol_process(void) {
 
 // Phat hien mat goi (chi log, khong tu choi goi)
 static seq_result_t  track_seq(uint8_t seq) {
-static uint8_t last_seq = PACKET_SEQ_NONE;
-
+    static uint8_t last_seq = PACKET_SEQ_NONE;
     if (seq == PACKET_SEQ_NONE) return SEQ_OK;
     if (last_seq == PACKET_SEQ_NONE) { last_seq = seq; return SEQ_OK; }
 
@@ -140,6 +141,37 @@ static uint8_t last_seq = PACKET_SEQ_NONE;
     return SEQ_BACK;
 }
 
+/* Điều phối lệnh theo trạng thái liên kết */
+static void dispatch_command(const uart_packet_t *p)
+{
+    switch (p->command) {
+    case CMD_IDLE:
+    case CMD_STOP:
+        break;                          /* luôn được cho qua */
+
+    case CMD_START:
+        if (link_get_state() == LINK_FAILSAFE) {
+            link_watchdog_on_start();   /* gọi hook exit TRƯỚC khi motor nhận START */
+        }
+        break;
+
+    case CMD_SET_SPEED:
+    case CMD_SET_DIRECTION:
+        if (link_get_state() == LINK_FAILSAFE) {
+            status_post_error(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, p->command, 0, p->seq);
+            return;                     /* vẫn đã ACK ở bước trước */
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    // if (p->command < CMD_MAX_COMMANDS && command_handlers[p->command] != NULL) {
+    //     command_handlers[p->command](p->data, p->seq);
+    // }
+}
+
 void uartTask_handle(void *argument)
 {
   /* USER CODE BEGIN 5 */
@@ -151,21 +183,24 @@ void uartTask_handle(void *argument)
         memcpy(&packet, msg.raw, sizeof(uart_packet_t));
         if (uart_protocol_process()) {     
             uint32_t latency_us = DWT_CyclesToUs(DWT_GetCycles() - msg.timestamp);
-
             seq_result_t sr = track_seq(packet.seq);
 
             // if (!status_post_ack(SRC_UART, ACK_UART, latency_us, packet.seq)) {
             //     // DEBUG_LOG_ERROR("Status queue full; status dropped");
-            //     // => status_drops++;
             // }
-            status_post_ack(SRC_UART, ACK_UART, latency_us, packet.seq);
+            status_id_t ack = (packet.command == CMD_HEARTBEAT) ? ACK_HEARTBEAT : ACK_UART;
+            (void)status_post_ack(SRC_UART, ack, latency_us, packet.seq);
 
-            if (sr != SEQ_DUP) {
+            /* Mọi frame hợp lệ (kể cả SEQ_DUP) reset watchdog; gói hỏng thì không vào đây */
+            link_watchdog_feed(link_now_ms());
+
+            if (packet.command != CMD_HEARTBEAT && sr != SEQ_DUP) {
             // push packet vao commandQueue
                 // Call execution function from table => Push into queue, uart countinue receiving new packet
                 // if (packet.command < CMD_MAX_COMMANDS && command_handlers[packet.command] != NULL) {
                 //     command_handlers[packet.command](packet.data, packet.seq);
                 // }  
+                dispatch_command(&packet);
             }
         }
     }
