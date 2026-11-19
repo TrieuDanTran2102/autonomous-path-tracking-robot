@@ -11,13 +11,13 @@
 #include "string.h"
 #include "dwt.h"
 #include "status.h"
-
+// #include "link_watchdog.h"
 
 #define UART_RXHBUFFER_SIZE 8U // sizeof(uart_packet_t)
 #define PACKET_HEADER 0xAAU
 #define PACKET_FOOTER 0x55U
 #define PACKET_DATA_LEN 0x02U
-#define PACKET_SEQ_NONE 0U // status không trả lời lệnh nào
+#define PACKET_SEQ_NONE 0U // không thuộc chuỗi seq: status không trả lời lệnh nào, hoặc HEARTBEAT
 
 typedef struct __attribute__((packed)) // Ensure no padding is added by the compiler
 {
@@ -43,6 +43,7 @@ typedef enum
     CMD_SET_DIRECTION = 0x04,
     //...
 
+    CMD_HEARTBEAT     = 0x05,
     CMD_MAX_COMMANDS
 } uart_command_t;
 
