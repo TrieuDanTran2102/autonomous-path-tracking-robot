@@ -8,7 +8,7 @@ import threading
 from enum import IntEnum
 from typing import Callable, Iterator, NamedTuple
 
-import serial  # pip install pyserial
+import serial  # type: ignore # pip install pyserial
 
 log = logging.getLogger("uart")
 
@@ -26,25 +26,28 @@ _STOP = object()                     # sentinel để dừng task đọc queue
 
 
 class Command(IntEnum):
-    IDLE = 0x00
-    START = 0x01
-    STOP = 0x02
-    SET_SPEED = 0x03
-    SET_DIRECTION = 0x04
+    IDLE                                = 0x00
+    START                               = 0x01
+    STOP                                = 0x02
+    SET_SPEED                           = 0x03
+    SET_DIRECTION                       = 0x04
 
 
 class Status(IntEnum):
-    ACK_UART = 0x10
-    ERR_UART_BAD_HEADER = 0x11
-    ERR_UART_BAD_FOOTER = 0x12
-    ERR_UART_BAD_LENGTH = 0x13
-    ERR_UART_BAD_CRC = 0x14
-    ACK_MOTOR = 0x20
-    ERR_MOTOR_OVERCURRENT = 0x21
-    ERR_MOTOR_STALL = 0x22
-    ERR_MOTOR_INVALID_CMD = 0x23
-    ERR_MOTOR_CMD_QUEUE_FULL = 0x24
-    ERR_MOTOR_SPEED_RANGE = 0x25
+    ACK_UART                            = 0x10
+    ERR_UART_BAD_HEADER                 = 0x11
+    ERR_UART_BAD_FOOTER                 = 0x12
+    ERR_UART_BAD_LENGTH                 = 0x13
+    ERR_UART_BAD_CRC                    = 0x14
+    ERR_UART_SEQ_GAP                    = 0x15
+    ERR_UART_SEQ_DUP                    = 0x16
+    ERR_UART_SEQ_BACK                   = 0x17
+    ACK_MOTOR                           = 0x20
+    ERR_MOTOR_OVERCURRENT               = 0x21
+    ERR_MOTOR_STALL                     = 0x22
+    ERR_MOTOR_INVALID_CMD               = 0x23
+    ERR_MOTOR_CMD_QUEUE_FULL            = 0x24
+    ERR_MOTOR_SPEED_RANGE               = 0x25
 
 
 class StatusMsg(NamedTuple):

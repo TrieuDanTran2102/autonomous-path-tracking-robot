@@ -7,8 +7,12 @@ extern const osMessageQueueAttr_t statusQueue_attributes;
 
 extern UART_HandleTypeDef huart3;
 
+#ifndef STATUS_LOG_ACK
+#define STATUS_LOG_ACK 0
+#endif
+
 void status_init(void) {
-    statusQueueHandle = osMessageQueueNew(16, sizeof(status_event_t), &statusQueue_attributes);
+    statusQueueHandle = osMessageQueueNew(32, sizeof(status_event_t), &statusQueue_attributes);
     taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
 }
 
@@ -54,14 +58,16 @@ static const char *src_name(uint8_t s) {
 static void handle_ack(const status_event_t *ev) {
     uart_packet_t packet;
     uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), (unsigned int)ev->arg0);
+    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100)  ;
+#if STATUS_LOG_ACK    
     if (ev->code == ACK_UART) {
         DEBUG_LOG_INFO("%s - Command Valid. Start Execution (%lu us) seq=%u", src_name(ev->src), 
                     (unsigned int)ev->arg0, (unsigned int)ev->seq);
     } else {
         DEBUG_LOG_INFO("%s - Command Executed (%lu us) seq=%u", src_name(ev->src), 
                     (unsigned int)ev->arg0, (unsigned int)ev->seq);
-    }    
+    }
+#endif    
 }
 
 static void handle_uart_bad_header(const status_event_t *ev) {
@@ -97,22 +103,43 @@ static void handle_uart_bad_crc(const status_event_t *ev) {
 }
 
 static void handle_uart_seq_gap(const status_event_t *ev) {
-    // uart_packet_t packet;
-    // uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    // HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
+    uart_packet_t packet;
+    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
+    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
     DEBUG_LOG_ERROR("%s - Seq gap. exp=%u rx=%u (lost %u)", src_name(ev->src),
                     (unsigned int)ev->arg0, (unsigned int)ev->arg1,
                     (unsigned int)(((int)ev->arg1 - (int)ev->arg0 + 255) % 255));
 }
 
 static void handle_uart_seq_dup(const status_event_t *ev) {
+    uart_packet_t packet;
+    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
+    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
     DEBUG_LOG_WARNING("%s - Duplicate seq=%u (retry). Re-ACK, skip execution",
                       src_name(ev->src), (unsigned int)ev->arg0);
 }
 
 static void handle_uart_seq_back(const status_event_t *ev) {
+    uart_packet_t packet;
+    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
+    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
     DEBUG_LOG_WARNING("%s - Seq went back. exp=%u rx=%u (late packet or Pi restarted)",
                       src_name(ev->src), (unsigned int)ev->arg0, (unsigned int)ev->arg1);
+}
+
+static void handle_evt_link_active(const status_event_t *ev) {
+    (void)ev;
+    DEBUG_LOG_WARNING("LINK - -> ACTIVE");
+}
+
+static void handle_evt_link_failsafe(const status_event_t *ev) {
+    DEBUG_LOG_ERROR("LINK - no valid frame > %u ms, -> FAILSAFE",
+                    (unsigned int)ev->arg0);          /* arg0 = timeout ms */
+}
+
+static void handle_evt_link_cmd_blocked(const status_event_t *ev) {
+    DEBUG_LOG_WARNING("LINK - cmd 0x%02X blocked in FAILSAFE seq=%u",
+                      (unsigned int)ev->arg0, (unsigned int)ev->seq);
 }
 
 const status_handle_t status_handlers[] = {
@@ -125,8 +152,15 @@ const status_handle_t status_handlers[] = {
     [ERR_UART_SEQ_DUP]           = handle_uart_seq_dup,
     [ERR_UART_SEQ_BACK]          = handle_uart_seq_back,
 
-    [ACK_MOTOR]                  = handle_ack
+    [ACK_MOTOR]                  = handle_ack,
+
+    [ACK_HEARTBEAT]              = handle_ack,
+    [EVT_LINK_ACTIVE]            = handle_evt_link_active,
+    [EVT_LINK_FAILSAFE]          = handle_evt_link_failsafe,
+    [EVT_LINK_CMD_BLOCKED]       = handle_evt_link_cmd_blocked,
 };
+
+#define STATUS_HANDLER_COUNT (sizeof(status_handlers) / sizeof(status_handlers[0]))
 
 void taskStatus_handle(void *argument)
 {
@@ -136,7 +170,12 @@ void taskStatus_handle(void *argument)
   for(;;)
   {
     if (osMessageQueueGet(statusQueueHandle, &ev, NULL, osWaitForever) == osOK) {
-        status_handlers[ev.code](&ev);
+        if (ev.code < STATUS_HANDLER_COUNT && status_handlers[ev.code] != NULL) {
+            status_handlers[ev.code](&ev);
+        } else {
+            DEBUG_LOG_WARNING("STATUS - no handler for code=0x%02X src=%u",
+                              (unsigned int)ev.code, (unsigned int)ev.src);
+        }
     }
   }
   /* USER CODE END taskStatus_handle */

@@ -5,6 +5,8 @@ import logging
 import queue
 import struct
 import threading
+import time
+
 from enum import IntEnum
 from typing import Callable, Iterator, NamedTuple
 
@@ -16,6 +18,15 @@ BAUD = 115200
 HEADER, FOOTER, DATA_LEN = 0xAA, 0x55, 0x02
 QUEUE_LEN = 16
 SEQ_NONE = 0  # status không trả lời lệnh nào
+
+# ---- cấu hình Heartbeat (đơn vị ms, chỉnh ở đây) ----
+HEARTBEAT_PERIOD_MS = 100    # im lặng từ ngần này thì chèn heartbeat
+LINK_CHECK_PERIOD_MS = 20    # chu kỳ thức dậy của linkTask
+ALIVE_TIMEOUT_MS = 300       # alive() cũ hơn ngần này thì coi vòng chính đã treo
+
+_HEARTBEAT_PERIOD = HEARTBEAT_PERIOD_MS / 1000   # đổi sang giây một lần
+_LINK_CHECK_PERIOD = LINK_CHECK_PERIOD_MS / 1000
+_ALIVE_TIMEOUT = ALIVE_TIMEOUT_MS / 1000
 
 # khung 8 byte: AA | cmd | len | data(2, little-endian) | seq | crc8 | 55
 _PACKET = struct.Struct("<BBBHBBB")  # header, command, data_length, data, seq, crc, footer
@@ -31,6 +42,7 @@ class Command(IntEnum):
     STOP                                = 0x02
     SET_SPEED                           = 0x03
     SET_DIRECTION                       = 0x04
+    HEARTBEAT                           = 0x05
 
 
 class Status(IntEnum):
@@ -48,12 +60,17 @@ class Status(IntEnum):
     ERR_MOTOR_INVALID_CMD               = 0x23
     ERR_MOTOR_CMD_QUEUE_FULL            = 0x24
     ERR_MOTOR_SPEED_RANGE               = 0x25
+    ACK_HEARTBEAT                       = 0x30
 
 
 class StatusMsg(NamedTuple):
     id: int
     data: int
     seq: int
+
+
+# Chỉ các lệnh này (khi alive() còn mới) mới tính là "Pi còn sống", thay được heartbeat
+LIVENESS_COMMANDS = frozenset({Command.START, Command.SET_SPEED, Command.SET_DIRECTION})
 
 
 def status_to_str(s: int) -> str:
@@ -130,12 +147,14 @@ class PacketParser:
 
 # ---- handler mặc định ----
 StatusHandler = Callable[[StatusMsg], None]
-_ACK_TEXT = {Status.ACK_UART: "Command Valid", Status.ACK_MOTOR: "Command Executed"}
+_ACK_TEXT = {Status.ACK_UART: "Command Valid", Status.ACK_MOTOR: "Command Executed", Status.ACK_HEARTBEAT: "Heartbeat OK"}
 
 
-def _on_ack(msg: StatusMsg) -> None:
-    log.info("%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id], msg.data,
-             _seq_str(msg.seq))
+# def _on_ack(msg: StatusMsg) -> None:
+#     # seq = SEQ_NONE: ACK của heartbeat (10 Hz) chỉ log DEBUG
+#     lvl = logging.DEBUG if msg.seq == SEQ_NONE else logging.INFO
+#     log.log(lvl, "%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id], msg.data,
+#             _seq_str(msg.seq))
 
 
 def _on_error(msg: StatusMsg) -> None:
@@ -158,16 +177,21 @@ class UartProtocol:
         self._status_q: queue.Queue = queue.Queue(QUEUE_LEN)
         self._next_seq = 1                   # seq lệnh gửi đi: 1..255, không dùng 0
         self._seq_lock = threading.Lock()
+        self._last_alive = float("-inf")     # mốc alive() cuối; -inf = chưa gọi lần nào
+        self._last_tx = float("-inf")        # mốc frame bằng chứng sống cuối đã ghi ra serial
         self._stopping = threading.Event()
         self._handlers: dict[int, StatusHandler] = {
-            **dict.fromkeys(_ACK_TEXT, _on_ack),
+            **dict.fromkeys(_ACK_TEXT, self._on_ack),
             **dict.fromkeys((s for s in Status if s.name.startswith("ERR_")), _on_error),
         }
+        self._handlers[Status.ACK_HEARTBEAT] = lambda m: log.debug(
+            "ACK_HEARTBEAT seq=%s (%u us)", _seq_str(m.seq), m.data)
         self._threads = [
             threading.Thread(target=fn, name=name, daemon=True)
             for name, fn in (("uartTxTask", self._tx_task),
                              ("uartRxTask", self._rx_task),
-                             ("statusTask", self._status_task))
+                             ("statusTask", self._status_task),
+                             ("linkTask", self._link_task))
         ]
 
     # ---- API ----
@@ -183,6 +207,14 @@ class UartProtocol:
         for t in self._threads:
             t.join(timeout=1.0)
         self._ser.close()
+
+    def _on_ack(self, msg: StatusMsg) -> None:
+        if msg.seq == SEQ_NONE:              # ACK của heartbeat
+            self._last_hb_ack = time.monotonic()
+            log.debug("%s heartbeat (%u us)", status_to_str(msg.id), msg.data)
+            return
+        log.info("%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id],
+                 msg.data, _seq_str(msg.seq))
 
     def send(self, command: int, data: int = 0) -> int:
         """Đưa lệnh vào hàng đợi TX.
@@ -210,11 +242,28 @@ class UartProtocol:
     def status_post(self, msg: StatusMsg) -> bool:
         return _put(self._status_q, msg)
 
+    def alive(self) -> None:
+        """Vòng điều khiển chính gọi sau mỗi vòng xử lý thật. Ngừng gọi > ALIVE_TIMEOUT_MS
+        thì heartbeat dừng và lệnh không còn được tính là bằng chứng sống."""
+        self._last_alive = time.monotonic()
+    
+    def _alive_fresh(self) -> bool:
+        return time.monotonic() - self._last_alive < _ALIVE_TIMEOUT
+
+    def _send_heartbeat(self) -> bool:
+        """Heartbeat luôn seq=SEQ_NONE: không tiêu thụ seq, không qua _seq_lock."""
+        return _put(self._tx_q, encode(Command.HEARTBEAT, 0, SEQ_NONE))
+
     # ---- tasks ----
     def _tx_task(self) -> None:
         for frame in iter(self._tx_q.get, _STOP):
-            if self._ser.write(frame):
-                log.info("Send successfully! seq=%u %s", frame[5], frame.hex(" ").upper())
+            if not self._ser.write(frame):
+                continue
+            cmd = frame[1]
+            if cmd in LIVENESS_COMMANDS and self._alive_fresh():
+                self._last_tx = time.monotonic()   # mốc lấy lúc ghi serial, không phải lúc send()
+            lvl = logging.DEBUG if cmd == Command.HEARTBEAT else logging.INFO
+            log.log(lvl, "Send successfully! seq=%u %s", frame[5], frame.hex(" ").upper())
 
     def _rx_task(self) -> None:
         while not self._stopping.is_set():
@@ -232,3 +281,16 @@ class UartProtocol:
                 handler(msg)
             except Exception:
                 log.exception("status handler 0x%02X failed", msg.id)
+
+    def _link_task(self) -> None:
+        last_hb = float("-inf")                    # mốc heartbeat vừa đưa vào hàng đợi
+        while not self._stopping.wait(_LINK_CHECK_PERIOD):
+            if not self._alive_fresh():
+                continue                           # vòng chính treo: không gửi gì
+            now = time.monotonic()
+            if now - max(self._last_tx, last_hb) < _HEARTBEAT_PERIOD:
+                continue                           # lệnh khác đang thay heartbeat
+            if self._send_heartbeat():
+                last_hb = now
+            else:
+                log.debug("Heartbeat not queued")  # hàng đợi đầy: thử lại sau 20 ms

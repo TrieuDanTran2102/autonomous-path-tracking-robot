@@ -30,6 +30,7 @@ PIP_PACKAGES=(
   requests
   numpy
   flask
+  pyserial
 )
 
 # ----------------------------- HÀM TIỆN ÍCH ----------------------------------
