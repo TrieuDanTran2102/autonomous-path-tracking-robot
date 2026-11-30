@@ -28,6 +28,9 @@ from autonomous_robot_pc.camera.pose_stream import (
     PoseStatus,
     PoseStream,
 )
+from autonomous_robot_pc.communication.connection_service import ConnectionService
+from autonomous_robot_pc.communication.http_client import PiError, PiReply
+from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import Waypoint
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
@@ -244,6 +247,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.setWindowTitle("Autonomous Robot | PC Dashboard")
         self.resize(1500, 840)
         self.setMinimumSize(1180, 690)
+        self.connection_service = ConnectionService(self)
         self._build_ui()
         self.frame_timer = QtCore.QTimer(self)
         self.frame_timer.setInterval(40)
@@ -270,14 +274,28 @@ class RobotApp(QtWidgets.QMainWindow):
         motor_state.setStyleSheet("color: #f5c518; font-weight: 700;")
         header_row.addWidget(title)
         header_row.addStretch()
+        self.pi_state = QtWidgets.QLabel("PI LINK: NOT TESTED")
+        self.pi_state.setStyleSheet("color: #8b97a6; font-weight: 700;")
         header_row.addWidget(self.camera_state)
+        header_row.addSpacing(20)
+        header_row.addWidget(self.pi_state)
         header_row.addSpacing(20)
         header_row.addWidget(motor_state)
         root.addWidget(header)
 
         body = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         body.setChildrenCollapsible(False)
-        body.addWidget(self._build_setup_panel())
+        self.setup_scroll = QtWidgets.QScrollArea()
+        self.setup_scroll.setWidgetResizable(True)
+        self.setup_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        setup_panel = self._build_setup_panel()
+        self.setup_scroll.setWidget(setup_panel)
+        self.setup_scroll.setMinimumWidth(
+            max(setup_panel.minimumWidth(), setup_panel.minimumSizeHint().width())
+            + self.setup_scroll.verticalScrollBar().sizeHint().width()
+            + 2 * self.setup_scroll.frameWidth()
+        )
+        body.addWidget(self.setup_scroll)
         body.addWidget(self._build_camera_panel())
         body.addWidget(self._build_motor_panel())
         body.setStretchFactor(0, 0)
@@ -297,6 +315,7 @@ class RobotApp(QtWidgets.QMainWindow):
         panel.setMinimumWidth(280)
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setSpacing(10)
+        layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
 
         camera_box = QtWidgets.QGroupBox("CAMERA")
         camera_layout = QtWidgets.QVBoxLayout(camera_box)
@@ -339,6 +358,11 @@ class RobotApp(QtWidgets.QMainWindow):
         demo_row.addWidget(self.jump_button)
         camera_layout.addLayout(demo_row)
         layout.addWidget(camera_box)
+
+        self.pi_link = ConnectionPanel(self.connection_service)
+        self.pi_link.link_state_changed.connect(self._on_pi_link_state)
+        self.pi_link.status_message.connect(self._set_status)
+        layout.addWidget(self.pi_link)
 
         calibration_box = QtWidgets.QGroupBox("FLOOR CALIBRATION")
         calibration_layout = QtWidgets.QVBoxLayout(calibration_box)
@@ -418,6 +442,16 @@ class RobotApp(QtWidgets.QMainWindow):
             button.clicked.connect(callback)
             row.addWidget(button)
         path_layout.addLayout(row)
+        self.send_mission_button = QtWidgets.QPushButton("Send mission")
+        self.send_mission_button.clicked.connect(self.send_mission)
+        path_layout.addWidget(self.send_mission_button)
+        self.mission_status = QtWidgets.QLabel()
+        self.mission_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.mission_status.setWordWrap(True)
+        self.mission_status.setObjectName("muted")
+        path_layout.addWidget(self.mission_status)
+        self.connection_service.busy_changed.connect(self._set_mission_busy)
+        self.connection_service.finished.connect(self._on_mission_finished)
         layout.addWidget(path_box, 1)
         return panel
 
@@ -516,6 +550,11 @@ class RobotApp(QtWidgets.QMainWindow):
 
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)
+
+    def _on_pi_link_state(self, level: str, text: str) -> None:
+        color = {"ok": "#2ecc71", "warn": "#f5c518"}.get(level, "#e5484d")
+        self.pi_state.setText(f"PI LINK: {text}")
+        self.pi_state.setStyleSheet(f"color: {color}; font-weight: 700;")
 
     def open_camera(self) -> None:
         if self.camera_phase != "offline":
@@ -994,6 +1033,45 @@ class RobotApp(QtWidgets.QMainWindow):
             else:
                 self._set_status(f"Saved {len(self.waypoints)} waypoints to {path}")
 
+    def send_mission(self) -> None:
+        waypoints = self.waypoints.copy()
+        errors = validate_waypoints(waypoints)
+        if errors:
+            self.mission_status.setText(" ".join(errors))
+            return
+        host, token = self.pi_link.credentials()
+        if not host or not token.strip():
+            self.mission_status.setText("Enter the Raspberry Pi IP address and token in PI LINK.")
+            return
+        if self.connection_service.submit(
+            "mission", host, token, lambda client: client.send_mission(waypoints)
+        ):
+            self.mission_status.setText("Sending mission…")
+
+    def _set_mission_busy(self, busy: bool) -> None:
+        self.send_mission_button.setEnabled(not busy)
+
+    def _on_mission_finished(
+        self, operation: str, _host: str, reply: PiReply | None, error: PiError | None
+    ) -> None:
+        if operation != "mission":
+            return
+        if error is not None:
+            reason = {
+                "unauthorized": "Invalid or missing token",
+                "timeout": "Connection timed out",
+                "unreachable": "Cannot reach Raspberry Pi",
+                "bad_request": "Pi rejected the mission",
+                "bad_response": "Invalid reply from Pi",
+                "server_error": "Pi server error",
+                "bad_config": "Invalid connection settings",
+            }.get(error.kind, "Unexpected error")
+            detail = f" ({error.detail})" if error.detail else ""
+            self.mission_status.setText(f"Mission failed: {reason}{detail}")
+        else:
+            assert reply is not None
+            self.mission_status.setText("Mission accepted")
+
     def delete_waypoint(self) -> None:
         index = self.path_list.currentRow()
         if index < 0:
@@ -1012,6 +1090,7 @@ class RobotApp(QtWidgets.QMainWindow):
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
         self.frame_timer.stop()
         self.close_camera()
+        self.connection_service.shutdown()
         super().closeEvent(event)
 
 
