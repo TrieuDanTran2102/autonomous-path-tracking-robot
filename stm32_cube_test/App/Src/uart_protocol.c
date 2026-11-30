@@ -1,6 +1,7 @@
 #include "uart_protocol.h"
 // #include "status.h"
 #include "link_watchdog.h"
+#include "motor_cmd.h"
 
 extern UART_HandleTypeDef huart3;
 
@@ -12,7 +13,6 @@ extern osMessageQueueAttr_t messageQueue_attributes;
 static uint8_t uart_rx_buffer[UART_RXHBUFFER_SIZE]; // sizeof(uart_packet_t)
 static uart_packet_t packet;
 
-static uart_command_handler_t command_handlers[CMD_MAX_COMMANDS] = {NULL};
 
 void uart_protocol_init(void) { 
     DWT_Init();
@@ -142,34 +142,22 @@ static seq_result_t  track_seq(uint8_t seq) {
 }
 
 /* Điều phối lệnh theo trạng thái liên kết */
-static void dispatch_command(const uart_packet_t *p)
+static void dispatch_command(const uart_packet_t *p, uint32_t rx_cycles)
 {
-    switch (p->command) {
-    case CMD_IDLE:
-    case CMD_STOP:
-        break;                          /* luôn được cho qua */
+    uint8_t f = motor_cmd_flags(p->command);
 
-    case CMD_START:
-        if (link_get_state() == LINK_FAILSAFE) {
-            link_watchdog_on_start();   /* gọi hook exit TRƯỚC khi motor nhận START */
-        }
-        break;
-
-    case CMD_SET_SPEED:
-    case CMD_SET_DIRECTION:
-        if (link_get_state() == LINK_FAILSAFE) {
-            status_post_error(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, p->command, 0, p->seq);
-            return;                     /* vẫn đã ACK ở bước trước */
-        }
-        break;
-
-    default:
-        break;
+    if ((f & MCF_KNOWN) == 0U) {
+        status_post_error(SRC_MOTOR, ERR_MOTOR_INVALID_CMD, p->command, 0, p->seq);
+        return;
     }
+    if (f & MCF_EXIT_FAILSAFE) link_watchdog_on_start(); /* gọi hook exit trước khi lệnh khác tới motor */
+    if ((f & MCF_MOTION) == 0U) return; /* IDLE, START: chỉ tầng giao thức */
 
-    // if (p->command < CMD_MAX_COMMANDS && command_handlers[p->command] != NULL) {
-    //     command_handlers[p->command](p->data, p->seq);
-    // }
+    if ((f & MCF_BLOCK_FAILSAFE) && link_get_state() == LINK_FAILSAFE) {
+        status_post_error(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, p->command, 0, p->seq);
+        return;
+    }
+    (void)motor_cmd_post(p->command, p->data, p->seq, rx_cycles);
 }
 
 void uartTask_handle(void *argument)
@@ -195,52 +183,10 @@ void uartTask_handle(void *argument)
             link_watchdog_feed(link_now_ms());
 
             if (packet.command != CMD_HEARTBEAT && sr != SEQ_DUP) {
-            // push packet vao commandQueue
-                // Call execution function from table => Push into queue, uart countinue receiving new packet
-                // if (packet.command < CMD_MAX_COMMANDS && command_handlers[packet.command] != NULL) {
-                //     command_handlers[packet.command](packet.data, packet.seq);
-                // }  
-                dispatch_command(&packet);
+                dispatch_command(&packet, msg.timestamp);
             }
         }
     }
   }
   /* USER CODE END 5 */
 }
-
-// => Motor.c/Motor.h
-void uart_protocol_register_command_handler(uart_command_t command, uart_command_handler_t handler) {
-    if (command < CMD_MAX_COMMANDS) {command_handlers[command] = handler;}
-}
-
-
-/*
-In motor_control.c:
-
-#include "motor_control.h"
-#include "uart_protocol.h" // Nhìn thấy API của thư viện UART
-
-extern volatile uint32_t uart_rx_timestamp;
-
-// Các hàm xử lý thuộc CHÍNH CHỦ thư viện Motor
-void motor_handle_start(uint16_t data, uint8_t seq) {
-    uint32_t current_time = DWT_GetMicroseconds();
-
-    DEBUG_LOG_INFO("Motor Speed set to: %u | Latency from UART: %lu us", data, current_time - uart_rx_timestamp);
-
-    // Execute command...
-    // status_post_ack(SRC_MOTOR, ACK_MOTOR, ..., seq);
-}
-void motor_handle_stop(uint16_t data, uint8_t seq)  {
-    (void)data;
-    (void)seq;
-}
-void motor_handle_speed(uint16_t data, uint8_t seq) {}
-
-void motor_init(void) {
-    // Thư viện Motor tự đăng ký các hàm của mình vào bảng của UART
-    uart_register_callback(CMD_START, motor_handle_start);
-    uart_register_callback(CMD_STOP, motor_handle_stop);
-    uart_register_callback(CMD_SET_SPEED, motor_handle_speed);
-}
-*/

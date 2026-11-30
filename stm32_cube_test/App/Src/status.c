@@ -142,6 +142,15 @@ static void handle_evt_link_cmd_blocked(const status_event_t *ev) {
                       (unsigned int)ev->arg0, (unsigned int)ev->seq);
 }
 
+static void handle_motor_err(const status_event_t *ev) {
+    uart_packet_t packet;
+    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg1, ev->seq);
+    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
+    DEBUG_LOG_ERROR("%s - err=0x%02X cmd=0x%02X detail=%u seq=%u", src_name(ev->src),
+                    (unsigned int)ev->code, (unsigned int)ev->arg0,
+                    (unsigned int)ev->arg1, (unsigned int)ev->seq);
+}
+
 const status_handle_t status_handlers[] = {
     [ACK_UART]                   = handle_ack,
     [ERR_UART_BAD_HEADER]        = handle_uart_bad_header,
@@ -153,6 +162,8 @@ const status_handle_t status_handlers[] = {
     [ERR_UART_SEQ_BACK]          = handle_uart_seq_back,
 
     [ACK_MOTOR]                  = handle_ack,
+    [ERR_MOTOR_INVALID_CMD]      = handle_motor_err,
+    [ERR_MOTOR_CMD_QUEUE_FULL]   = handle_motor_err,
 
     [ACK_HEARTBEAT]              = handle_ack,
     [EVT_LINK_ACTIVE]            = handle_evt_link_active,
