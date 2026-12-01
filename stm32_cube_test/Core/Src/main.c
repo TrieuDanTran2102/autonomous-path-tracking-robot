@@ -26,6 +26,7 @@
 #include "debug_log.h"
 #include "system_error.h"
 #include "uart_protocol.h"
+#include "motor_cmd.h"
 
 #include "string.h"
 #include <stdio.h>
@@ -72,7 +73,7 @@ const osThreadAttr_t taskUart_attributes = {
 osThreadId_t taskMotorHandle;
 const osThreadAttr_t taskMotor_attributes = {
   .name = "taskMotor",
-  .stack_size = 128 * 4,
+  .stack_size = 512 * 8, //128 * 4
   .priority = (osPriority_t) osPriorityBelowNormal,
 };
 /* Definitions for taskStatus */
@@ -105,8 +106,7 @@ const osMessageQueueAttr_t statusQueue_attributes = {
   .name = "statusQueue"
 };
 /* USER CODE BEGIN PV */
-// uint8_t uart_rx_buffer[4];
-// uint8_t uart_tx_buffer[256];
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -130,16 +130,6 @@ void taskStatus_handle(void *argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-// void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-//   if (huart->Instance == USART3) {
-//     // Process the received data in uart_rx_buffer
-//     // uart_protocol_process();
-//     HAL_UART_Transmit(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer), 100);
-
-//     // Restart the DMA reception for the next data
-//     HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
-//   }
-// }
 
 /* USER CODE END 0 */
 
@@ -188,6 +178,7 @@ int main(void)
   app_init();
 
   status_init();
+  motor_cmd_init();
   uart_protocol_init();
   // HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
 
@@ -213,7 +204,7 @@ int main(void)
   // messageQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &messageQueue_attributes);
 
   /* creation of commandQueue */
-  commandQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &commandQueue_attributes);
+  // commandQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &commandQueue_attributes);
 
   /* creation of statusQueue */
   // statusQueueHandle = osMessageQueueNew (16, sizeof(uint16_t), &statusQueue_attributes);
@@ -227,10 +218,10 @@ int main(void)
   // taskUartHandle = osThreadNew(uartTask_handle, NULL, &taskUart_attributes);
 
   /* creation of taskMotor */
-  taskMotorHandle = osThreadNew(taskMotor_handle, NULL, &taskMotor_attributes);
+  // taskMotorHandle = osThreadNew(taskMotor_handle, NULL, &taskMotor_attributes);
 
   /* creation of taskStatus */
-  taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
+  // taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -756,16 +747,16 @@ static void MX_GPIO_Init(void)
 * @retval None
 */
 /* USER CODE END Header_taskMotor_handle */
-void taskMotor_handle(void *argument)
-{
-  /* USER CODE BEGIN taskMotor_handle */
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-  }
-  /* USER CODE END taskMotor_handle */
-}
+// void taskMotor_handle(void *argument)
+// {
+//   /* USER CODE BEGIN taskMotor_handle */
+//   /* Infinite loop */
+//   for(;;)
+//   {
+//     osDelay(1);
+//   }
+//   /* USER CODE END taskMotor_handle */
+// }
 
 /* USER CODE BEGIN Header_taskStatus_handle */
 /**

@@ -7,7 +7,7 @@
 - Hiệu chuẩn camera và phép biến đổi pixel → tọa độ sân thử.
 - Nhận ArUco gắn trên xe, xuất pose `(x, y, heading, timestamp)`.
 - Vẽ, kiểm tra, lưu và nạp waypoint dạng CSV.
-- Dự kiến trao đổi waypoint/lệnh cấp cao và pose/telemetry với Raspberry Pi 4 qua Wi-Fi; API chưa triển khai.
+- Kiểm tra kết nối Raspberry Pi và gửi waypoint qua HTTP. Hợp đồng nhận mission vẫn cần xác minh với Pi thật.
 - Nhận telemetry, hiển thị trạng thái và lưu log định lượng.
 
 ## Cài đặt và chạy từ thư mục gốc repository (PowerShell)
@@ -97,4 +97,27 @@ Khi không thấy marker, luồng xuất `MARKER_MISSING` với `pose=None`. N�
 
 Các con số này chỉ có ý nghĩa khi tọa độ thật được đo độc lập trên sân. Test tự động dùng lưới giả lập để kiểm tra phép tính, chưa thay thế phép đo trên phần cứng.
 
-Ô motor hiện hiển thị `No telemetry` vì phần nhận dữ liệu motor qua Pi chưa được triển khai. Các nút ARM, START, STOP đã có chỗ trên giao diện nhưng đang khóa. Chưa chốt API PC-Pi và UART Pi-STM32; ứng dụng Pi chưa có runtime, còn STM32 UART command path chưa hoàn chỉnh. Giao diện hiện chỉ phục vụ camera local và chuẩn bị quỹ đạo; chưa truyền pose, waypoint hoặc lệnh qua Wi-Fi. Xem [quyết định chuyển kiến trúc](../documents/architecture/raspberry_pi_migration.md) để phân biệt mã đang có với kiến trúc đích.
+Ô motor hiện hiển thị `No telemetry`. Các nút ARM, START, STOP đang khóa. Xem [quyết định chuyển kiến trúc](../documents/architecture/raspberry_pi_migration.md) để biết kiến trúc đích.
+
+## PI LINK và Send mission
+
+Nhập IP và token trong **PI LINK**. Biến môi trường `PI_API_TOKEN` điền sẵn token. Dashboard chỉ lưu IP. **Test connection** gửi `GET /v1/ping` trên cổng 8000 và hiển thị **CONNECTED** khi ping thành công. **Send text** gửi `POST /v1/echo` để kiểm tra token.
+
+Bấm **Send mission** trong **WAYPOINTS** để gửi danh sách điểm hiện tại sau khi chạy `validate_waypoints()`. Khi cửa sổ thấp, cuộn cột trái để tới danh sách và nút gửi. `gui.py` quản lý dashboard, `connection_panel.py` quản lý ô nhập và kết quả PI LINK, `communication/connection_service.py` chạy tác vụ nền dùng chung, và `communication/http_client.py` thực hiện HTTP, độc lập với Qt.
+
+### Hợp đồng PC đề xuất cho `POST /v1/mission`
+
+- Request đến cổng 8000 với `Authorization: Bearer <token>`, `Content-Type: application/json` và `X-Mission-SHA256: <sha256>`.
+- Body là đối tượng JSON có khóa `waypoints`. Mảng giữ thứ tự chạy, với ít nhất hai điểm. Mỗi điểm có `index` nguyên liên tiếp từ 0, `x_m` và `y_m` hữu hạn theo mét, và `target_speed_mps` hữu hạn, lớn hơn 0. Payload chỉ chứa waypoint.
+- PC dùng `json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")`. SHA-256 là chuỗi hex chữ thường 64 ký tự của **toàn bộ byte body gửi đi**, không BOM và không newline ở cuối. Pi băm byte body nhận được trước khi parse JSON. Header, URL và token nằm ngoài nội dung băm.
+- Pi phải xác thực token, kiểm tra hash và schema rồi lưu mission theo SHA-256. Việc kiểm tra và lưu theo khóa phải nguyên tử để các request trùng nhau cũng chỉ tạo một bản. Khi đã chấp nhận, kể cả lần gửi lại, trả HTTP 2xx và JSON `{"accepted":true,"sha256":"<sha256>"}`. PC chỉ báo thành công nếu `accepted` là boolean `true` và hash khớp.
+- Có thể trả HTTP 401 nếu token sai, 400 nếu hash sai, hoặc 422 nếu schema sai, kèm `{"error":"<ma_loi>"}`. Tiếp nhận mission chỉ lưu dữ liệu. Các thao tác điều khiển robot không thuộc endpoint này.
+
+Trong hiệu chuẩn PC, bốn góc được chọn theo thứ tự trái-trên `(0,H)`, phải-trên `(W,H)`, phải-dưới `(W,0)`, trái-dưới `(0,0)`. Trục +X hướng từ trái sang phải và +Y từ dưới lên trên theo quy ước chọn góc trên ảnh hiệu chuẩn. Cần chốt các mốc vật lý tương ứng trên sân và xác nhận hệ tọa độ mà bộ định vị phía Pi xuất ra. CSV phải dùng cùng hệ tọa độ vì file không chứa định danh hệ trục.
+
+Hợp đồng trên có test với server giả. Để tích hợp Pi thật, cần mã entry point hoặc file đăng ký route HTTP đang chạy, cấu hình dịch vụ đã che token, và file lưu mission nếu đã có. Dùng các file đó để xác nhận endpoint hiện hữu hoặc bổ sung route nhận mission trên Pi.
+
+```powershell
+python -m pip install '.[dev]'
+python -m pytest -q tests/test_pi_link.py tests/test_calibration_ui.py
+```

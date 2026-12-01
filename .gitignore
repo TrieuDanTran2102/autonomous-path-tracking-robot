@@ -52,3 +52,8 @@ test_data/runs/*
 .env.*
 config/*_local.yaml
 config/secrets*.yaml
+
+# Local development TODOs
+/stm32_cube_test/App/TODO.md
+/pc_software/TODO.md
+/RaspberryPi/TODO.md

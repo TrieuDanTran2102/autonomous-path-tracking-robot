@@ -35,15 +35,31 @@ _Static_assert(sizeof(uart_packet_t) == UART_RXHBUFFER_SIZE, "uart_packet_t phai
 
 typedef enum
 {
-    // COMMAND group (0x0_)
-    CMD_IDLE          = 0x00,
-    CMD_START         = 0x01,
-    CMD_STOP          = 0x02,
-    CMD_SET_SPEED     = 0x03,
-    CMD_SET_DIRECTION = 0x04,
-    //...
+    CMD_IDLE      = 0x00,
+    CMD_START     = 0x01,   /* chỉ thoát FAILSAFE, không đụng motor */
+    CMD_STOP      = 0x02,
+    /* 0x03, 0x04: để trống (cũ: SET_SPEED, SET_DIRECTION) */
+    CMD_HEARTBEAT = 0x05,
 
-    CMD_HEARTBEAT     = 0x05,
+    CMD_START_REAR_PAIR   = 0x40,
+    CMD_START_REAR_LEFT   = 0x41,
+    CMD_START_REAR_RIGHT  = 0x42,
+    CMD_START_FRONT_LEFT  = 0x43,
+    CMD_START_FRONT_RIGHT = 0x44,
+    CMD_START_LEFT_GROUP  = 0x45,
+    CMD_START_RIGHT_GROUP = 0x46,
+
+    CMD_FORWARD      = 0x50,
+    CMD_REVERSE      = 0x51,
+    CMD_TURN_LEFT    = 0x52,
+    CMD_TURN_RIGHT   = 0x53,
+    CMD_ROTATE_LEFT  = 0x54,
+    CMD_ROTATE_RIGHT = 0x55,
+
+    CMD_RAMP_STOP    = 0x60,
+    CMD_COAST        = 0x61,
+    CMD_BRAKE        = 0x62,
+
     CMD_MAX_COMMANDS
 } uart_command_t;
 
@@ -60,7 +76,5 @@ typedef void (*uart_command_handler_t)(uint16_t data, uint8_t seq); // => Motor.
 void uart_protocol_init(void);
 void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data, uint8_t seq);
 void uartTask_handle(void *argument);
-// => Motor.c/Motor.h
-void uart_protocol_register_command_handler(uart_command_t command, uart_command_handler_t handler);
 
 #endif
