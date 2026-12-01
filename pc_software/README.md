@@ -21,6 +21,12 @@ python -m autonomous_robot_pc.main --config ./config
 
 Nếu prompt đã có `(.venv)`, chỉ cần chạy hai lệnh cuối. `pyproject.toml` nằm trong `pc_software`, còn thư mục cấu hình nằm tại `config` ở gốc repository.
 
+### Camera USB mở trên web nhưng không mở trong ứng dụng
+
+Ứng dụng dùng OpenCV, nên chỉ số `Device` có thể khác thứ tự camera trong trình duyệt. Nếu `Device 0` cho hình camera laptop, hãy chọn `Device 1` để thử camera USB. Nếu hình vẫn không đúng, thử `Device 2`, `3`; nhận diện nguồn bằng hình hiển thị trong dashboard. Trên Windows, ứng dụng mặc định dùng backend `dshow` (DirectShow). Hãy đóng tab web hoặc ứng dụng khác đang phát hình camera trước khi bấm **Open camera**. Nếu không mở được với `dshow`, thử `msmf`. Chỉ thử lại sau khi nút **Open camera** bật lên; driver có thể cần vài giây để giải phóng lần mở trước.
+
+`Device` ban đầu lấy từ `camera.device_index` trong `config/camera.yaml`; bạn có thể sửa giá trị này để dùng làm mặc định ở lần chạy sau. Nếu đã mở được camera nhưng ứng dụng báo ngừng nhận frame, thử giảm `width_px`, `height_px`, `fps` trong cùng file xuống 640, 480, 15 rồi khởi động lại. Cần hiệu chuẩn lại mặt sàn sau khi thay độ phân giải ảnh.
+
 ## Nếu đang ở trong thư mục `pc_software`
 
 ```powershell
