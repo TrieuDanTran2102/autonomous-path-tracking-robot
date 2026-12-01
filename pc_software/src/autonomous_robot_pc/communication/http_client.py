@@ -10,11 +10,16 @@ import hashlib
 import ipaddress
 import json
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import requests
 
 from autonomous_robot_pc.models import Waypoint
+
+COMMANDS_ROUTE = "/v1/commands"
+ROBOT_COMMANDS = ("ARM", "START", "STOP")
+DEMO_PI_TOKEN = "abc123"
 
 CONNECT_TIMEOUT_S = 1.0  # thiết lập kết nối TCP
 READ_TIMEOUT_S = 1.5     # chờ Pi trả lời sau khi đã gửi yêu cầu
@@ -37,13 +42,7 @@ class PiError(Exception):
 class PiReply:
     data: dict
     latency_ms: float
-
-
-def _server_error_code(response: requests.Response) -> str:
-    try:
-        return str(response.json().get("error", ""))
-    except (ValueError, AttributeError):
-        return ""
+    status_code: int = 200
 
 
 class PiHttpClient:
@@ -57,6 +56,7 @@ class PiHttpClient:
         *,
         connect_timeout: float = CONNECT_TIMEOUT_S,
         read_timeout: float = READ_TIMEOUT_S,
+        transport: Callable[..., requests.Response] | None = None,
     ) -> None:
         host = host.strip()
         if not host or any(ch.isspace() or ch in "/\\@?#" for ch in host):
@@ -78,6 +78,7 @@ class PiHttpClient:
         self._session = requests.Session()
         # Pi nằm trong LAN: bỏ qua proxy hệ thống để khỏi bị chuyển hướng nhầm.
         self._session.trust_env = False
+        self._request = transport
 
     def __enter__(self) -> PiHttpClient:
         return self
@@ -88,10 +89,11 @@ class PiHttpClient:
     def close(self) -> None:
         self._session.close()
 
-    def _call(self, method: str, path: str, *, headers=None, **kwargs) -> PiReply:
+    def _call(self, method: str, path: str, *, headers=None, require_json=True, **kwargs) -> PiReply:
         started = time.perf_counter()
         try:
-            response = self._session.request(
+            request = self._session.request if self._request is None else self._request
+            response = request(
                 method, self._base + path,
                 headers={**self._headers, **(headers or {})}, timeout=self._timeout,
                 allow_redirects=False, **kwargs,
@@ -105,26 +107,32 @@ class PiHttpClient:
                 "unreachable",
                 "sai IP/cổng, khác mạng, server Pi chưa chạy hoặc tường lửa chặn",
             ) from exc
-        except requests.RequestException as exc:
-            raise PiError("unreachable", str(exc)) from exc
+        except requests.exceptions.InvalidHeader:
+            raise PiError("bad_config", "Invalid HTTP header") from None
+        except requests.RequestException:
+            raise PiError("unreachable", "HTTP request failed") from None
         latency_ms = (time.perf_counter() - started) * 1000.0
 
         code = response.status_code
         if code == 401:
-            raise PiError("unauthorized", "token sai hoặc thiếu")
+            raise PiError("unauthorized", "HTTP 401")
+        if code == 403:
+            raise PiError("forbidden", "HTTP 403")
         if code in (400, 409, 413, 422):
-            raise PiError("bad_request", f"HTTP {code} {_server_error_code(response)}".strip())
+            raise PiError("bad_request", f"HTTP {code}")
         if code >= 500:
             raise PiError("server_error", f"HTTP {code}")
         if not 200 <= code < 300:
             raise PiError("bad_response", f"HTTP {code}")
+        if not require_json:
+            return PiReply({}, latency_ms, code)
         try:
             data = response.json()
         except ValueError as exc:
             raise PiError("bad_response", "phản hồi không phải JSON") from exc
         if not isinstance(data, dict):
             raise PiError("bad_response", "JSON không phải đối tượng")
-        return PiReply(data, latency_ms)
+        return PiReply(data, latency_ms, code)
 
     def ping(self) -> PiReply:
         """GET /v1/ping: kiểm tra tầng mạng, server không đòi token."""
@@ -148,3 +156,35 @@ class PiHttpClient:
         if reply.data.get("accepted") is not True or reply.data.get("sha256") != digest:
             raise PiError("bad_response", "Missing acceptance or SHA-256 does not match mission")
         return reply
+
+    def send_command(self, command: str) -> PiReply:
+        if command not in ROBOT_COMMANDS:
+            raise PiError("bad_config", "Unknown robot command")
+        return self._call(
+            "POST", COMMANDS_ROUTE, json={"command": command}, require_json=False,
+        )
+
+
+class DemoPiTransport:
+    """Return simulated HTTP responses without opening a socket."""
+
+    ping_available = True
+    command_status_code = 202
+
+    def __call__(self, method, url, *, headers, **kwargs) -> requests.Response:
+        response = requests.Response()
+        response.status_code = 404
+        data = {}
+        if method == "GET" and url.endswith("/v1/ping"):
+            if not self.ping_available:
+                raise requests.ConnectionError("Demo Pi offline")
+            response.status_code, data = 200, {"ok": True}
+        elif headers.get("Authorization") != f"Bearer {DEMO_PI_TOKEN}":
+            response.status_code = 401
+        elif method == "POST" and url.endswith(COMMANDS_ROUTE):
+            response.status_code = self.command_status_code
+        elif method == "POST" and url.endswith("/v1/mission"):
+            response.status_code = 200
+            data = {"accepted": True, "sha256": hashlib.sha256(kwargs["data"]).hexdigest()}
+        response._content = json.dumps(data).encode("utf-8")
+        return response

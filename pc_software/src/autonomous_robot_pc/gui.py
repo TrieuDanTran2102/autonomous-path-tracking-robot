@@ -29,12 +29,23 @@ from autonomous_robot_pc.camera.pose_stream import (
     PoseStream,
 )
 from autonomous_robot_pc.communication.connection_service import ConnectionService
-from autonomous_robot_pc.communication.http_client import PiError, PiReply
+from autonomous_robot_pc.communication.http_client import (
+    DEMO_PI_TOKEN,
+    ROBOT_COMMANDS,
+    DemoPiTransport,
+    PiError,
+    PiReply,
+)
 from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import Waypoint
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
 from autonomous_robot_pc.path.path_validation import validate_waypoints
+
+_WRITE_AUTH_ERRORS = {
+    "unauthorized": "Pi từ chối token (HTTP 401)",
+    "forbidden": "Pi từ chối yêu cầu (HTTP 403)",
+}
 
 COLOR_BG = "#0b0d10"
 COLOR_PANEL = "#12161c"
@@ -146,6 +157,10 @@ class MotorCanvas(QtWidgets.QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setMinimumHeight(280)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(300, 280)
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802
         painter = QtGui.QPainter(self)
@@ -201,12 +216,13 @@ class RobotApp(QtWidgets.QMainWindow):
             int(settings["width_px"]),
             int(settings["height_px"]),
             int(settings.get("fps", 0)),
-            str(settings.get("backend", "dshow" if sys.platform == "win32" else "auto")).lower(),
         )
         self.camera_worker: CameraWorker | DemoCamera | None = None
         self.retiring_workers: list[CameraWorker] = []
         self.demo_source: DemoCamera | None = None
         self.demo_mode = False
+        self._real_pi_token: str | None = None
+        self.camera_source: str | None = None
         self._real_calibration: FloorCalibration | None = None
         self.camera_phase = "offline"
         self.camera_opened_at = 0.0
@@ -248,6 +264,14 @@ class RobotApp(QtWidgets.QMainWindow):
         self.resize(1500, 840)
         self.setMinimumSize(1180, 690)
         self.connection_service = ConnectionService(self)
+        self.mission_service = ConnectionService(self)
+        self._mission_busy = False
+        self.command_service = ConnectionService(self)
+        self._pi_connected = False
+        self._pi_link_generation = 0
+        self._motor_connected = False
+        self._pi_camera_connected = False
+        self._command_busy = False
         self._build_ui()
         self.frame_timer = QtCore.QTimer(self)
         self.frame_timer.setInterval(40)
@@ -270,8 +294,7 @@ class RobotApp(QtWidgets.QMainWindow):
         title.setObjectName("title")
         self.camera_state = QtWidgets.QLabel("CAMERA OFFLINE")
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
-        motor_state = QtWidgets.QLabel("MOTOR LINK: UNAVAILABLE")
-        motor_state.setStyleSheet("color: #f5c518; font-weight: 700;")
+        self.motor_state = QtWidgets.QLabel()
         header_row.addWidget(title)
         header_row.addStretch()
         self.pi_state = QtWidgets.QLabel("PI LINK: NOT TESTED")
@@ -280,7 +303,7 @@ class RobotApp(QtWidgets.QMainWindow):
         header_row.addSpacing(20)
         header_row.addWidget(self.pi_state)
         header_row.addSpacing(20)
-        header_row.addWidget(motor_state)
+        header_row.addWidget(self.motor_state)
         root.addWidget(header)
 
         body = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -297,7 +320,22 @@ class RobotApp(QtWidgets.QMainWindow):
         )
         body.addWidget(self.setup_scroll)
         body.addWidget(self._build_camera_panel())
-        body.addWidget(self._build_motor_panel())
+        motor_panel = self._build_motor_panel()
+        self.motor_scroll = QtWidgets.QScrollArea()
+        self.motor_scroll.setWidgetResizable(True)
+        self.motor_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.motor_scroll.setWidget(motor_panel)
+        # Include hidden demo controls in the width calculation so toggling demo
+        # does not push the content outside the viewport.
+        self.demo_links.show()
+        self.motor_scroll.setMinimumWidth(
+            max(motor_panel.minimumWidth(), motor_panel.minimumSizeHint().width())
+            + self.motor_scroll.verticalScrollBar().sizeHint().width()
+            + 2 * self.motor_scroll.frameWidth()
+        )
+        self.demo_links.hide()
+        body.addWidget(self.motor_scroll)
+        self._on_motor_link_state(None)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
         body.setStretchFactor(2, 0)
@@ -328,22 +366,6 @@ class RobotApp(QtWidgets.QMainWindow):
         camera_row.addWidget(self.open_button)
         camera_row.addWidget(close_button)
         camera_layout.addLayout(camera_row)
-        source_row = QtWidgets.QHBoxLayout()
-        source_row.addWidget(QtWidgets.QLabel("Device"))
-        self.camera_index = QtWidgets.QSpinBox()
-        self.camera_index.setRange(0, 20)
-        self.camera_index.setValue(self.camera_settings[0])
-        self.camera_index.setToolTip("OpenCV camera index; try 0, then 1 or 2 if needed")
-        source_row.addWidget(self.camera_index)
-        source_row.addWidget(QtWidgets.QLabel("Backend"))
-        self.camera_backend = QtWidgets.QComboBox()
-        self.camera_backend.addItems(
-            ["auto", "dshow", "msmf"] if sys.platform == "win32" else ["auto"]
-        )
-        self.camera_backend.setCurrentText(self.camera_settings[4])
-        self.camera_backend.setToolTip("On Windows, DirectShow (dshow) often works with USB cameras")
-        source_row.addWidget(self.camera_backend)
-        camera_layout.addLayout(source_row)
         demo_row = QtWidgets.QHBoxLayout()
         self.demo_button = QtWidgets.QPushButton("Start demo")
         self.demo_button.clicked.connect(self.start_demo)
@@ -362,6 +384,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pi_link = ConnectionPanel(self.connection_service)
         self.pi_link.link_state_changed.connect(self._on_pi_link_state)
         self.pi_link.status_message.connect(self._set_status)
+        self.pi_link.host_edit.textChanged.connect(self._on_pi_credentials_changed)
+        self.pi_link.token_edit.textChanged.connect(self._on_pi_credentials_changed)
         layout.addWidget(self.pi_link)
 
         calibration_box = QtWidgets.QGroupBox("FLOOR CALIBRATION")
@@ -443,6 +467,8 @@ class RobotApp(QtWidgets.QMainWindow):
             row.addWidget(button)
         path_layout.addLayout(row)
         self.send_mission_button = QtWidgets.QPushButton("Send mission")
+        self.send_mission_button.setEnabled(False)
+        self.send_mission_button.setToolTip("Requires PI LINK: CONNECTED.")
         self.send_mission_button.clicked.connect(self.send_mission)
         path_layout.addWidget(self.send_mission_button)
         self.mission_status = QtWidgets.QLabel()
@@ -450,8 +476,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.mission_status.setWordWrap(True)
         self.mission_status.setObjectName("muted")
         path_layout.addWidget(self.mission_status)
-        self.connection_service.busy_changed.connect(self._set_mission_busy)
-        self.connection_service.finished.connect(self._on_mission_finished)
+        self.mission_service.busy_changed.connect(self._set_mission_busy)
+        self.mission_service.finished.connect(self._on_mission_finished)
         layout.addWidget(path_box, 1)
         return panel
 
@@ -487,11 +513,12 @@ class RobotApp(QtWidgets.QMainWindow):
         panel.setObjectName("panel")
         panel.setMinimumWidth(285)
         layout = QtWidgets.QVBoxLayout(panel)
+        layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
         title = QtWidgets.QLabel("ROBOT MOTION  /  MOTORS")
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
         self.motor_canvas = MotorCanvas()
-        layout.addWidget(self.motor_canvas, 1)
+        layout.addWidget(self.motor_canvas)
         self.motor_pose = QtWidgets.QLabel("Camera pose: waiting for marker")
         self.motor_pose.setObjectName("muted")
         self.motor_pose.setWordWrap(True)
@@ -522,20 +549,46 @@ class RobotApp(QtWidgets.QMainWindow):
         controls = QtWidgets.QGroupBox("ROBOT COMMANDS")
         controls_layout = QtWidgets.QVBoxLayout(controls)
         buttons = QtWidgets.QHBoxLayout()
-        for name in ("ARM", "START", "STOP"):
+        self.robot_command_buttons: dict[str, QtWidgets.QPushButton] = {}
+        for name in ROBOT_COMMANDS:
             button = QtWidgets.QPushButton(name)
-            button.setEnabled(False)
+            self.robot_command_buttons[name] = button
+            button.clicked.connect(lambda checked=False, command=name: self._send_command(command))
             if name == "STOP":
                 button.setProperty("role", "danger")
             buttons.addWidget(button)
         controls_layout.addLayout(buttons)
-        note = QtWidgets.QLabel(
-            "Commands locked until the Pi 4/STM32 payload and safety checks are implemented."
-        )
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        controls_layout.addWidget(note)
+        self.command_status = QtWidgets.QLabel("Connect PI LINK and MOTOR LINK to send commands.")
+        self.command_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.command_status.setWordWrap(True)
+        controls_layout.addWidget(self.command_status)
+        self.command_service.busy_changed.connect(self._set_command_busy)
+        self.command_service.finished.connect(self._on_command_finished)
+        self.demo_links = QtWidgets.QGroupBox("DEMO PI")
+        demo_links_layout = QtWidgets.QVBoxLayout(self.demo_links)
+        self.demo_pi_up = QtWidgets.QCheckBox("Pi responds to Test connection")
+        self.demo_motor_up = QtWidgets.QCheckBox("STM32 heartbeat acknowledged")
+        self.demo_camera_up = QtWidgets.QCheckBox("Pi camera receiving frames")
+        for checkbox in (self.demo_motor_up, self.demo_camera_up):
+            checkbox.setToolTip("Select after Test connection reports CONNECTED.")
+        self.demo_pi_up.toggled.connect(self._set_demo_ping_available)
+        self.demo_motor_up.toggled.connect(self._on_motor_link_state)
+        self.demo_camera_up.toggled.connect(self._on_pi_camera_state)
+        for checkbox in (self.demo_pi_up, self.demo_motor_up, self.demo_camera_up):
+            demo_links_layout.addWidget(checkbox)
+        scenario_label = QtWidgets.QLabel("Kết quả HTTP mô phỏng")
+        self.demo_command_scenario = QtWidgets.QComboBox()
+        scenario_label.setBuddy(self.demo_command_scenario)
+        self.demo_command_scenario.addItem("Chấp nhận lệnh (202)", 202)
+        self.demo_command_scenario.addItem("Từ chối lệnh (403)", 403)
+        self.demo_command_scenario.addItem("Chưa có endpoint (404)", 404)
+        self.demo_command_scenario.currentIndexChanged.connect(self._set_demo_command_status)
+        demo_links_layout.addWidget(scenario_label)
+        demo_links_layout.addWidget(self.demo_command_scenario)
+        self.demo_links.hide()
+        controls_layout.addWidget(self.demo_links)
         layout.addWidget(controls)
+        layout.addStretch()
         return panel
 
     @staticmethod
@@ -555,6 +608,143 @@ class RobotApp(QtWidgets.QMainWindow):
         color = {"ok": "#2ecc71", "warn": "#f5c518"}.get(level, "#e5484d")
         self.pi_state.setText(f"PI LINK: {text}")
         self.pi_state.setStyleSheet(f"color: {color}; font-weight: 700;")
+        was_connected = self._pi_connected
+        self._pi_connected = level == "ok" and text == "CONNECTED"
+        self._update_mission_button()
+        if not self._pi_connected:
+            self._on_motor_link_state(False)
+            self._on_pi_camera_state(False)
+        elif not was_connected:
+            self._pi_link_generation += 1
+        # Selections made while disconnected are not replayed as new signals.
+        if not self._pi_connected or not was_connected:
+            self.demo_motor_up.setChecked(False)
+            self.demo_camera_up.setChecked(False)
+        self._update_robot_commands()
+
+    def _on_pi_credentials_changed(self) -> None:
+        if not self.demo_mode and self._pi_connected:
+            self._on_pi_link_state("warn", "NOT TESTED")
+
+    def _on_motor_link_state(
+        self, connected: bool | None, *, link_generation: int | None = None
+    ) -> None:
+        # Workspace logs ACK_HEARTBEAT (0x30) but does not publish link status.
+        # Pi must confirm a valid STM32 ACK_HEARTBEAT with SEQ_NONE (0) and expose
+        # that state before wiring this callback. HTTP ping and open UART are insufficient.
+        # Future asynchronous sources should pass the generation captured at dispatch.
+        if link_generation is not None and link_generation != self._pi_link_generation:
+            return
+        if connected and not self._pi_connected:
+            return
+        text, color = {
+            None: ("UNAVAILABLE", "#f5c518"),
+            False: ("DISCONNECTED", "#e5484d"),
+            True: ("CONNECTED", "#2ecc71"),
+        }[connected]
+        self.motor_state.setText(f"MOTOR LINK: {text}")
+        self.motor_state.setStyleSheet(f"color: {color}; font-weight: 700;")
+        self._motor_connected = connected is True
+        self._update_robot_commands()
+
+    def _update_robot_commands(self) -> None:
+        enabled = self._pi_connected and self._motor_connected and not self._command_busy
+        for button in self.robot_command_buttons.values():
+            button.setEnabled(enabled)
+
+    def _set_command_busy(self, busy: bool) -> None:
+        self._command_busy = busy
+        self.demo_command_scenario.setEnabled(not busy)
+        self._update_robot_commands()
+
+    def _send_command(self, command: str) -> None:
+        if not self._pi_connected or not self._motor_connected or self._command_busy:
+            return
+        credentials = self._write_credentials(self.command_status)
+        if credentials is None:
+            return
+        host, token = credentials
+        if self.command_service.submit(
+            command, host, token, lambda client: client.send_command(command)
+        ):
+            self.command_status.setText(f"Sending {command}…")
+
+    def _on_command_finished(
+        self, command: str, _host: str, reply: PiReply | None, error: PiError | None
+    ) -> None:
+        if error is None:
+            assert reply is not None
+            message = f"Pi accepted {command} (HTTP {reply.status_code})."
+        elif error.kind in _WRITE_AUTH_ERRORS:
+            message = f"{command}: {_WRITE_AUTH_ERRORS[error.kind]}."
+        elif error.detail == "HTTP 404":
+            message = f"{command}: Pi command endpoint unavailable (HTTP 404)."
+        else:
+            reason = {
+                "timeout": "request timed out",
+                "unreachable": "cannot reach Pi",
+                "bad_request": "Pi rejected the command",
+                "bad_response": "Pi rejected the command",
+                "server_error": "Pi server error",
+            }.get(error.kind, "request failed")
+            detail = f" ({error.detail})" if error.detail else ""
+            message = f"{command}: {reason}{detail}."
+        if self.demo_mode:
+            message = f"Simulated · {message}"
+        self.command_status.setText(message)
+
+    def _on_pi_camera_state(self, connected: bool, *, link_generation: int | None = None) -> None:
+        # Pi must report camera availability based on fresh frames from its camera.
+        if link_generation is not None and link_generation != self._pi_link_generation:
+            return
+        if connected and not self._pi_connected:
+            return
+        self._pi_camera_connected = connected
+        if self.camera_source != "PI CAMERA":
+            return
+        if connected:
+            self.camera_state.setText("PI CAMERA CONNECTED")
+            self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
+        else:
+            # Existing image actions require a live phase. The future frame source
+            # must restore that phase when it can actually display a new frame.
+            self.camera_phase = "offline"
+            self.camera_view.clear_frame()
+            self.camera_state.setText("PI CAMERA OFFLINE")
+            self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
+
+    def _set_demo_ping_available(self, checked: bool) -> None:
+        transport = self.connection_service.transport
+        if isinstance(transport, DemoPiTransport):
+            transport.ping_available = checked
+
+    def _set_demo_command_status(self, _index: int) -> None:
+        transport = self.command_service.transport
+        if isinstance(transport, DemoPiTransport):
+            transport.command_status_code = self.demo_command_scenario.currentData()
+
+    def _set_demo_pi(self, enabled: bool) -> None:
+        transport = DemoPiTransport() if enabled else None
+        if enabled:
+            self._real_pi_token = self.pi_link.token_edit.text()
+            self.pi_link.token_edit.setText(DEMO_PI_TOKEN)
+        elif self._real_pi_token is not None:
+            self.pi_link.token_edit.setText(self._real_pi_token)
+            self._real_pi_token = None
+        for service in (self.connection_service, self.mission_service, self.command_service):
+            service.transport = transport
+        self.pi_link.reset_result()
+        if self._mission_busy:
+            self.mission_status.clear()
+        self._on_pi_link_state("warn", "NOT TESTED")
+        self._on_motor_link_state(None)
+        self.command_status.setText(
+            "Demo commands use the simulated HTTP scenario below." if enabled
+            else "Connect PI LINK and MOTOR LINK to send commands."
+        )
+        self.demo_command_scenario.setCurrentIndex(0)
+        self.demo_links.setVisible(enabled)
+        self.demo_pi_up.setChecked(enabled)
 
     def open_camera(self) -> None:
         if self.camera_phase != "offline":
@@ -563,11 +753,8 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.retiring_workers:
             self._set_status("Camera driver is still releasing the previous attempt. Please wait.")
             return
-        index = self.camera_index.value()
-        backend = self.camera_backend.currentText()
-        self.camera_worker = CameraWorker(
-            index, *self.camera_settings[1:4], backend
-        )
+        self.camera_worker = CameraWorker(*self.camera_settings)
+        self.camera_source = "USB"
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
         self.pose_log_label.setText("POSE LOG  /  waiting for camera")
@@ -576,8 +763,6 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setText("CAMERA CONNECTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
         self.open_button.setEnabled(False)
-        self.camera_index.setEnabled(False)
-        self.camera_backend.setEnabled(False)
         self.demo_button.setEnabled(False)
         self._set_status("Opening camera…")
         self.camera_worker.start()
@@ -593,6 +778,8 @@ class RobotApp(QtWidgets.QMainWindow):
         )
         self.pose_estimator.calibration = self.calibration
         self.demo_mode = True
+        self._set_demo_pi(True)
+        self.camera_source = "DEMO"
         self.camera_worker = self.demo_source
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
@@ -635,6 +822,7 @@ class RobotApp(QtWidgets.QMainWindow):
             self._real_calibration = None
             self.demo_source = None
             self.demo_mode = False
+            self._set_demo_pi(False)
         self.hide_marker_checkbox.blockSignals(True)
         self.hide_marker_checkbox.setChecked(False)
         self.hide_marker_checkbox.blockSignals(False)
@@ -642,14 +830,13 @@ class RobotApp(QtWidgets.QMainWindow):
         self.jump_button.setEnabled(False)
         self.demo_button.setEnabled(True)
         self.camera_phase = "offline"
+        self.camera_source = None
         self.camera_view.clear_frame()
         self.camera_state.setText("CAMERA OFFLINE")
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
         self.open_button.setEnabled(not self.retiring_workers)
-        self.camera_index.setEnabled(True)
-        self.camera_backend.setEnabled(True)
         if was_active:
             now_ns = time.monotonic_ns()
             self._record_pose(
@@ -699,10 +886,7 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.camera_phase == "opening":
             if time.monotonic() - self.camera_opened_at > self.CAMERA_OPEN_TIMEOUT_S:
                 self.close_camera()
-                self._set_status(
-                    "Camera did not respond within 5 seconds. Close browser camera tabs, "
-                    "then try another Device or Backend."
-                )
+                self._set_status("Camera did not respond within 5 seconds. Check the connection.")
             return
         frame = worker.take_frame()
         if frame is not None:
@@ -1033,23 +1217,39 @@ class RobotApp(QtWidgets.QMainWindow):
             else:
                 self._set_status(f"Saved {len(self.waypoints)} waypoints to {path}")
 
+    def _write_credentials(self, status: QtWidgets.QLabel) -> tuple[str, str] | None:
+        host, token = self.pi_link.credentials()
+        if not token.strip():
+            status.setText("Nhập token Raspberry Pi")
+            return None
+        if not self.demo_mode and not host:
+            status.setText("Enter the Raspberry Pi IP address in PI LINK.")
+            return None
+        return host, token
+
     def send_mission(self) -> None:
+        if not self._pi_connected or self._mission_busy:
+            return
+        credentials = self._write_credentials(self.mission_status)
+        if credentials is None:
+            return
         waypoints = self.waypoints.copy()
         errors = validate_waypoints(waypoints)
         if errors:
             self.mission_status.setText(" ".join(errors))
             return
-        host, token = self.pi_link.credentials()
-        if not host or not token.strip():
-            self.mission_status.setText("Enter the Raspberry Pi IP address and token in PI LINK.")
-            return
-        if self.connection_service.submit(
+        host, token = credentials
+        if self.mission_service.submit(
             "mission", host, token, lambda client: client.send_mission(waypoints)
         ):
             self.mission_status.setText("Sending mission…")
 
     def _set_mission_busy(self, busy: bool) -> None:
-        self.send_mission_button.setEnabled(not busy)
+        self._mission_busy = busy
+        self._update_mission_button()
+
+    def _update_mission_button(self) -> None:
+        self.send_mission_button.setEnabled(self._pi_connected and not self._mission_busy)
 
     def _on_mission_finished(
         self, operation: str, _host: str, reply: PiReply | None, error: PiError | None
@@ -1057,8 +1257,10 @@ class RobotApp(QtWidgets.QMainWindow):
         if operation != "mission":
             return
         if error is not None:
+            if error.kind in _WRITE_AUTH_ERRORS:
+                self.mission_status.setText(_WRITE_AUTH_ERRORS[error.kind])
+                return
             reason = {
-                "unauthorized": "Invalid or missing token",
                 "timeout": "Connection timed out",
                 "unreachable": "Cannot reach Raspberry Pi",
                 "bad_request": "Pi rejected the mission",
@@ -1091,6 +1293,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.frame_timer.stop()
         self.close_camera()
         self.connection_service.shutdown()
+        self.mission_service.shutdown()
+        self.command_service.shutdown()
         super().closeEvent(event)
 
 

@@ -11,20 +11,20 @@ from autonomous_robot_pc.communication.connection_service import ConnectionServi
 from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient, PiReply
 
 TOKEN_ENV = "PI_API_TOKEN"
-MAX_TEXT_CHARS = 500  # server Pi giới hạn body 4096 byte
 
 _ERROR_TEXT = {
     "bad_config": "Cấu hình chưa hợp lệ",
     "unreachable": "Không kết nối được tới Pi",
     "timeout": "Hết thời gian chờ Pi",
     "unauthorized": "Pi từ chối token",
+    "forbidden": "Pi từ chối yêu cầu",
     "bad_request": "Pi từ chối dữ liệu gửi lên",
     "server_error": "Lỗi phía Pi",
     "bad_response": "Phản hồi của Pi không hợp lệ",
     "unexpected": "Lỗi không xác định",
 }
 # Mức hiển thị trên header: tới được Pi nhưng dùng chưa được -> "warn", còn lại "down".
-_WARN_KINDS = frozenset({"unauthorized", "bad_request", "server_error", "bad_response"})
+_WARN_KINDS = frozenset({"unauthorized", "forbidden", "bad_request", "server_error", "bad_response"})
 
 
 class ConnectionPanel(QtWidgets.QGroupBox):
@@ -50,15 +50,13 @@ class ConnectionPanel(QtWidgets.QGroupBox):
         self.token_edit = QtWidgets.QLineEdit(os.environ.get(TOKEN_ENV, ""))
         self.token_edit.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.token_edit.setPlaceholderText(f"Token (hoặc biến môi trường {TOKEN_ENV})")
+        self._credentials_revision = 0
+        self._ping_revision = 0
+        self.host_edit.textChanged.connect(self._credentials_changed)
+        self.token_edit.textChanged.connect(self._credentials_changed)
         self.test_button = QtWidgets.QPushButton("Test connection")
         self.test_button.setProperty("role", "primary")
         self.test_button.clicked.connect(self.test_connection)
-        self.text_edit = QtWidgets.QLineEdit()
-        self.text_edit.setMaxLength(MAX_TEXT_CHARS)
-        self.text_edit.setPlaceholderText("Text gửi thử")
-        self.text_edit.returnPressed.connect(self.send_text)
-        self.send_button = QtWidgets.QPushButton("Send text")
-        self.send_button.clicked.connect(self.send_text)
         self.result_label = QtWidgets.QLabel("Chưa kiểm tra")
         self.result_label.setObjectName("muted")
         self.result_label.setWordWrap(True)
@@ -72,41 +70,31 @@ class ConnectionPanel(QtWidgets.QGroupBox):
         credentials_row.addWidget(self.token_edit, 1)
         layout.addLayout(credentials_row)
         layout.addWidget(self.test_button)
-        text_row = QtWidgets.QHBoxLayout()
-        text_row.addWidget(self.text_edit, 1)
-        text_row.addWidget(self.send_button)
-        layout.addLayout(text_row)
         layout.addWidget(self.result_label)
 
     # ---- hành động từ UI ----
     def test_connection(self) -> None:
-        self._start("ping", "")
-
-    def send_text(self) -> None:
-        text = self.text_edit.text()
-        if not text.strip():
-            self._show("Nhập text cần gửi.")
+        host, token = self.credentials()
+        if not host and self._service.transport is None:
+            self._show("Enter the Raspberry Pi IP address.")
             return
-        self._start("echo", text)
+        if self._service.submit("ping", host, token, PiHttpClient.ping):
+            self._ping_revision = self._credentials_revision
+            self._show("Connecting...")
 
     def credentials(self) -> tuple[str, str]:
         return self.host_edit.text().strip(), self.token_edit.text()
 
-    def _start(self, op: str, text: str) -> None:
-        host, token = self.credentials()
-        if not host:
-            self._show("Enter the Raspberry Pi IP address.")
-            return
+    def reset_result(self) -> None:
+        self._show("Run Test connection.")
 
-        def request(client: PiHttpClient) -> PiReply:
-            return client.ping() if op == "ping" else client.echo(text)
-
-        if self._service.submit(op, host, token, request):
-            self._show("Connecting...")
+    def _credentials_changed(self) -> None:
+        self._credentials_revision += 1
+        if self._service.transport is None:
+            self._show("Connection settings changed. Test connection again.")
 
     def _set_busy(self, busy: bool) -> None:
         self.test_button.setEnabled(not busy)
-        self.send_button.setEnabled(not busy)
 
     def _show(self, message: str) -> None:
         self.result_label.setText(message)
@@ -116,7 +104,9 @@ class ConnectionPanel(QtWidgets.QGroupBox):
         self._settings.sync()  # ghi ngay, phòng khi ứng dụng bị tắt đột ngột
 
     def _on_finished(self, op: str, host: str, reply: PiReply | None, error: PiError | None) -> None:
-        if op not in ("ping", "echo"):
+        if op != "ping":
+            return
+        if self._service.transport is None and self._ping_revision != self._credentials_revision:
             return
         stamp = datetime.now().strftime("%H:%M:%S")
         if error is not None:
@@ -131,16 +121,9 @@ class ConnectionPanel(QtWidgets.QGroupBox):
                 self.link_state_changed.emit("down", "DOWN")
         else:
             assert reply is not None
-            if op == "ping":
-                message = (f"[{stamp}] Pi phản hồi ping · {reply.latency_ms:.0f} ms. "
-                           "Dùng Send text để thử cả token.")
-            else:
-                echoed = reply.data.get("echo", "")
-                message = (f"[{stamp}] Pi nhận được: {echoed!r} "
-                           f"({reply.data.get('len', len(echoed))} ký tự) · "
-                           f"{reply.latency_ms:.0f} ms")
-            self._save_address(host)
-            if op == "ping":
-                self.link_state_changed.emit("ok", "CONNECTED")
+            message = f"[{stamp}] Pi responded to ping ({reply.latency_ms:.0f} ms)."
+            if self._service.transport is None:
+                self._save_address(host)
+            self.link_state_changed.emit("ok", "CONNECTED")
         self._show(message)
         self.status_message.emit(message)
