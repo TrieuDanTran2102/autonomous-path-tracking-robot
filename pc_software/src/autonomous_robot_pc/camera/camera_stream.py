@@ -11,6 +11,13 @@ import cv2
 import numpy as np
 
 
+CAMERA_BACKENDS = {
+    "auto": cv2.CAP_ANY,
+    "dshow": cv2.CAP_DSHOW,
+    "msmf": cv2.CAP_MSMF,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class CapturedFrame:
     image: np.ndarray
@@ -20,21 +27,28 @@ class CapturedFrame:
 
 class CameraStream:
     def __init__(
-        self, device_index: int = 0, width: int = 0, height: int = 0, fps: int = 0
+        self, device_index: int = 0, width: int = 0, height: int = 0,
+        fps: int = 0, backend: str = "auto",
     ) -> None:
         self.device_index = device_index
         self.width = width
         self.height = height
         self.fps = fps
+        self.backend = backend.lower()
+        if self.backend not in CAMERA_BACKENDS:
+            raise ValueError(f"Unknown camera backend: {backend}")
         self.capture: cv2.VideoCapture | None = None
 
     def start(self) -> None:
         if self.capture is not None:
             return
-        capture = cv2.VideoCapture(self.device_index)
+        capture = cv2.VideoCapture(self.device_index, CAMERA_BACKENDS[self.backend])
         if not capture.isOpened():
             capture.release()
-            raise RuntimeError(f"Cannot open camera {self.device_index}")
+            raise RuntimeError(
+                f"Cannot open camera {self.device_index} with backend {self.backend}. "
+                "Check the camera index and close other apps using it."
+            )
         if self.width:
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         if self.height:
@@ -60,8 +74,11 @@ class CameraStream:
 class CameraWorker:
     """Keep potentially blocking camera driver calls off the Qt UI thread."""
 
-    def __init__(self, device_index: int, width: int, height: int, fps: int = 0) -> None:
-        self.stream = CameraStream(device_index, width, height, fps)
+    def __init__(
+        self, device_index: int, width: int, height: int,
+        fps: int = 0, backend: str = "auto",
+    ) -> None:
+        self.stream = CameraStream(device_index, width, height, fps, backend)
         self.events: SimpleQueue[tuple[str, str | None]] = SimpleQueue()
         self._stop = threading.Event()
         self._lock = threading.Lock()

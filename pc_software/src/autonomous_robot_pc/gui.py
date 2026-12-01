@@ -198,6 +198,7 @@ class RobotApp(QtWidgets.QMainWindow):
             int(settings["width_px"]),
             int(settings["height_px"]),
             int(settings.get("fps", 0)),
+            str(settings.get("backend", "dshow" if sys.platform == "win32" else "auto")).lower(),
         )
         self.camera_worker: CameraWorker | DemoCamera | None = None
         self.retiring_workers: list[CameraWorker] = []
@@ -308,6 +309,22 @@ class RobotApp(QtWidgets.QMainWindow):
         camera_row.addWidget(self.open_button)
         camera_row.addWidget(close_button)
         camera_layout.addLayout(camera_row)
+        source_row = QtWidgets.QHBoxLayout()
+        source_row.addWidget(QtWidgets.QLabel("Device"))
+        self.camera_index = QtWidgets.QSpinBox()
+        self.camera_index.setRange(0, 20)
+        self.camera_index.setValue(self.camera_settings[0])
+        self.camera_index.setToolTip("OpenCV camera index; try 0, then 1 or 2 if needed")
+        source_row.addWidget(self.camera_index)
+        source_row.addWidget(QtWidgets.QLabel("Backend"))
+        self.camera_backend = QtWidgets.QComboBox()
+        self.camera_backend.addItems(
+            ["auto", "dshow", "msmf"] if sys.platform == "win32" else ["auto"]
+        )
+        self.camera_backend.setCurrentText(self.camera_settings[4])
+        self.camera_backend.setToolTip("On Windows, DirectShow (dshow) often works with USB cameras")
+        source_row.addWidget(self.camera_backend)
+        camera_layout.addLayout(source_row)
         demo_row = QtWidgets.QHBoxLayout()
         self.demo_button = QtWidgets.QPushButton("Start demo")
         self.demo_button.clicked.connect(self.start_demo)
@@ -507,7 +524,11 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.retiring_workers:
             self._set_status("Camera driver is still releasing the previous attempt. Please wait.")
             return
-        self.camera_worker = CameraWorker(*self.camera_settings)
+        index = self.camera_index.value()
+        backend = self.camera_backend.currentText()
+        self.camera_worker = CameraWorker(
+            index, *self.camera_settings[1:4], backend
+        )
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
         self.pose_log_label.setText("POSE LOG  /  waiting for camera")
@@ -516,6 +537,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setText("CAMERA CONNECTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
         self.open_button.setEnabled(False)
+        self.camera_index.setEnabled(False)
+        self.camera_backend.setEnabled(False)
         self.demo_button.setEnabled(False)
         self._set_status("Opening camera…")
         self.camera_worker.start()
@@ -586,6 +609,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
         self.open_button.setEnabled(not self.retiring_workers)
+        self.camera_index.setEnabled(True)
+        self.camera_backend.setEnabled(True)
         if was_active:
             now_ns = time.monotonic_ns()
             self._record_pose(
@@ -635,7 +660,10 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.camera_phase == "opening":
             if time.monotonic() - self.camera_opened_at > self.CAMERA_OPEN_TIMEOUT_S:
                 self.close_camera()
-                self._set_status("Camera did not respond within 5 seconds. Check the connection.")
+                self._set_status(
+                    "Camera did not respond within 5 seconds. Close browser camera tabs, "
+                    "then try another Device or Backend."
+                )
             return
         frame = worker.take_frame()
         if frame is not None:
