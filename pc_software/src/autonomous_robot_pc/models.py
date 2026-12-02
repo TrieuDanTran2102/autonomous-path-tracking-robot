@@ -1,6 +1,29 @@
 """Shared data models used by PC modules."""
 
 from dataclasses import dataclass
+from typing import Literal, TypedDict
+
+
+class MotorTelemetrySample(TypedDict, total=False):
+    """Internal PC sample of signed wheel RPM. Missing keys or None mean no reading."""
+
+    FL: float | int | None
+    FR: float | int | None
+    RL: float | int | None
+    RR: float | int | None
+
+
+WheelCode = Literal["FL", "FR", "RL", "RR"]
+WHEEL_CODES: tuple[WheelCode, ...] = ("FL", "FR", "RL", "RR")
+
+
+@dataclass(frozen=True, slots=True)
+class MotorTelemetryReading:
+    """Parsed PC telemetry with a conservative local monotonic sample time."""
+
+    sample_id: int
+    sampled_at: float
+    rpm: MotorTelemetrySample
 
 
 @dataclass(frozen=True, slots=True)

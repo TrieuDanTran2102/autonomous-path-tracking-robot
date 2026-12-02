@@ -273,6 +273,46 @@ def test_panel_click_does_not_block_ui(qapp, panel, mock_http):
     assert mock_http.call_args.args == ("GET", "http://127.0.0.1:8000/v1/ping")
 
 
+def test_manual_ping_supersedes_pending_credentials(qapp, panel, mock_http):
+    import requests
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    states = []
+
+    def respond(method, url, **kwargs):
+        calls.append((method, url, kwargs["headers"], kwargs["timeout"]))
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"ok":true}'
+        return response
+
+    mock_http.side_effect = respond
+    panel.link_state_changed.connect(lambda *state: states.append(state))
+    panel.test_button.click()
+    try:
+        _wait_for(qapp, started.is_set)
+        assert not panel.ping_timer.isActive()
+        for host, token in (("192.0.2.1", "discarded"), ("192.0.2.2", "latest")):
+            panel.host_edit.setText(host)
+            panel.token_edit.setText(token)
+            panel.test_button.click()
+        assert len(calls) == 1
+        assert states == []
+    finally:
+        release.set()
+    _wait_idle(qapp, panel)
+    assert states == [("ok", "CONNECTED")]
+    assert calls[-1] == (
+        "GET", "http://192.0.2.2:8000/v1/ping", {"Authorization": "Bearer latest"}, (0.35, 0.65),
+    )
+    assert len(calls) == 2
+    assert panel.ping_timer.isActive()
+
+
 def test_panel_reports_wrong_token_and_unreachable(qapp, panel, mock_http):
     import requests
 
@@ -289,6 +329,24 @@ def test_panel_reports_wrong_token_and_unreachable(qapp, panel, mock_http):
     panel.test_button.click()
     _wait_idle(qapp, panel)
     assert states == [("warn", "AUTH FAILED"), ("down", "DOWN")]
+    assert not panel.ping_timer.isActive()
+
+
+@pytest.mark.parametrize(("status", "body"), [(404, b""), (200, b'{"ok":false}')])
+def test_bad_ping_contract_does_not_start_monitor(qapp, panel, mock_http, status, body):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    mock_http.side_effect = None
+    mock_http.return_value = response
+    states = []
+    panel.link_state_changed.connect(lambda *state: states.append(state))
+    panel.test_button.click()
+    _wait_idle(qapp, panel)
+    assert states == [("warn", "ERROR")]
+    assert not panel.ping_timer.isActive()
 
 def test_panel_remembers_address_but_not_token(qapp, panel, panel_settings, mock_http):
     from PySide6 import QtCore
@@ -427,17 +485,453 @@ def demo_dashboard(qapp, dashboard, monkeypatch):
     assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
     dashboard.demo_motor_up.setChecked(True)
     dashboard.demo_camera_up.setChecked(True)
+    _wait_for(qapp, lambda: dashboard._motor_connected)
     return dashboard
+
+
+@pytest.mark.parametrize("lost_link", ["pi", "motor"])
+def test_demo_motor_telemetry_clears_until_new_sample(qapp, demo_dashboard, lost_link):
+    dashboard = demo_dashboard
+    values = dashboard.motor_value_labels
+    notes = dashboard.motor_note_labels
+
+    def readings():
+        return {wheel: label.text() for wheel, label in values.items()}
+
+    empty = dict.fromkeys(("FL", "FR", "RL", "RR"), "—")
+    assert readings() == empty
+    dashboard.frame_timer.stop()
+    header = (dashboard.pi_state.text(), dashboard.motor_state.text(), dashboard.camera_state.text())
+    assert dashboard.telemetry_timer.isActive()
+    _wait_for(qapp, lambda: readings()["RR"] == "-35.2 rpm")
+    assert readings() == {"FL": "18 rpm", "FR": "-24 rpm", "RL": "36.5 rpm", "RR": "-35.2 rpm"}
+    selector = dashboard.demo_telemetry_scenario
+    selector.setCurrentIndex(selector.findData("zero"))
+    _wait_for(qapp, lambda: readings()["RR"] == "0 rpm")
+    assert readings() == {"FL": "19 rpm", "FR": "-25 rpm", "RL": "37.5 rpm", "RR": "0 rpm"}
+    assert notes["FL"].text() == notes["FR"].text() == ""
+    selector.setCurrentIndex(selector.findData("rear_only"))
+    _wait_for(qapp, lambda: readings()["FL"] == "—")
+    assert readings() == {**empty, "RL": "38.5 rpm", "RR": "-37.2 rpm"}
+    assert notes["FL"].text() == notes["FR"].text() == "No telemetry"
+    assert notes["RR"].text() == ""
+    assert (dashboard.pi_state.text(), dashboard.motor_state.text(),
+            dashboard.camera_state.text()) == header
+    assert all(control.isEnabled() for control in dashboard.robot_command_buttons.values())
+
+    generation = dashboard._pi_link_generation
+    if lost_link == "pi":
+        dashboard.demo_pi_up.setChecked(False)
+        dashboard.pi_link.test_button.click()
+        _wait_idle(qapp, dashboard.pi_link)
+        assert dashboard.pi_state.text() == "PI LINK: DOWN"
+    else:
+        dashboard.demo_motor_up.setChecked(False)
+        _wait_for(qapp, lambda: not dashboard._motor_connected)
+    assert readings() == empty
+    assert not dashboard.telemetry_timer.isActive()
+    dashboard._poll_motor_telemetry()
+    assert readings() == empty
+    assert all(label.text() == "No telemetry" for label in notes.values())
+
+    if lost_link == "pi":
+        dashboard.demo_pi_up.setChecked(True)
+        dashboard.pi_link.test_button.click()
+        _wait_idle(qapp, dashboard.pi_link)
+    dashboard.demo_motor_up.setChecked(True)
+    assert readings() == empty
+    if lost_link == "pi":
+        dashboard._on_motor_telemetry_received({"RL": 999}, generation)
+        assert readings() == empty
+    selector.setCurrentIndex(selector.findData("zero"))
+    _wait_for(qapp, lambda: readings()["RR"] == "0 rpm")
+    dashboard.close_camera()
+    assert readings() == empty
+
+
+def test_motor_telemetry_signal_is_queued_and_invalid_readings_clear(dashboard, qapp):
+    dashboard.frame_timer.stop()
+    dashboard._on_pi_link_state("ok", "CONNECTED")
+    dashboard._on_motor_link_state(True)
+    dashboard.telemetry_timer.stop()
+    generation = dashboard._pi_link_generation
+    values = dashboard.motor_value_labels
+    worker = threading.Thread(
+        target=dashboard.motor_telemetry_received.emit,
+        args=({"FL": 12, "FR": -2, "RL": 35, "RR": 0}, generation),
+    )
+    worker.start()
+    worker.join()
+    assert values["FL"].text() == "—"
+    _wait_for(qapp, lambda: values["FL"].text() == "12 rpm")
+    assert values["FR"].text() == "-2 rpm"
+    assert values["RR"].text() == "0 rpm"
+    dashboard._on_motor_telemetry_received(
+        {"FR": True, "RL": float("nan"), "RR": "invalid"}, generation
+    )
+    assert all(label.text() == "—" for label in values.values())
+    dashboard._on_motor_telemetry_received({"RR": float("inf")}, generation)
+    assert values["RR"].text() == "—"
+
+
+def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
+    qapp, dashboard, mock_http, monkeypatch,
+):
+    import requests
+
+    monkeypatch.setattr(dashboard.pi_link, "_save_address", lambda host: None)
+    payloads = iter((
+        {"sample_id": 10, "age_ms": 80, "wheel_rpm": {"RR": -4.5, "FL": 0, "RL": 12, "FR": -2}},
+        {"sample_id": 11, "age_ms": 80, "wheel_rpm": {"RR": 8, "FL": 1, "RL": 0}},
+        {"sample_id": 12, "age_ms": 80, "wheel_rpm": {"RR": -9, "RL": 3}},
+    ))
+
+    def respond(method, url, **kwargs):
+        assert method == "GET"
+        assert kwargs["headers"] == {"Authorization": f"Bearer {TOKEN}"}
+        if url.endswith("/v1/ping"):
+            data = {"ok": True}
+        elif url.endswith("/v1/status"):
+            data = {"motor_link": {"online": True, "heartbeat_ack_age_ms": 84}}
+        else:
+            data = next(payloads)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(data).encode("utf-8")
+        return response
+
+    mock_http.side_effect = respond
+    dashboard.pi_link.test_button.click()
+    _wait_idle(qapp, dashboard.pi_link)
+    assert not dashboard.demo_mode
+    assert dashboard.telemetry_service.transport is None
+    assert not dashboard.telemetry_timer.isActive()
+    _wait_for(qapp, lambda: dashboard._motor_connected)
+    assert dashboard.telemetry_timer.isActive()
+    values = dashboard.motor_value_labels
+    notes = dashboard.motor_note_labels
+    for expected in (
+        {"FL": "0 rpm", "FR": "-2 rpm", "RL": "12 rpm", "RR": "-4.5 rpm"},
+        {"FL": "1 rpm", "FR": "—", "RL": "0 rpm", "RR": "8 rpm"},
+        {"FL": "—", "FR": "—", "RL": "3 rpm", "RR": "-9 rpm"},
+    ):
+        _wait_for(qapp, lambda: values["RR"].text() == expected["RR"])
+        assert {wheel: label.text() for wheel, label in values.items()} == expected
+        assert {wheel: label.text() for wheel, label in notes.items()} == {
+            wheel: "No telemetry" if rpm == "—" else "" for wheel, rpm in expected.items()
+        }
+    dashboard.telemetry_timer.stop()
+    assert [call.args[1] for call in mock_http.call_args_list
+            if call.args[1].endswith("/v1/telemetry/motors")] == [
+        "http://127.0.0.1:8000/v1/telemetry/motors",
+    ] * 3
+
+
+def test_demo_timer_polls_and_updates_all_four_wheels(qapp, demo_dashboard):
+    dashboard = demo_dashboard
+    dashboard.frame_timer.stop()
+    service = dashboard.telemetry_service
+    transport = service.transport
+    requests = []
+    displayed = []
+
+    def record(method, url, **kwargs):
+        requests.append((time.monotonic(), method, url))
+        return transport(method, url, **kwargs)
+
+    def capture(*_args):
+        displayed.append(tuple(label.text() for label in dashboard.motor_value_labels.values()))
+        if len(displayed) == 3:
+            dashboard.telemetry_timer.stop()
+
+    service.transport = record
+    service.finished.connect(capture)
+    assert dashboard.telemetry_timer.isActive()
+    assert dashboard.telemetry_timer.interval() == 500
+    _wait_for(qapp, lambda: len(displayed) == 3)
+    assert [(method, url) for _, method, url in requests] == [
+        ("GET", "http://127.0.0.1:8000/v1/telemetry/motors")
+    ] * 3
+    times = [started for started, _, _ in requests]
+    assert all(0.30 <= second - first <= 0.85 for first, second in zip(times, times[1:]))
+    assert displayed == [
+        ("18 rpm", "-24 rpm", "36.5 rpm", "-35.2 rpm"),
+        ("19 rpm", "-25 rpm", "37.5 rpm", "-36.2 rpm"),
+        ("20 rpm", "-26 rpm", "38.5 rpm", "-37.2 rpm"),
+    ]
+
+
+def test_telemetry_parser_validates_metadata_and_wheels():
+    from autonomous_robot_pc.communication.http_client import _parse_motor_telemetry
+
+    payload = {
+        "sample_id": 42, "age_ms": 80,
+        "wheel_rpm": {"FL": True, "RL": -35.2, "RR": 0},
+    }
+    reading = _parse_motor_telemetry(payload, 10.0)
+    assert reading.sample_id == 42
+    assert reading.sampled_at == pytest.approx(9.92)
+    assert reading.rpm == {"FL": None, "FR": None, "RL": -35.2, "RR": 0}
+    for invalid in ({"sample_id": True}, {"age_ms": float("inf")}, {"wheel_rpm": []}):
+        with pytest.raises(PiError, match="Invalid motor telemetry metadata"):
+            _parse_motor_telemetry({**payload, **invalid}, 10.0)
+
+
+def test_demo_telemetry_status_and_404_retry(qapp, demo_dashboard, monkeypatch):
+    import requests as http
+
+    dashboard = demo_dashboard
+    dashboard.frame_timer.stop()
+    status = dashboard.motor_telemetry_status
+    selector = dashboard.demo_telemetry_scenario
+    rr = dashboard.motor_value_labels["RR"]
+    transport_type = type(dashboard.telemetry_service.transport)
+    respond = transport_type.__call__
+    requests = []
+    reject_telemetry = False
+
+    def record(transport, method, url, **kwargs):
+        if url.endswith("/v1/telemetry/motors"):
+            requests.append((method, url, kwargs["headers"]))
+            if reject_telemetry:
+                response = http.Response()
+                response.status_code = 401
+                return response
+        return respond(transport, method, url, **kwargs)
+
+    monkeypatch.setattr(transport_type, "__call__", record)
+    _wait_for(qapp, lambda: rr.text() != "—")
+    selector.setCurrentIndex(selector.findData("empty"))
+    _wait_for(qapp, lambda: rr.text() == "—")
+    assert status.text() == ""
+    assert requests[0] == (
+        "GET", "http://127.0.0.1:8000/v1/telemetry/motors",
+        {"Authorization": "Bearer abc123"},
+    )
+    selector.setCurrentIndex(selector.findData("stale"))
+    _wait_for(qapp, lambda: status.text() == "Telemetry quá hạn")
+    selector.setCurrentIndex(selector.findData("unsupported"))
+    reject_telemetry = True
+    _wait_for(qapp, lambda: "HTTP 401" in status.text())
+    reject_telemetry = False
+    _wait_for(qapp, lambda: status.text() == "Telemetry chưa được hỗ trợ")
+    assert not dashboard.telemetry_timer.isActive()
+    count = len(requests)
+    selector.setCurrentIndex(selector.findData("normal"))
+    dashboard._poll_motor_telemetry()
+    assert len(requests) == count
+    assert not dashboard.telemetry_timer.isActive()
+    dashboard.pi_link.test_button.click()
+    _wait_idle(qapp, dashboard.pi_link)
+    _wait_for(qapp, lambda: rr.text() != "—")
+    assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
+    assert dashboard.motor_state.text() == "MOTOR LINK: CONNECTED"
+    assert all(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+
+
+def test_duplicate_motor_sample_does_not_extend_expiry(qapp, demo_dashboard, monkeypatch):
+    import autonomous_robot_pc.gui as gui
+
+    dashboard = demo_dashboard
+    dashboard.frame_timer.stop()
+    monkeypatch.setattr(gui, "MOTOR_TELEMETRY_MAX_AGE_MS", 180)
+    transport = dashboard.telemetry_service.transport
+    monkeypatch.setattr(transport, "_motor_telemetry", lambda: (
+        200, {"sample_id": 1, "age_ms": 0, "wheel_rpm": {"RR": 15}}
+    ))
+    dashboard.telemetry_timer.setInterval(30)
+    _wait_for(qapp, lambda: dashboard.motor_value_labels["RR"].text() == "15 rpm")
+    _wait_for(qapp, lambda: dashboard.motor_telemetry_status.text() == "Telemetry quá hạn")
+    assert dashboard.motor_value_labels["RR"].text() == "—"
+
+
+@pytest.mark.parametrize("invalidate", ["motor", "pi", "host", "token", "exit"])
+def test_pending_telemetry_is_isolated_and_old_reply_is_discarded(
+    qapp, demo_dashboard, invalidate,
+):
+    dashboard = demo_dashboard
+    dashboard.waypoints = MISSION.copy()
+    service = dashboard.telemetry_service
+    transport = service.transport
+    started, release, idle = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def hold(method, url, **kwargs):
+        calls.append(url)
+        started.set()
+        assert release.wait(10)
+        return transport(method, url, **kwargs)
+
+    service.transport = hold
+    service.busy_changed.connect(lambda busy: None if busy else idle.set())
+    try:
+        _wait_for(qapp, started.is_set)
+        held_until = time.monotonic() + dashboard.telemetry_timer.interval() / 1000 + 0.2
+        dashboard.send_mission_button.click()
+        dashboard.robot_command_buttons["ARM"].click()
+        _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
+        _wait_for(qapp, lambda: "HTTP 202" in dashboard.command_status.text())
+        _wait_for(qapp, lambda: dashboard.camera_phase == "live")
+        frame = dashboard.camera_view.pixmap().cacheKey()
+        _wait_for(qapp, lambda: dashboard.camera_view.pixmap().cacheKey() != frame)
+        _wait_for(qapp, lambda: time.monotonic() >= held_until)
+        assert len(calls) == 1
+        assert not idle.is_set()
+        if invalidate == "motor":
+            dashboard.demo_motor_up.setChecked(False)
+            _wait_for(qapp, lambda: not dashboard._motor_connected)
+        elif invalidate == "pi":
+            dashboard.demo_pi_up.setChecked(False)
+            dashboard.pi_link.test_button.click()
+            _wait_idle(qapp, dashboard.pi_link)
+        elif invalidate == "host":
+            dashboard.pi_link.host_edit.setText("192.0.2.43")
+        elif invalidate == "token":
+            dashboard.pi_link.token_edit.setText("different")
+        else:
+            dashboard.close_camera()
+        if invalidate in {"motor", "pi", "exit"}:
+            assert not dashboard.telemetry_timer.isActive()
+        dashboard.telemetry_timer.stop()
+    finally:
+        release.set()
+    _wait_for(qapp, idle.is_set)
+    assert len(calls) == 1
+    assert all(label.text() == "—" for label in dashboard.motor_value_labels.values())
+
+
+def test_periodic_demo_ping_threshold_and_recovery(qapp, demo_dashboard, monkeypatch, caplog):
+    import logging
+    from unittest.mock import Mock
+
+    import autonomous_robot_pc.connection_panel as connection_panel
+
+    dashboard = demo_dashboard
+    panel = dashboard.pi_link
+    caplog.set_level(logging.INFO, logger=connection_panel.LOG.name)
+    monkeypatch.setattr(connection_panel, "PING_CONNECTED_MS", 120)
+    monkeypatch.setattr(connection_panel, "PING_RETRY_MS", 180)
+    reset = Mock(wraps=dashboard._on_motor_link_state)
+    monkeypatch.setattr(dashboard, "_on_motor_link_state", reset)
+    frame_source = dashboard.camera_source
+    panel.ping_timer.start(120)
+
+    dashboard.demo_pi_up.setChecked(False)
+    _wait_for(qapp, lambda: panel._failures == 2)
+    assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
+    assert reset.call_count == 0
+    dashboard.demo_pi_up.setChecked(True)
+    _wait_for(qapp, lambda: panel._failures == 0)
+    dashboard.demo_pi_up.setChecked(False)
+    _wait_for(qapp, lambda: dashboard.pi_state.text() == "PI LINK: DOWN")
+    assert panel._failures == 3
+    assert panel.ping_timer.interval() == 180
+    assert reset.call_count == 1
+    assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
+    assert not dashboard._pi_camera_connected
+    assert dashboard.camera_source == frame_source
+    assert not dashboard.telemetry_timer.isActive()
+    assert all(label.text() == "—" for label in dashboard.motor_value_labels.values())
+    assert not dashboard.send_mission_button.isEnabled()
+    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    _wait_for(qapp, lambda: panel._failures >= 4)
+    assert reset.call_count == 1
+
+    dashboard.demo_pi_up.setChecked(True)
+    _wait_for(qapp, lambda: dashboard.pi_state.text() == "PI LINK: CONNECTED")
+    assert panel.ping_timer.interval() == 120
+    assert not dashboard._motor_connected
+    assert not dashboard._pi_camera_connected
+    assert not dashboard.telemetry_timer.isActive()
+    assert dashboard.send_mission_button.isEnabled()
+    assert reset.call_count == 1
+    assert caplog.text.count("PI LINK down:") == 1
+    assert "PI LINK recovered:" in caplog.text
+    assert "abc123" not in caplog.text
+    assert "configured-real-token" not in caplog.text
+    assert "Bearer" not in caplog.text
+
+
+def test_periodic_ping_busy_is_independent_and_stale_on_demo_exit(qapp, demo_dashboard):
+    dashboard = demo_dashboard
+    dashboard.waypoints = MISSION.copy()
+    panel = dashboard.pi_link
+    service = dashboard.connection_service
+    transport = service.transport
+    started, release, idle = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def hold(method, url, **kwargs):
+        calls.append(url)
+        started.set()
+        assert release.wait(5)
+        return transport(method, url, **kwargs)
+
+    service.transport = hold
+    service.busy_changed.connect(lambda busy: None if busy else idle.set())
+    panel.ping_timer.start(80)
+    try:
+        _wait_for(qapp, started.is_set)
+        held_until = time.monotonic() + 0.25
+        dashboard.send_mission_button.click()
+        dashboard.robot_command_buttons["ARM"].click()
+        _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
+        _wait_for(qapp, lambda: "HTTP 202" in dashboard.command_status.text())
+        _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() == "18 rpm")
+        _wait_for(qapp, lambda: time.monotonic() >= held_until)
+        assert len(calls) == 1
+        assert panel._failures == 0
+        dashboard.close_camera()
+        assert not panel.ping_timer.isActive()
+    finally:
+        release.set()
+    _wait_for(qapp, idle.is_set)
+    assert dashboard.pi_state.text() == "PI LINK: NOT TESTED"
+    assert len(calls) == 1
+
+
+def test_pending_command_reports_unconfirmed_after_lost_pi(qapp, demo_dashboard):
+    dashboard = demo_dashboard
+    service = dashboard.command_service
+    transport = service.transport
+    started, release, idle = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def hold(method, url, **kwargs):
+        calls.append(url)
+        started.set()
+        assert release.wait(5)
+        return transport(method, url, **kwargs)
+
+    service.transport = hold
+    service.busy_changed.connect(lambda busy: None if busy else idle.set())
+    dashboard.robot_command_buttons["ARM"].click()
+    try:
+        _wait_for(qapp, started.is_set)
+        dashboard.demo_pi_up.setChecked(False)
+        dashboard.pi_link.test_button.click()
+        _wait_idle(qapp, dashboard.pi_link)
+        assert dashboard.command_status.text() == "Chưa xác nhận"
+        dashboard.demo_pi_up.setChecked(True)
+        dashboard.pi_link.test_button.click()
+        _wait_idle(qapp, dashboard.pi_link)
+    finally:
+        release.set()
+    _wait_for(qapp, idle.is_set)
+    assert dashboard.command_status.text() == "Chưa xác nhận"
+    assert len(calls) == 1
 
 
 def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     dashboard = demo_dashboard
     dashboard.demo_motor_up.setChecked(False)
+    _wait_for(qapp, lambda: not dashboard._motor_connected)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
     assert dashboard._pi_camera_connected
     assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
     dashboard.demo_motor_up.setChecked(True)
     dashboard.demo_camera_up.setChecked(False)
+    _wait_for(qapp, lambda: dashboard._motor_connected)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
     assert dashboard.motor_state.text() == "MOTOR LINK: CONNECTED"
     assert all(button.isEnabled() for button in dashboard.robot_command_buttons.values())
@@ -472,9 +966,83 @@ def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     assert not dashboard.demo_camera_up.isChecked()
     dashboard.demo_motor_up.setChecked(True)
     dashboard.demo_camera_up.setChecked(True)
+    _wait_for(qapp, lambda: dashboard._motor_connected)
     assert dashboard.motor_state.text() == "MOTOR LINK: CONNECTED"
     assert dashboard._pi_camera_connected
     assert all(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+
+
+def test_status_unauthorized_revokes_motor_with_ping_still_running(qapp, demo_dashboard):
+    dashboard = demo_dashboard
+    panel = dashboard.pi_link
+    dashboard.pi_link.token_edit.setText("wrong")
+    panel.test_button.click()
+    _wait_idle(qapp, panel)
+    dashboard._poll_motor_status()
+    _wait_for(qapp, lambda: not dashboard._motor_connected, timeout_s=1)
+    assert panel.ping_timer.isActive()
+    assert dashboard._pi_connected
+    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    dashboard.pi_link.token_edit.setText(TOKEN)
+    panel.test_button.click()
+    _wait_idle(qapp, panel)
+    _wait_for(qapp, lambda: dashboard._motor_connected)
+
+
+def test_status_hang_expires_without_blocking_other_work_and_old_reply_is_discarded(
+    qapp, demo_dashboard,
+):
+    dashboard = demo_dashboard
+    dashboard.waypoints = MISSION.copy()
+    panel = dashboard.pi_link
+    service = dashboard.motor_status_service
+    demo = service.transport
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def hold(method, url, **kwargs):
+        calls.append(url)
+        reply = demo(method, url, **kwargs)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+        return reply
+
+    service.transport = hold
+    service.finished.connect(lambda *_: finished.set())
+    try:
+        _wait_for(qapp, started.is_set)
+        panel.test_button.click()
+        _wait_idle(qapp, panel)
+        dashboard.send_mission_button.click()
+        dashboard.robot_command_buttons["ARM"].click()
+        _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
+        _wait_for(qapp, lambda: "HTTP 202" in dashboard.command_status.text())
+        _wait_for(qapp, lambda: dashboard.camera_phase == "live")
+        frame = dashboard.camera_view.pixmap().cacheKey()
+        _wait_for(qapp, lambda: dashboard.camera_view.pixmap().cacheKey() != frame)
+        _wait_for(qapp, lambda: not dashboard._motor_connected, timeout_s=3)
+        assert calls == ["http://127.0.0.1:8000/v1/status"]
+        assert dashboard._pi_connected
+
+        dashboard.demo_pi_up.setChecked(False)
+        panel.test_button.click()
+        _wait_idle(qapp, panel)
+        assert not dashboard.motor_status_timer.isActive()
+        dashboard.demo_pi_up.setChecked(True)
+        panel.test_button.click()
+        _wait_idle(qapp, panel)
+        demo.motor_online = False
+        assert dashboard._pi_connected and not dashboard._motor_connected
+    finally:
+        release.set()
+    _wait_for(qapp, finished.is_set)
+    assert not dashboard._motor_connected
+    demo.motor_online = True
+    _wait_for(qapp, lambda: dashboard._motor_connected)
+    dashboard.close()
+    assert not dashboard.motor_status_timer.isActive()
+    assert not dashboard.motor_status_expiry.isActive()
 
 
 def test_demo_mission_requires_pi_link(qapp, demo_dashboard, monkeypatch):
@@ -512,6 +1080,8 @@ def test_demo_command_http_contract(qapp, demo_dashboard, monkeypatch):
     calls = []
 
     def record(transport, method, url, **kwargs):
+        if method != "POST":
+            return respond(transport, method, url, **kwargs)
         calls.append((method, url, kwargs["headers"], kwargs["json"]))
         if len(calls) == 6:
             raise requests.ReadTimeout()
@@ -545,6 +1115,8 @@ def test_demo_command_http_contract(qapp, demo_dashboard, monkeypatch):
 
 def test_demo_write_token_validation_and_restore(qapp, demo_dashboard, monkeypatch):
     dashboard = demo_dashboard
+    dashboard.motor_status_timer.stop()
+    dashboard.motor_status_expiry.stop()
     dashboard.waypoints = MISSION.copy()
     token_edit = dashboard.pi_link.token_edit
     arm = dashboard.robot_command_buttons["ARM"]
@@ -634,6 +1206,7 @@ def test_motor_column_scrolls_without_clipping(qapp, demo_dashboard):
                     widgets += [
                         dashboard.demo_pi_up, dashboard.demo_motor_up,
                         dashboard.demo_camera_up, dashboard.demo_command_scenario,
+                        dashboard.demo_telemetry_scenario,
                     ]
                 previous_bottom = -1
                 for widget in widgets:

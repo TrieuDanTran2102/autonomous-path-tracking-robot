@@ -9,15 +9,22 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import math
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import requests
 
-from autonomous_robot_pc.models import Waypoint
+from autonomous_robot_pc.models import (
+    WHEEL_CODES,
+    MotorTelemetryReading,
+    MotorTelemetrySample,
+    Waypoint,
+)
 
 COMMANDS_ROUTE = "/v1/commands"
+MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
 ROBOT_COMMANDS = ("ARM", "START", "STOP")
 DEMO_PI_TOKEN = "abc123"
 
@@ -43,6 +50,34 @@ class PiReply:
     data: dict
     latency_ms: float
     status_code: int = 200
+
+
+@dataclass(frozen=True)
+class MotorTelemetryReply(PiReply):
+    reading: MotorTelemetryReading | None = None
+
+
+def _finite_number(value: object) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _parse_motor_telemetry(data: dict, requested_at: float) -> MotorTelemetryReading:
+    sample_id = data.get("sample_id")
+    age_ms = _finite_number(data.get("age_ms"))
+    wheels = data.get("wheel_rpm")
+    if type(sample_id) is not int or age_ms is None or age_ms < 0 or not isinstance(wheels, dict):
+        raise PiError("bad_response", "Invalid motor telemetry metadata")
+    rpm: MotorTelemetrySample = {}
+    for code in WHEEL_CODES:
+        rpm[code] = _finite_number(wheels.get(code))
+    # Count the full GET duration toward freshness because one-way delay is unknown.
+    return MotorTelemetryReading(sample_id, requested_at - age_ms / 1000, rpm)
 
 
 class PiHttpClient:
@@ -89,13 +124,16 @@ class PiHttpClient:
     def close(self) -> None:
         self._session.close()
 
-    def _call(self, method: str, path: str, *, headers=None, require_json=True, **kwargs) -> PiReply:
+    def _call(
+        self, method: str, path: str, *, headers=None, require_json=True, allow_empty=False,
+        timeout: tuple[float, float] | None = None, **kwargs
+    ) -> PiReply:
         started = time.perf_counter()
         try:
             request = self._session.request if self._request is None else self._request
             response = request(
                 method, self._base + path,
-                headers={**self._headers, **(headers or {})}, timeout=self._timeout,
+                headers={**self._headers, **(headers or {})}, timeout=timeout or self._timeout,
                 allow_redirects=False, **kwargs,
             )
         except requests.ConnectTimeout as exc:
@@ -124,7 +162,7 @@ class PiHttpClient:
             raise PiError("server_error", f"HTTP {code}")
         if not 200 <= code < 300:
             raise PiError("bad_response", f"HTTP {code}")
-        if not require_json:
+        if not require_json or (allow_empty and code == 204):
             return PiReply({}, latency_ms, code)
         try:
             data = response.json()
@@ -134,13 +172,30 @@ class PiHttpClient:
             raise PiError("bad_response", "JSON không phải đối tượng")
         return PiReply(data, latency_ms, code)
 
-    def ping(self) -> PiReply:
+    def ping(self, *, timeout: tuple[float, float] | None = None) -> PiReply:
         """GET /v1/ping: kiểm tra tầng mạng, server không đòi token."""
-        return self._call("GET", "/v1/ping")
+        reply = self._call("GET", "/v1/ping", timeout=timeout)
+        if reply.status_code != 200:
+            raise PiError("bad_response", f"HTTP {reply.status_code}")
+        if reply.data.get("ok") is not True:
+            raise PiError("bad_response", "Invalid ping response")
+        return reply
 
     def echo(self, text: str) -> PiReply:
         """POST /v1/echo: Pi trả lại đúng text; kiểm tra cả token."""
         return self._call("POST", "/v1/echo", json={"text": text})
+
+    def read_status(self, *, timeout: tuple[float, float] | None = None) -> PiReply:
+        reply = self._call("GET", "/v1/status", timeout=timeout)
+        link = reply.data.get("motor_link")
+        if reply.status_code == 200 and isinstance(link, dict):
+            online = link.get("online")
+            age = link.get("heartbeat_ack_age_ms")
+            if type(online) is bool and "heartbeat_ack_age_ms" in link and (
+                (type(age) is int and age >= 0) or (age is None and not online)
+            ):
+                return reply
+        raise PiError("bad_response", "Invalid motor link status")
 
     def send_mission(self, waypoints: list[Waypoint]) -> PiReply:
         body = json.dumps(
@@ -164,12 +219,46 @@ class PiHttpClient:
             "POST", COMMANDS_ROUTE, json={"command": command}, require_json=False,
         )
 
+    def read_motor_telemetry(self) -> MotorTelemetryReply:
+        requested_at = time.monotonic()
+        reply = self._call("GET", MOTOR_TELEMETRY_ROUTE, allow_empty=True)
+        if reply.status_code == 204:
+            return MotorTelemetryReply({}, reply.latency_ms, 204)
+        if reply.status_code != 200:
+            raise PiError("bad_response", f"HTTP {reply.status_code}")
+        reading = _parse_motor_telemetry(reply.data, requested_at)
+        return MotorTelemetryReply({}, reply.latency_ms, 200, reading)
+
 
 class DemoPiTransport:
     """Return simulated HTTP responses without opening a socket."""
 
     ping_available = True
+    motor_online = False
     command_status_code = 202
+    telemetry_scenario = "normal"
+
+    def __init__(self) -> None:
+        self._telemetry_id = 0
+
+    def _motor_telemetry(self) -> tuple[int, dict]:
+        scenario = self.telemetry_scenario
+        if scenario == "empty":
+            return 204, {}
+        if scenario == "unsupported":
+            return 404, {}
+        self._telemetry_id += 1
+        step = (self._telemetry_id - 1) % 20
+        return 200, {
+            "sample_id": self._telemetry_id,
+            "age_ms": 3000 if scenario == "stale" else 80,
+            "wheel_rpm": {
+                "FL": None if scenario == "rear_only" else 18 + step,
+                "FR": None if scenario == "rear_only" else -24 - step,
+                "RL": 36.5 + step,
+                "RR": 0 if scenario == "zero" else -35.2 - step,
+            },
+        }
 
     def __call__(self, method, url, *, headers, **kwargs) -> requests.Response:
         response = requests.Response()
@@ -181,10 +270,20 @@ class DemoPiTransport:
             response.status_code, data = 200, {"ok": True}
         elif headers.get("Authorization") != f"Bearer {DEMO_PI_TOKEN}":
             response.status_code = 401
+        elif method == "GET" and url.endswith("/v1/status"):
+            if not self.ping_available:
+                raise requests.ConnectionError("Demo Pi offline")
+            data = {"motor_link": {
+                "online": self.motor_online,
+                "heartbeat_ack_age_ms": 84 if self.motor_online else None,
+            }}
+            response.status_code = 200
+        elif method == "GET" and url.endswith(MOTOR_TELEMETRY_ROUTE):
+            response.status_code, data = self._motor_telemetry()
         elif method == "POST" and url.endswith(COMMANDS_ROUTE):
             response.status_code = self.command_status_code
         elif method == "POST" and url.endswith("/v1/mission"):
             response.status_code = 200
             data = {"accepted": True, "sha256": hashlib.sha256(kwargs["data"]).hexdigest()}
-        response._content = json.dumps(data).encode("utf-8")
+        response._content = b"" if response.status_code == 204 else json.dumps(data).encode("utf-8")
         return response
