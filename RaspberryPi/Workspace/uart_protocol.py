@@ -12,6 +12,8 @@ from typing import Callable, Iterator, NamedTuple
 
 import serial  # type: ignore # pip install pyserial
 
+from heartbeat_state import HEARTBEAT_PERIOD_MS, HeartbeatState
+
 log = logging.getLogger("uart")
 
 BAUD = 115200
@@ -20,7 +22,6 @@ QUEUE_LEN = 16
 SEQ_NONE = 0  # status không trả lời lệnh nào
 
 # ---- cấu hình Heartbeat (đơn vị ms, chỉnh ở đây) ----
-HEARTBEAT_PERIOD_MS = 100    # im lặng từ ngần này thì chèn heartbeat
 LINK_CHECK_PERIOD_MS = 20    # chu kỳ thức dậy của linkTask
 ALIVE_TIMEOUT_MS = 300       # alive() cũ hơn ngần này thì coi vòng chính đã treo
 
@@ -33,7 +34,6 @@ _PACKET = struct.Struct("<BBBHBBB")  # header, command, data_length, data, seq, 
 _BODY = struct.Struct("<BBHB")       # vùng tính CRC: command, data_length, data, seq
 PACKET_SIZE = _PACKET.size           # 8
 assert PACKET_SIZE == 8
-_STOP = object()                     # sentinel để dừng task đọc queue
 
 
 class Command(IntEnum):
@@ -171,7 +171,7 @@ def _put(q: queue.Queue, item) -> bool:
 
 class UartProtocol:
     def __init__(self, port: str = "/dev/serial0", baudrate: int = BAUD) -> None:
-        self._ser = serial.Serial(port, baudrate, timeout=0.02)
+        self._ser = serial.Serial(port, baudrate, timeout=0.02, write_timeout=0.1)
         self._parser = PacketParser()
         self._tx_q: queue.Queue = queue.Queue(QUEUE_LEN)
         self._status_q: queue.Queue = queue.Queue(QUEUE_LEN)
@@ -180,6 +180,7 @@ class UartProtocol:
         self._last_alive = float("-inf")     # mốc alive() cuối; -inf = chưa gọi lần nào
         self._last_tx = float("-inf")        # mốc frame bằng chứng sống cuối đã ghi ra serial
         self._stopping = threading.Event()
+        self._heartbeat_state = HeartbeatState()
         self._handlers: dict[int, StatusHandler] = {
             **dict.fromkeys(_ACK_TEXT, self._on_ack),
             **dict.fromkeys((s for s in Status if s.name.startswith("ERR_")), _on_error),
@@ -202,17 +203,14 @@ class UartProtocol:
 
     def __exit__(self, *exc) -> None:
         self._stopping.set()
-        self._tx_q.put(_STOP)
-        self._status_q.put(_STOP)
         for t in self._threads:
             t.join(timeout=1.0)
         self._ser.close()
 
+    def heartbeat_ack_age_ms(self) -> int | None:
+        return self._heartbeat_state.heartbeat_ack_age_ms()
+
     def _on_ack(self, msg: StatusMsg) -> None:
-        if msg.seq == SEQ_NONE:              # ACK của heartbeat
-            self._last_hb_ack = time.monotonic()
-            log.debug("%s heartbeat (%u us)", status_to_str(msg.id), msg.data)
-            return
         log.info("%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id],
                  msg.data, _seq_str(msg.seq))
 
@@ -256,8 +254,19 @@ class UartProtocol:
 
     # ---- tasks ----
     def _tx_task(self) -> None:
-        for frame in iter(self._tx_q.get, _STOP):
-            if not self._ser.write(frame):
+        while not self._stopping.is_set():
+            try:
+                frame = self._tx_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if self._stopping.is_set():
+                return
+            try:
+                written = self._ser.write(frame)
+            except serial.SerialException as exc:
+                log.warning("UART write failed: %s", exc)
+                continue
+            if written != len(frame):
                 continue
             cmd = frame[1]
             if cmd in LIVENESS_COMMANDS and self._alive_fresh():
@@ -267,12 +276,23 @@ class UartProtocol:
 
     def _rx_task(self) -> None:
         while not self._stopping.is_set():
-            for msg in self._parser.feed(self._ser.read(self._ser.in_waiting or 1)):
+            try:
+                chunk = self._ser.read(self._ser.in_waiting or 1)
+            except serial.SerialException as exc:
+                log.error("UART read failed: %s", exc)
+                return
+            for msg in self._parser.feed(chunk):
+                if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
+                    self._heartbeat_state.record_ack()
                 if not self.status_post(msg):
                     log.warning("Status queue full. Status dropped")
 
     def _status_task(self) -> None:
-        for msg in iter(self._status_q.get, _STOP):
+        while not self._stopping.is_set():
+            try:
+                msg = self._status_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
             if (handler := self._handlers.get(msg.id)) is None:
                 log.warning("Unknown status id=0x%02X data=%u seq=%s",
                             msg.id, msg.data, _seq_str(msg.seq))

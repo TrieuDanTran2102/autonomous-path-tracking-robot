@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # test_heartbeat_sim.py - Kiểm tra cơ chế heartbeat phía Raspberry Pi (uart_protocol.py)
-# bằng STM32 giả lập có watchdog (FakeStm32Watchdog). STM32 thật chưa có code heartbeat nên
-# watchdog được giả lập hoàn toàn trong file này.
+# bằng STM32 giả lập có watchdog và ACK_HEARTBEAT như firmware trong stm32_cube_test/App.
 #
 # Cách dùng: đặt cùng thư mục với uart_protocol.py và test_uart_sim.py, rồi chạy
 #            python test_heartbeat_sim.py            (thêm --verbose để xem log từng frame)
@@ -15,10 +14,10 @@ import threading
 import time
 import traceback
 
-import test_uart_sim as ts  # lưu ý: module này đọc --fast từ sys.argv lúc import
+import RaspberryPi.Workspace.test.test_uart_sim as ts  # lưu ý: module này đọc --fast từ sys.argv lúc import
 
 ts.SIM_BAUD = None  # không mô phỏng trễ truyền: STM32 giả lập trả lời tức thì, tránh sai lệch phép đo
-from test_uart_sim import BytePipe, Capture, FakeSerial, TagFormatter, build_frame, hexs, stm_crc8  # noqa: E402
+from RaspberryPi.Workspace.test.test_uart_sim import BytePipe, Capture, FakeSerial, TagFormatter, build_frame, hexs, stm_crc8  # noqa: E402
 
 import uart_protocol as up  # noqa: E402
 
@@ -84,7 +83,7 @@ class FakeStm32Watchdog(ts.FakeStm32):
             elif self.state == "FAILSAFE" and cmd == 0x01:  # chỉ START tường minh mới thoát FAILSAFE
                 self._set_state("ACTIVE")
         self.log.debug("OK  cmd=0x%02X data=%u seq=%u", cmd, data, seq)
-        self.reply(ts.ACK_UART, 500, seq)  # chỉ ACK_UART, kể cả với HEARTBEAT
+        self.reply(0x30 if cmd == 0x05 else ts.ACK_UART, 500, seq)
 
 
 # --------------------------------------------------------------------------- #
@@ -216,8 +215,6 @@ def case01() -> None:
 def case02() -> None:
     tlog.info("=== CA 2: alive() đều, không gửi lệnh -> heartbeat đều đặn ===")
     with Env() as e:
-        if hasattr(e.pi, "_next_seq"):
-            e.pi._next_seq = 250  # ép seq xoay vòng 255 -> 1 ngay trong ca này
         e.pump.start()
         time.sleep(1.0)
         fr, state, trans = list(e.stm.frames), e.stm.state, list(e.stm.transitions)
@@ -229,8 +226,8 @@ def case02() -> None:
         check("2b. mọi frame là HEARTBEAT (cmd=0x05), data=0, CRC đúng (STM32 không từ chối frame nào)",
               bool(fr) and all(f[1] == 0x05 and f[2] == 0 for f in fr) and e.stm.rejected == 0,
               f"{len(fr)} frame, rejected={e.stm.rejected}")
-        check("2c. seq tăng liên tục +1, xoay 255 -> 1", len(seqs) > 1 and chain_ok(seqs) and 1 in seqs and 255 in seqs,
-              str(seqs))
+        check("2c. heartbeat dùng seq=0, không tiêu thụ seq lệnh",
+              bool(seqs) and all(seq == 0 for seq in seqs) and e.pi._next_seq == 1, str(seqs))
         check("2d. trong 1 s có 8-11 heartbeat", 8 <= len(fr) <= 11, f"{len(fr)} heartbeat")
         check("2e. STM32 giả lập ACTIVE, không vào FAILSAFE",
               state == "ACTIVE" and all(s != "FAILSAFE" for _, s in trans), f"state={state}, trans={[s for _, s in trans]}")
@@ -315,10 +312,10 @@ def case06() -> None:
 
 
 def case07() -> None:
-    tlog.info("=== CA 7: seq dùng chung giữa heartbeat và lệnh thường ===")
+    tlog.info("=== CA 7: heartbeat xen kẽ và giữ chuỗi seq của lệnh thường ===")
     with Env() as e:
         if hasattr(e.pi, "_next_seq"):
-            e.pi._next_seq = 250
+            e.pi._next_seq = 253
         e.pump.start()
         sent: list[int] = []
         for i in range(5):
@@ -326,10 +323,10 @@ def case07() -> None:
             time.sleep(0.3)
         time.sleep(0.2)
         fr = list(e.stm.frames)
-        seqs = [f[3] for f in fr]
         cmd_seqs = [f[3] for f in fr if f[1] == 0x03]
-        check("7a. seq trên dây liên tục (+1, xoay 255 -> 1), không trùng, không nhảy",
-              chain_ok(seqs) and len(set(seqs)) == len(seqs) and 255 in seqs and 1 in seqs, str(seqs))
+        check("7a. seq lệnh liên tục và xoay 255 -> 1, heartbeat luôn seq=0",
+              cmd_seqs == [253, 254, 255, 1, 2] and all(f[3] == 0 for f in fr if f[1] == 0x05),
+              str(cmd_seqs))
         check("7b. send() trả đúng seq của frame SET_SPEED tương ứng", cmd_seqs == sent and 0 not in sent,
               f"trả về={sent} trên dây={cmd_seqs}")
         check("7c. heartbeat thực sự xen kẽ giữa các lệnh thưa", len(hb_times(fr)) >= 8, f"{len(hb_times(fr))} heartbeat")
@@ -363,28 +360,29 @@ def case08() -> None:
         ts.wait_for(lambda: len(e.stm.frames) >= n_expect + 1, timeout=3.0)
         time.sleep(0.5)  # heartbeat phải phát lại sau khi hết nghẽn
         fr = list(e.stm.frames)
-        seqs = [f[3] for f in fr]
+        seqs = [f[3] for f in fr if f[1] != 0x05]
         errs = [m for lv, m in CAP.records if lv >= logging.ERROR]
         check("8a. hàng đợi đầy thật (send() bị từ chối) và linkTask vẫn sống", full is True and len(ok) < 40 and link_alive,
               f"nhận {len(ok)}/40, full={full}, linkTask sống={link_alive}")
         check("8b. không có exception trong thread / log ERROR", not EXC and not errs, f"{EXC[:1]} {errs[:1]}")
         check("8c. seq trên dây liên tục sau khi hết nghẽn (heartbeat bị bỏ không tiêu thụ seq)",
-              len(seqs) > len(ok) and chain_ok(seqs) and set(ok) <= set(seqs), f"{len(seqs)} frame, seq={seqs[:8]}...{seqs[-3:]}")
-        check("8d. heartbeat phát lại sau khi hết nghẽn", any(f[1] == 0x05 for f in fr[len(ok):]), "")
+              seqs == ok and chain_ok(seqs), f"{len(seqs)} lệnh, seq={seqs[:8]}...{seqs[-3:]}")
+        check("8d. heartbeat phát lại sau khi hết nghẽn", any(f[1] == 0x05 and f[3] == 0 for f in fr[len(ok):]), "")
 
 
 def case09() -> None:
-    tlog.info("=== CA 9: ACK_UART cho heartbeat được Pi parse bình thường ===")
+    tlog.info("=== CA 9: ACK_HEARTBEAT được Pi parse bình thường ===")
     with Env() as e:
         e.pump.start()
         time.sleep(1.0)
         e.pump.pause()
         time.sleep(0.3)  # chờ ACK cuối về
         n = len(e.stm.frames)
-        acks = CAP.count("ACK_UART Command Valid (500 us)")
+        acks = CAP.count("ACK_HEARTBEAT seq=- (500 us)")
         check("9a. không có 'Unknown status' và không có 'Status queue full'",
               CAP.count("Unknown status") == 0 and CAP.count("Status queue full") == 0, "")
-        check("9b. Pi log đủ ACK_UART cho các heartbeat đã gửi", n >= 8 and acks == n, f"{acks} ACK / {n} frame")
+        check("9b. Pi log đủ ACK_HEARTBEAT cho các heartbeat đã gửi",
+              n >= 8 and acks == n, f"{acks} ACK / {n} frame")
 
 
 def case10() -> None:
