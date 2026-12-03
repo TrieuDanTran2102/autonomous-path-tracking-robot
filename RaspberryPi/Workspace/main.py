@@ -4,11 +4,26 @@ import signal
 import threading
 
 from http_server import PORT, TOKEN, PiHttpServer
+from mission_store import MissionStore, default_mission_directory
 from status_led import StatusLED
 from uart_protocol import UartProtocol
 
 log = logging.getLogger(__name__)
 ALIVE_STEP = 0.05
+
+
+def robot_command(uart, command):
+    if command == "START":
+        return "mission_start_unavailable"
+    if command == "ARM":
+        return "arm_unsupported"
+    if command != "STOP":
+        return "invalid_command"
+    try:
+        command_id = uart.request_stop()
+    except RuntimeError as exc:
+        return str(exc)
+    return {"command_id": command_id}
 
 
 def main(stop: threading.Event) -> None:
@@ -24,6 +39,9 @@ def main(stop: threading.Event) -> None:
 
         with UartProtocol("/dev/serial0") as uart:
             with PiHttpServer(("0.0.0.0", PORT), TOKEN, uart.heartbeat_ack_age_ms) as server:
+                server.mission_store = MissionStore(default_mission_directory())
+                server.command_backend = lambda command: robot_command(uart, command)
+                server.read_command_result = uart.stop_result
                 http_thread = threading.Thread(
                     target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="Pi HTTP"
                 )
