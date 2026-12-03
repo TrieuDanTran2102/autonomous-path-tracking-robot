@@ -101,9 +101,11 @@ static void execute(const motor_cmd_msg_t *m)
 /* ---------------- API công khai ---------------- */
 void motor_cmd_request_stop(void)
 {
+    int32_t lock = osKernelLock();
     /* Cắt ngay (chỉ ghi vài thanh ghi/GPIO), rồi nhờ taskMotor đồng bộ trạng thái. */
     (void)motor_control_stop_all();
     stop_request = 1U;
+    if (lock == 0) osKernelRestoreLock(lock);
 }
 
 int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles)
@@ -147,6 +149,8 @@ void taskMotor_handle(void *argument)
     for (;;) {
         osStatus_t st = osMessageQueueGet(motor_cmd_queue, &msg, NULL, period_ticks);
 
+        /* Serialize STOP with the last check and execution of a dequeued command. */
+        int32_t lock = osKernelLock();
         if (stop_request != 0U) {
             stop_request = 0U;
             /* Xả hết lệnh cũ để robot không lao đi sau khi đã dừng. */
@@ -156,6 +160,7 @@ void taskMotor_handle(void *argument)
         }
 
         if (st == osOK) execute(&msg);
+        if (lock == 0) osKernelRestoreLock(lock);
 
         app_step();                 /* motor_control_update + encoder + motor_console_process */
     }
