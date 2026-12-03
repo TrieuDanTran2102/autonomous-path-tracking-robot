@@ -38,3 +38,19 @@ thử nghiệm trên xe thật với nguồn VM ổn định.
 gcc -std=c11 -Wall -Wextra -Werror -I App/Inc App/Src/speed_controller.c Test/speed_controller_structure_test.c -lm -o speed_controller_test.exe
 .\speed_controller_test.exe
 ```
+
+## USART3 RX circular
+
+Từ thư mục `stm32_cube_test`, chạy `python Test/run_uart_rx_test.py` với Python 3.10+ và GCC trên PATH. Runner gọi trực tiếp `encode()` của Pi, biên dịch parser, dispatch, watchdog và hàng đợi motor của firmware với HAL/RTOS giả, rồi kiểm tra kết quả trên máy. Không cần cài pyserial. Build firmware riêng bằng `make -j4`.
+
+### Checklist bàn thử STM32
+
+Chỉ flash hoặc gửi lệnh khi được yêu cầu. Nâng tất cả bánh khỏi mặt bàn hoặc tách tải động cơ trước khi thử. Dùng nguồn motor có thể cắt nhanh. Ghi phiên bản firmware, capture USART3 hai chiều, log USART1 và mức nSLEEP/PWM. Dùng bộ phát test riêng trên Pi với 115200 8N1 và chung GND.
+
+- [ ] Phát heartbeat `0x05` với `seq=0` theo chu kỳ của Pi. Quan sát `0x30` cùng sequence và không có chuyển động. Xen kẽ khung chẻ đoạn và nhiều khung liền qua điểm wrap để kiểm tra số ACK.
+- [ ] Khi link đã ACTIVE, ngắt TX của Pi hoặc dừng phát. Quan sát FAILSAFE trên log USART1, nSLEEP thấp và đầu ra motor dừng khi quá 400 ms kể từ khung hợp lệ cuối, cộng thời gian đến lần kiểm tra watchdog kế tiếp (chu kỳ 20 ms). Trong lần thử riêng, phát khung CRC sai để kiểm tra chúng không kéo dài thời gian này.
+- [ ] Nối lại Pi và tiếp tục heartbeat. Xác minh ACK `0x30` trở lại, FAILSAFE vẫn giữ và lệnh chạy bị chặn. Gửi `CMD_START=0x01` với sequence mới, kiểm tra log ACTIVE và bánh đứng yên. Gửi lệnh chạy mới riêng để kiểm tra phục hồi.
+- [ ] Lặp một frame có cùng sequence. Quan sát ACK nhận frame và lỗi duplicate `0x16`, đồng thời kiểm tra không có lần thực thi motor thứ hai.
+- [ ] Dồn lệnh chạy cho đến khi thấy `ERR_MOTOR_CMD_QUEUE_FULL=0x24`, rồi gửi `CMD_STOP=0x02` với sequence mới. Xác minh nSLEEP xuống ngay khi task xử lý STOP, có ACK UART `0x10` và ACK motor `0x20` cùng sequence. Ngừng gửi lệnh chạy sau STOP và xác minh các lệnh cũ trong queue không làm motor chạy lại.
+- [ ] Gửi opcode chưa hỗ trợ `0x03` với CRC và sequence hợp lệ. Xác minh `ACK_UART=0x10` và `ERR_MOTOR_INVALID_CMD=0x23` cùng sequence. Không có ACK thực thi hay chuyển động.
+- [ ] Chèn rác, bỏ/thêm byte và làm hỏng CRC rồi gửi frame hợp lệ kế tiếp. Kiểm tra parser đồng bộ lại. Với cấu hình bàn thử, tạo framing error hoặc DMA error có kiểm soát và quan sát `uart_rx_diag`; xác minh RX tự phục hồi. Tạo trễ task RX trên 40 ms trong lúc DMA còn chạy để kiểm tra bộ đếm cửa sổ nghi tràn, sau đó xác minh frame mới được nhận. Không dùng breakpoint dừng CPU để tạo trễ task.

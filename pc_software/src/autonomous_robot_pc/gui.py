@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import cv2
@@ -33,11 +34,13 @@ from autonomous_robot_pc.communication.http_client import (
     DEMO_PI_TOKEN,
     ROBOT_COMMANDS,
     DemoPiTransport,
+    MotorTelemetryReply,
     PiError,
+    PiHttpClient,
     PiReply,
 )
 from autonomous_robot_pc.connection_panel import ConnectionPanel
-from autonomous_robot_pc.models import Waypoint
+from autonomous_robot_pc.models import MotorTelemetrySample, Waypoint, WheelCode
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
 from autonomous_robot_pc.path.path_validation import validate_waypoints
@@ -46,6 +49,10 @@ _WRITE_AUTH_ERRORS = {
     "unauthorized": "Pi từ chối token (HTTP 401)",
     "forbidden": "Pi từ chối yêu cầu (HTTP 403)",
 }
+MOTOR_TELEMETRY_POLL_MS = 500
+MOTOR_TELEMETRY_MAX_AGE_MS = 2000
+MOTOR_STATUS_POLL_MS = 500
+MOTOR_STATUS_MAX_AGE_MS = 2000
 
 COLOR_BG = "#0b0d10"
 COLOR_PANEL = "#12161c"
@@ -77,7 +84,7 @@ QPushButton:hover {{ background: #222b36; border-color: #3a4757; }}
 QPushButton:pressed {{ background: #10151b; }}
 QPushButton:disabled {{ background: #11151a; border-color: #1e252d; color: #566170; }}
 QPushButton[role="primary"] {{ background: #1565c0; border-color: #1e7be0; color: white; font-weight: 700; }}
-QPushButton[role="danger"] {{ background: #8e2424; border-color: #b33333; color: white; font-weight: 700; }}
+QPushButton[role="danger"]:enabled {{ background: #8e2424; border-color: #b33333; color: white; font-weight: 700; }}
 QDoubleSpinBox, QListWidget {{
     background: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 5px 7px; color: {COLOR_TEXT}; font-family: Consolas, monospace;
@@ -201,6 +208,7 @@ class MotorCanvas(QtWidgets.QWidget):
 
 
 class RobotApp(QtWidgets.QMainWindow):
+    motor_telemetry_received = QtCore.Signal(object, object)
     CAMERA_OPEN_TIMEOUT_S = 5.0
     CAMERA_FRAME_TIMEOUT_S = 3.0
 
@@ -270,9 +278,38 @@ class RobotApp(QtWidgets.QMainWindow):
         self._pi_connected = False
         self._pi_link_generation = 0
         self._motor_connected = False
+        self.motor_status_service = ConnectionService(self)
+        self.motor_status_service.finished.connect(self._on_motor_status_finished)
+        self._motor_status_generation = 0
+        self._motor_status_started_at = 0.0
+        self.motor_status_timer = QtCore.QTimer(self)
+        self.motor_status_timer.setInterval(MOTOR_STATUS_POLL_MS)
+        self.motor_status_timer.timeout.connect(self._poll_motor_status)
+        self.motor_status_expiry = QtCore.QTimer(self)
+        self.motor_status_expiry.setSingleShot(True)
+        self.motor_status_expiry.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        self.motor_status_expiry.timeout.connect(self._expire_motor_status)
         self._pi_camera_connected = False
         self._command_busy = False
+        self._command_unconfirmed = False
+        self.telemetry_service = ConnectionService(self)
+        self.telemetry_service.finished.connect(self._on_motor_telemetry_finished)
+        self._telemetry_epoch = 0
+        self._telemetry_unsupported = False
+        self._telemetry_seen_ids: set[int] = set()
+        self._telemetry_deadline: float | None = None
+        self._closing = False
+        self.telemetry_timer = QtCore.QTimer(self)
+        self.telemetry_timer.setInterval(MOTOR_TELEMETRY_POLL_MS)
+        self.telemetry_timer.timeout.connect(self._poll_motor_telemetry)
+        self.telemetry_expiry_timer = QtCore.QTimer(self)
+        self.telemetry_expiry_timer.setSingleShot(True)
+        self.telemetry_expiry_timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        self.telemetry_expiry_timer.timeout.connect(self._expire_motor_telemetry)
         self._build_ui()
+        self.motor_telemetry_received.connect(
+            self._on_motor_telemetry_received, QtCore.Qt.ConnectionType.QueuedConnection
+        )
         self.frame_timer = QtCore.QTimer(self)
         self.frame_timer.setInterval(40)
         self.frame_timer.timeout.connect(self._poll_camera)
@@ -383,6 +420,7 @@ class RobotApp(QtWidgets.QMainWindow):
 
         self.pi_link = ConnectionPanel(self.connection_service)
         self.pi_link.link_state_changed.connect(self._on_pi_link_state)
+        self.pi_link.manual_ping_succeeded.connect(self._retry_unsupported_telemetry)
         self.pi_link.status_message.connect(self._set_status)
         self.pi_link.host_edit.textChanged.connect(self._on_pi_credentials_changed)
         self.pi_link.token_edit.textChanged.connect(self._on_pi_credentials_changed)
@@ -525,7 +563,10 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.motor_pose)
 
         cards = QtWidgets.QGridLayout()
-        for index, code in enumerate(("FL", "FR", "RL", "RR")):
+        wheel_codes: tuple[WheelCode, ...] = ("FL", "FR", "RL", "RR")
+        self.motor_value_labels: dict[WheelCode, QtWidgets.QLabel] = {}
+        self.motor_note_labels: dict[WheelCode, QtWidgets.QLabel] = {}
+        for index, code in enumerate(wheel_codes):
             card = QtWidgets.QFrame()
             card.setStyleSheet(
                 f"QFrame {{ background: #0f1318; border: 1px solid {COLOR_BORDER}; "
@@ -538,13 +579,19 @@ class RobotApp(QtWidgets.QMainWindow):
             wheel_label.setStyleSheet(f"color: {WHEEL_COLORS[code]}; font-weight: 700;")
             value = QtWidgets.QLabel("—")
             value.setStyleSheet("font: 700 20px Consolas;")
+            value.setWordWrap(True)
             note = QtWidgets.QLabel("No telemetry")
             note.setObjectName("muted")
+            self.motor_value_labels[code] = value
+            self.motor_note_labels[code] = note
             card_layout.addWidget(wheel_label)
             card_layout.addWidget(value)
             card_layout.addWidget(note)
             cards.addWidget(card, index // 2, index % 2)
         layout.addLayout(cards)
+        self.motor_telemetry_status = QtWidgets.QLabel()
+        self.motor_telemetry_status.setWordWrap(True)
+        layout.addWidget(self.motor_telemetry_status)
 
         controls = QtWidgets.QGroupBox("ROBOT COMMANDS")
         controls_layout = QtWidgets.QVBoxLayout(controls)
@@ -572,7 +619,7 @@ class RobotApp(QtWidgets.QMainWindow):
         for checkbox in (self.demo_motor_up, self.demo_camera_up):
             checkbox.setToolTip("Select after Test connection reports CONNECTED.")
         self.demo_pi_up.toggled.connect(self._set_demo_ping_available)
-        self.demo_motor_up.toggled.connect(self._on_motor_link_state)
+        self.demo_motor_up.toggled.connect(self._set_demo_motor_available)
         self.demo_camera_up.toggled.connect(self._on_pi_camera_state)
         for checkbox in (self.demo_pi_up, self.demo_motor_up, self.demo_camera_up):
             demo_links_layout.addWidget(checkbox)
@@ -585,6 +632,19 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_command_scenario.currentIndexChanged.connect(self._set_demo_command_status)
         demo_links_layout.addWidget(scenario_label)
         demo_links_layout.addWidget(self.demo_command_scenario)
+        telemetry_label = QtWidgets.QLabel("Telemetry mô phỏng")
+        self.demo_telemetry_scenario = QtWidgets.QComboBox()
+        telemetry_label.setBuddy(self.demo_telemetry_scenario)
+        for label, scenario in (
+            ("RPM có dấu", "normal"), ("RR đứng yên (0 rpm)", "zero"),
+            ("Chỉ có số đo RL/RR", "rear_only"),
+            ("Chưa có mẫu (204)", "empty"), ("Mẫu quá hạn", "stale"),
+            ("Chưa hỗ trợ (404)", "unsupported"),
+        ):
+            self.demo_telemetry_scenario.addItem(label, scenario)
+        self.demo_telemetry_scenario.currentIndexChanged.connect(self._set_demo_telemetry_scenario)
+        demo_links_layout.addWidget(telemetry_label)
+        demo_links_layout.addWidget(self.demo_telemetry_scenario)
         self.demo_links.hide()
         controls_layout.addWidget(self.demo_links)
         layout.addWidget(controls)
@@ -611,28 +671,79 @@ class RobotApp(QtWidgets.QMainWindow):
         was_connected = self._pi_connected
         self._pi_connected = level == "ok" and text == "CONNECTED"
         self._update_mission_button()
-        if not self._pi_connected:
+        if was_connected and not self._pi_connected:
+            self._stop_motor_status()
+            if self._command_busy:
+                self._command_unconfirmed = True
+                self.command_status.setText("Chưa xác nhận")
             self._on_motor_link_state(False)
             self._on_pi_camera_state(False)
-        elif not was_connected:
+        elif self._pi_connected and not was_connected:
             self._pi_link_generation += 1
+            self._telemetry_seen_ids.clear()
         # Selections made while disconnected are not replayed as new signals.
-        if not self._pi_connected or not was_connected:
-            self.demo_motor_up.setChecked(False)
-            self.demo_camera_up.setChecked(False)
+        if self._pi_connected != was_connected:
+            for checkbox in (self.demo_motor_up, self.demo_camera_up):
+                with QtCore.QSignalBlocker(checkbox):
+                    checkbox.setChecked(False)
+            if isinstance(self.motor_status_service.transport, DemoPiTransport):
+                self.motor_status_service.transport.motor_online = False
+        if self._pi_connected and not was_connected:
+            self.motor_status_timer.start()
         self._update_robot_commands()
+        self._sync_motor_telemetry_polling()
+
+    def _retry_unsupported_telemetry(self) -> None:
+        if self._pi_connected and self._telemetry_unsupported:
+            self._telemetry_unsupported = False
+            self.motor_telemetry_status.clear()
+        self._sync_motor_telemetry_polling()
 
     def _on_pi_credentials_changed(self) -> None:
+        self._motor_status_generation += 1
+        self._reset_motor_telemetry()
+        self._telemetry_seen_ids.clear()
         if not self.demo_mode and self._pi_connected:
             self._on_pi_link_state("warn", "NOT TESTED")
+        self._sync_motor_telemetry_polling()
+
+    def _poll_motor_status(self) -> None:
+        if self._closing or not self._pi_connected:
+            return
+        if self.motor_status_service.submit(
+            str(self._motor_status_generation), *self.pi_link.credentials(),
+            lambda client: client.read_status(timeout=(0.35, 0.65)),
+        ):
+            self._motor_status_started_at = time.monotonic()
+
+    def _stop_motor_status(self) -> None:
+        self._motor_status_generation += 1
+        self.motor_status_timer.stop()
+        self.motor_status_expiry.stop()
+
+    def _expire_motor_status(self) -> None:
+        if self._pi_connected and self._motor_connected:
+            self._on_motor_link_state(False)
+
+    @QtCore.Slot(str, str, object, object)
+    def _on_motor_status_finished(self, generation, _host, reply, error) -> None:
+        if self._closing or not self._pi_connected or generation != str(self._motor_status_generation):
+            return
+        if error is not None:
+            if error.kind == "unauthorized":
+                self.motor_status_expiry.stop()
+                self._expire_motor_status()
+            return
+        if (time.monotonic() - self._motor_status_started_at) * 1000 >= MOTOR_STATUS_MAX_AGE_MS:
+            return
+        self.motor_status_expiry.start(MOTOR_STATUS_MAX_AGE_MS)
+        online = reply.data["motor_link"]["online"]
+        if online != self._motor_connected or self.motor_state.text() == "MOTOR LINK: UNAVAILABLE":
+            self._on_motor_link_state(online)
 
     def _on_motor_link_state(
         self, connected: bool | None, *, link_generation: int | None = None
     ) -> None:
-        # Workspace logs ACK_HEARTBEAT (0x30) but does not publish link status.
-        # Pi must confirm a valid STM32 ACK_HEARTBEAT with SEQ_NONE (0) and expose
-        # that state before wiring this callback. HTTP ping and open UART are insufficient.
-        # Future asynchronous sources should pass the generation captured at dispatch.
         if link_generation is not None and link_generation != self._pi_link_generation:
             return
         if connected and not self._pi_connected:
@@ -645,7 +756,111 @@ class RobotApp(QtWidgets.QMainWindow):
         self.motor_state.setText(f"MOTOR LINK: {text}")
         self.motor_state.setStyleSheet(f"color: {color}; font-weight: 700;")
         self._motor_connected = connected is True
+        if not self._motor_connected:
+            self._reset_motor_telemetry()
+        elif self._telemetry_unsupported:
+            self.motor_telemetry_status.setText("Telemetry chưa được hỗ trợ")
+        self._sync_motor_telemetry_polling()
         self._update_robot_commands()
+
+    @QtCore.Slot(object, object)
+    def _on_motor_telemetry_received(
+        self, sample: MotorTelemetrySample, link_generation: int | None = None
+    ) -> None:
+        # Future Pi receivers emit motor_telemetry_received(sample, generation) from
+        # their own worker, separate from ping, mission and command requests.
+        # The queued slot receives internal signed RPM keyed by physical wheel
+        # (FL/FR front, RL/RR rear). Omit the key or use None for a missing reading.
+        if not self._pi_connected or not self._motor_connected:
+            return
+        if link_generation is not None and link_generation != self._pi_link_generation:
+            return
+        self._display_motor_telemetry(sample if isinstance(sample, Mapping) else {})
+
+    def _display_motor_telemetry(self, sample: Mapping[WheelCode, object]) -> None:
+        for code, label in self.motor_value_labels.items():
+            value = sample.get(code)
+            rpm = None
+            if type(value) in (int, float):
+                try:
+                    number = float(value)
+                except OverflowError:
+                    number = math.inf
+                if math.isfinite(number):
+                    rpm = f"{number or 0:.4g} rpm"
+            label.setText(rpm if rpm is not None else "—")
+            self.motor_note_labels[code].setText("" if rpm is not None else "No telemetry")
+
+    def _motor_telemetry_can_poll(self) -> bool:
+        host, token = self.pi_link.credentials()
+        return (
+            not self._closing and self._pi_connected and self._motor_connected
+            and bool((host or self.demo_mode) and token.strip())
+            and not self._telemetry_unsupported
+        )
+
+    def _sync_motor_telemetry_polling(self) -> None:
+        if self._motor_telemetry_can_poll():
+            if not self.telemetry_timer.isActive():
+                self.telemetry_timer.start()
+        else:
+            self.telemetry_timer.stop()
+
+    def _clear_motor_telemetry(self, message: str = "") -> None:
+        self._telemetry_deadline = None
+        self.telemetry_expiry_timer.stop()
+        self._display_motor_telemetry({})
+        self.motor_telemetry_status.setText(message)
+
+    def _reset_motor_telemetry(self) -> None:
+        self._telemetry_epoch += 1
+        self._clear_motor_telemetry()
+
+    def _poll_motor_telemetry(self) -> None:
+        if self._motor_telemetry_can_poll():
+            host, token = self.pi_link.credentials()
+            self.telemetry_service.submit(
+                str(self._telemetry_epoch), host, token, PiHttpClient.read_motor_telemetry,
+            )
+
+    def _expire_motor_telemetry(self) -> None:
+        if self._telemetry_deadline is not None:
+            remaining = self._telemetry_deadline - time.monotonic()
+            if remaining <= 0:
+                self._clear_motor_telemetry("Telemetry quá hạn")
+            else:
+                self.telemetry_expiry_timer.start(math.ceil(remaining * 1000))
+
+    def _on_motor_telemetry_finished(
+        self, operation: str, _host: str, reply: MotorTelemetryReply | None, error: PiError | None,
+    ) -> None:
+        if operation != str(self._telemetry_epoch) or not self._motor_telemetry_can_poll():
+            return
+        if error is not None:
+            if error.detail == "HTTP 404":
+                self._telemetry_unsupported = True
+                self._sync_motor_telemetry_polling()
+                self._clear_motor_telemetry("Telemetry chưa được hỗ trợ")
+            elif error.kind == "unauthorized":
+                self._clear_motor_telemetry("Xác thực telemetry thất bại (HTTP 401)")
+            else:
+                self._clear_motor_telemetry("Không đọc được telemetry")
+            return
+        assert reply is not None
+        reading = reply.reading
+        if reading is None:
+            self._clear_motor_telemetry()
+            return
+        if reading.sample_id in self._telemetry_seen_ids:
+            return
+        self._telemetry_seen_ids.add(reading.sample_id)
+        self._telemetry_deadline = reading.sampled_at + MOTOR_TELEMETRY_MAX_AGE_MS / 1000
+        if self._telemetry_deadline <= time.monotonic():
+            self._clear_motor_telemetry("Telemetry quá hạn")
+            return
+        self.motor_telemetry_status.clear()
+        self._on_motor_telemetry_received(reading.rpm, self._pi_link_generation)
+        self._expire_motor_telemetry()
 
     def _update_robot_commands(self) -> None:
         enabled = self._pi_connected and self._motor_connected and not self._command_busy
@@ -658,7 +873,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._update_robot_commands()
 
     def _send_command(self, command: str) -> None:
-        if not self._pi_connected or not self._motor_connected or self._command_busy:
+        if not self.robot_command_buttons[command].isEnabled():
             return
         credentials = self._write_credentials(self.command_status)
         if credentials is None:
@@ -667,29 +882,43 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.command_service.submit(
             command, host, token, lambda client: client.send_command(command)
         ):
+            self._command_unconfirmed = False
             self.command_status.setText(f"Sending {command}…")
 
     def _on_command_finished(
         self, command: str, _host: str, reply: PiReply | None, error: PiError | None
     ) -> None:
+        if self._command_unconfirmed:
+            return
         if error is None:
             assert reply is not None
-            message = f"Pi accepted {command} (HTTP {reply.status_code})."
+            state = reply.data.get("state")
+            if state == "executed":
+                message = f"STM32 đã xử lý STOP (seq={reply.data['seq']}, ACK_MOTOR)."
+            elif state == "unconfirmed":
+                evidence = "STM32 đã nhận frame (ACK_UART)." if reply.data.get("frame_ack") else ""
+                message = f"STOP: Chưa xác nhận. {evidence}".strip()
+            elif state == "failed":
+                message = f"STOP: Pi báo lỗi UART ({reply.data.get('error')}). Chưa xác nhận."
+            else:
+                message = f"Pi accepted {command} (HTTP {reply.status_code})."
         elif error.kind in _WRITE_AUTH_ERRORS:
             message = f"{command}: {_WRITE_AUTH_ERRORS[error.kind]}."
         elif error.detail == "HTTP 404":
             message = f"{command}: Pi command endpoint unavailable (HTTP 404)."
+        elif error.kind in {"timeout", "unreachable"}:
+            detail = "request timed out" if error.kind == "timeout" else "cannot reach Pi"
+            message = f"{command}: Chưa xác nhận ({detail})."
         else:
             reason = {
-                "timeout": "request timed out",
-                "unreachable": "cannot reach Pi",
                 "bad_request": "Pi rejected the command",
                 "bad_response": "Pi rejected the command",
                 "server_error": "Pi server error",
             }.get(error.kind, "request failed")
             detail = f" ({error.detail})" if error.detail else ""
             message = f"{command}: {reason}{detail}."
-        if self.demo_mode:
+        if (self.demo_mode or (reply is not None and reply.data.get("simulated") is True)
+                or (error is not None and error.simulated)):
             message = f"Simulated · {message}"
         self.command_status.setText(message)
 
@@ -718,10 +947,21 @@ class RobotApp(QtWidgets.QMainWindow):
         if isinstance(transport, DemoPiTransport):
             transport.ping_available = checked
 
+    def _set_demo_motor_available(self, checked: bool) -> None:
+        transport = self.motor_status_service.transport
+        if isinstance(transport, DemoPiTransport) and self._pi_connected:
+            transport.motor_online = checked
+            self._poll_motor_status()
+
     def _set_demo_command_status(self, _index: int) -> None:
         transport = self.command_service.transport
         if isinstance(transport, DemoPiTransport):
             transport.command_status_code = self.demo_command_scenario.currentData()
+
+    def _set_demo_telemetry_scenario(self, _index: int) -> None:
+        transport = self.telemetry_service.transport
+        if isinstance(transport, DemoPiTransport):
+            transport.telemetry_scenario = self.demo_telemetry_scenario.currentData()
 
     def _set_demo_pi(self, enabled: bool) -> None:
         transport = DemoPiTransport() if enabled else None
@@ -731,18 +971,25 @@ class RobotApp(QtWidgets.QMainWindow):
         elif self._real_pi_token is not None:
             self.pi_link.token_edit.setText(self._real_pi_token)
             self._real_pi_token = None
-        for service in (self.connection_service, self.mission_service, self.command_service):
+        for service in (
+            self.connection_service, self.mission_service, self.command_service,
+            self.telemetry_service, self.motor_status_service,
+        ):
             service.transport = transport
+        self._telemetry_seen_ids.clear()
+        self._telemetry_unsupported = False
         self.pi_link.reset_result()
         if self._mission_busy:
             self.mission_status.clear()
         self._on_pi_link_state("warn", "NOT TESTED")
         self._on_motor_link_state(None)
-        self.command_status.setText(
-            "Demo commands use the simulated HTTP scenario below." if enabled
-            else "Connect PI LINK and MOTOR LINK to send commands."
-        )
+        if not self._command_busy:
+            self.command_status.setText(
+                "Demo commands use the simulated HTTP scenario below." if enabled
+                else "Connect PI LINK and MOTOR LINK to send commands."
+            )
         self.demo_command_scenario.setCurrentIndex(0)
+        self.demo_telemetry_scenario.setCurrentIndex(0)
         self.demo_links.setVisible(enabled)
         self.demo_pi_up.setChecked(enabled)
 
@@ -1290,11 +1537,18 @@ class RobotApp(QtWidgets.QMainWindow):
         self._refresh_path()
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self._closing = True
+        self.pi_link.shutdown()
+        self._stop_motor_status()
+        self.telemetry_timer.stop()
+        self._reset_motor_telemetry()
         self.frame_timer.stop()
         self.close_camera()
         self.connection_service.shutdown()
         self.mission_service.shutdown()
         self.command_service.shutdown()
+        self.telemetry_service.shutdown()
+        self.motor_status_service.shutdown()
         super().closeEvent(event)
 
 

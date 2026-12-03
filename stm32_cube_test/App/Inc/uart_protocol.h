@@ -13,7 +13,7 @@
 #include "status.h"
 // #include "link_watchdog.h"
 
-#define UART_RXHBUFFER_SIZE 8U // sizeof(uart_packet_t)
+#define UART_FRAME_SIZE 8U
 #define PACKET_HEADER 0xAAU
 #define PACKET_FOOTER 0x55U
 #define PACKET_DATA_LEN 0x02U
@@ -30,7 +30,7 @@ typedef struct __attribute__((packed)) // Ensure no padding is added by the comp
     uint8_t crc;
     uint8_t footer;
 } uart_packet_t; 
-_Static_assert(sizeof(uart_packet_t) == UART_RXHBUFFER_SIZE, "uart_packet_t phai dung 8 byte (khop DMA va uart_msg_t)");
+_Static_assert(sizeof(uart_packet_t) == UART_FRAME_SIZE, "UART frame must be 8 bytes");
 // Verified packet: AA01022301019E55 (START, data=0x0123, seq=1)
 
 typedef enum
@@ -64,12 +64,6 @@ typedef enum
 } uart_command_t;
 
 typedef enum {SEQ_OK = 0, SEQ_GAP, SEQ_DUP, SEQ_BACK } seq_result_t;
-
-typedef struct {
-    uint8_t raw[UART_RXHBUFFER_SIZE];
-    uint32_t timestamp;
-} uart_msg_t;
-
 
 typedef void (*uart_command_handler_t)(uint16_t data, uint8_t seq); // => Motor.c/Motor.h 
 

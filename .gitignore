@@ -47,6 +47,12 @@ test_data/runs/*
 !test_data/processed/.gitkeep
 !test_data/runs/.gitkeep
 
+# Project test directories
+/pc_software/tests/
+/RaspberryPi/tests/
+/RaspberryPi/Workspace/test/
+/stm32_cube_test/Test/
+
 # Local secrets and overrides
 .env
 .env.*

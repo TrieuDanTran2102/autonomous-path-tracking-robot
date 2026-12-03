@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 
 from autonomous_robot_pc import __version__
@@ -22,6 +23,7 @@ def main() -> int:
         raise SystemExit(f"Config directory does not exist: {args.config}")
     from autonomous_robot_pc.gui import run_gui
 
+    logging.basicConfig(level=logging.INFO)
     run_gui(args.config.resolve(), demo=args.demo)
     return 0
 
