@@ -115,7 +115,9 @@ Bấm **Send mission** trong **WAYPOINTS** để gửi danh sách điểm hiện
 
 Trong hiệu chuẩn PC, bốn góc được chọn theo thứ tự trái-trên `(0,H)`, phải-trên `(W,H)`, phải-dưới `(W,0)`, trái-dưới `(0,0)`. Trục +X hướng từ trái sang phải và +Y từ dưới lên trên theo quy ước chọn góc trên ảnh hiệu chuẩn. Cần chốt các mốc vật lý tương ứng trên sân và xác nhận hệ tọa độ mà bộ định vị phía Pi xuất ra. CSV phải dùng cùng hệ tọa độ vì file không chứa định danh hệ trục.
 
-Hợp đồng trên có test với server giả. Để tích hợp Pi thật, cần mã entry point hoặc file đăng ký route HTTP đang chạy, cấu hình dịch vụ đã che token, và file lưu mission nếu đã có. Dùng các file đó để xác nhận endpoint hiện hữu hoặc bổ sung route nhận mission trên Pi.
+Entry point `RaspberryPi/Workspace/main.py` dùng hợp đồng upload này để lưu dữ liệu trên Pi.
+
+Dashboard bật **STOP** khi cả PI LINK và MOTOR LINK đang kết nối. API trên Pi vẫn tiếp nhận STOP khi MOTOR LINK xuống. Khi Pi trả ID lệnh, dashboard theo dõi kết quả qua GET ở tác vụ nền riêng. ACK_UART cho biết STM32 đã nhận frame, còn ACK_MOTOR cùng sequence xác nhận STM32 đã xử lý STOP. Dashboard hiển thị **Chưa xác nhận** nếu chưa có bằng chứng thực thi khi hết hạn. Phản hồi của simulator có nhãn **Simulated**. Xem hợp đồng và checklist bàn thử trong [SIMULATOR.md](../RaspberryPi/Workspace/SIMULATOR.md).
 
 ```powershell
 python -m pip install '.[dev]'

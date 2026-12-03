@@ -132,29 +132,13 @@ xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định
 
 - **huart3** là kênh giao thức với Pi. Chỉ truyền gói 8 byte nhị phân.
 - **huart1** là kênh log cho người đọc (`DEBUG_LOG_*`), không lẫn với giao thức.
-- Nhận bằng `HAL_UART_Receive_DMA` (8 byte cố định), xử lý bằng RTOS (CMSIS-RTOS2).
-- Có 2 task: `taskUart` (nhận và kiểm tra gói) và `taskStatus` (log và gửi phản hồi). Module motor sẽ là task thứ ba.
-
-## 2. Luồng xử lý
-
-```
-ESP32/Pi ──8 byte──► DMA ─► HAL_UART_RxCpltCallback (ISR)
-                              │ copy 8 byte + DWT timestamp
-                              ▼
-                        messageQueue (16 × uart_msg_t)
-                              ▼
-                          taskUart
-          kiểm tra: header → footer → length → CRC
-              │ lỗi                       │ hợp lệ
-              ▼                           ▼
-     status_post_error()        track_seq() → status_post_ack()
-              └──────────► statusQueue (16 × status_event_t) ◄──┘
-                                    ▼
-                               taskStatus
-                  log (huart1) + gửi gói phản hồi (huart3)
-```
-
-Nguyên tắc: ISR chỉ copy và đẩy queue rồi re-arm DMA. `taskUart` không log. Việc format và log nằm hết ở `taskStatus`.
+- USART3 chạy 115200 8N1. CubeMX lưu RX circular trong `stm32_cube_test.ioc` và sinh `DMA_CIRCULAR` trong MSP (DMA1 Stream1, Channel 4).
+- `taskUart` khởi động `HAL_UART_Receive_DMA` với vòng 512 byte, rồi đọc NDTR mỗi tick RTOS (1 ms). Ngắt DMA half/full tắt, ngắt lỗi DMA và USART3 vẫn bật. Callback lỗi chỉ ghi cờ và bộ đếm.
+- Task copy byte mới vào vùng tạm, kiểm tra lại cửa sổ thời gian, rồi parse và dispatch. Con trỏ DMA được chuẩn hóa tại điểm wrap, nên hai lượt đọc cùng vị trí không lặp dữ liệu. Parser giữ tối đa 7 byte chưa đủ khung giữa các lượt.
+- Một vòng DMA đầy mất ít nhất 44,4 ms ở baud hiện tại. Cửa sổ từ 40 ms trở lên bị bỏ vì NDTR có thể trùng sau một hoặc nhiều vòng. Task đặt lại con trỏ ở vị trí mới nhất và xóa phần khung đang ghép. HAL tick và DWT cùng kiểm tra giới hạn trong lúc firmware chạy. Sau khi dừng CPU bằng debugger trong lúc Pi phát, reset phiên thử trước khi đánh giá kết quả.
+- Khi có lỗi UART/DMA, task bỏ dữ liệu chưa xác nhận, dừng riêng RX và thử khởi động lại. Nếu khởi động thất bại, task lặp lại sau 20 ms. Quan sát `uart_rx_diag` bằng debugger để kiểm tra lỗi HAL cuối, lần khởi động thất bại, cửa sổ nghi tràn và khung hỏng. Các báo lỗi parser qua status queue giới hạn một lần mỗi 100 ms.
+- Gói hợp lệ đi qua theo dõi sequence, tạo ACK nhận frame, nuôi watchdog rồi dispatch. `taskStatus` vẫn dùng `uart_protocol_encode` và `HAL_UART_Transmit` trên USART3. Status queue 32 phần tử có thể đầy khi bơm dữ liệu liên tục.
+- Ngưỡng link watchdog là 400 ms với chu kỳ kiểm tra 20 ms. Tham khảo checklist bàn thử và lệnh chạy test host trong [Test/README.md](../Test/README.md).
 
 ## 3. Khung gói (8 byte)
 
