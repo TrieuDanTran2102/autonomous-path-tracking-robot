@@ -109,6 +109,42 @@ def _closed_port() -> int:
 
 
 # ---- client ----
+@pytest.mark.parametrize("terminal", ["unconfirmed", "executed", "failed", "wrong_id"])
+def test_stop_result_lookup_preserves_the_level_of_ack(terminal):
+    import requests
+
+    command_id = "1" * 32
+    calls = []
+
+    def transport(method, url, **kwargs):
+        response = requests.Response()
+        calls.append((method, url, kwargs))
+        if method == "POST":
+            response.status_code = 202
+            data = {"accepted": True, "command_id": command_id}
+        else:
+            response.status_code = 200
+            mismatched = terminal == "wrong_id" and len(calls) == 3
+            data = {
+                "command": "STOP", "command_id": "2" * 32 if mismatched else command_id,
+                "seq": 12,
+                "state": "frame_received" if len(calls) == 2 else "executed" if mismatched else terminal,
+                "frame_ack": True,
+                "error": "ack_timeout" if terminal == "unconfirmed" else None,
+            }
+        response._content = json.dumps(data).encode()
+        return response
+
+    with PiHttpClient("127.0.0.1", 8000, TOKEN, transport=transport) as client:
+        result = client.send_command("STOP")
+    expected = "unconfirmed" if terminal == "wrong_id" else terminal
+    assert result.status_code == 202 and result.data["state"] == expected
+    assert result.data["seq"] == 12 and result.data["frame_ack"] is True
+    assert [method for method, _, _ in calls] == ["POST", "GET", "GET"]
+    assert all(kw["headers"] == {"Authorization": f"Bearer {TOKEN}"} for _, _, kw in calls)
+    assert all(url.endswith("/" + command_id) for _, url, _ in calls[1:])
+
+
 def test_ping_ok(fake_pi):
     with PiHttpClient("127.0.0.1", fake_pi()) as client:
         reply = client.ping()
@@ -387,6 +423,71 @@ def test_dashboard_blocks_invalid_waypoints(dashboard, mock_http):
     mock_http.assert_not_called()
 
 
+def test_normal_dashboard_over_simulator_http(qapp, dashboard, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from autonomous_robot_pc.communication import connection_service
+
+    workspace = Path(__file__).resolve().parents[2] / "RaspberryPi" / "Workspace"
+    monkeypatch.syspath_prepend(str(workspace))
+    from http_server import PiHttpServer
+    from mission_store import MissionStore
+    from simulate_stm32 import SimulatedStm32
+
+    class SimulatedHeartbeat:
+        age_ms = None
+
+        def heartbeat_ack_age_ms(self):
+            return self.age_ms
+
+    heartbeat = SimulatedHeartbeat()
+    simulator = SimulatedStm32(heartbeat)
+    command_entered = threading.Event()
+    release = threading.Event()
+
+    def command(name):
+        command_entered.set()
+        release.wait(2)
+        return simulator.command(name)
+
+    with PiHttpServer(
+        ("127.0.0.1", 0), TOKEN, heartbeat.heartbeat_ack_age_ms,
+        command_backend=command, mission_store=MissionStore(tmp_path),
+        read_motor_telemetry=simulator.telemetry, simulated=True,
+    ) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            # The dashboard keeps its real HTTP transport and normal mode.
+            monkeypatch.setattr(connection_service, "PI_API_PORT", server.server_port)
+            assert not dashboard.demo_mode
+            dashboard.waypoints = MISSION.copy()
+            dashboard.pi_link.test_button.click()
+            _wait_idle(qapp, dashboard.pi_link)
+            assert dashboard._pi_connected and not dashboard._motor_connected
+            assert not dashboard.robot_command_buttons["STOP"].isEnabled()
+            heartbeat.age_ms = 10
+            _wait_for(qapp, dashboard.robot_command_buttons["STOP"].isEnabled)
+            dashboard.robot_command_buttons["STOP"].click()
+            _wait_for(qapp, command_entered.is_set)
+            simulator.publish("normal")
+            dashboard.pi_link.test_button.click()
+            dashboard.send_mission_button.click()
+            _wait_idle(qapp, dashboard.pi_link)
+            _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
+            _wait_for(qapp, lambda: dashboard._motor_connected)
+            _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() != "—")
+            assert dashboard._command_busy
+            release.set()
+            _wait_for(qapp, lambda: dashboard.command_status.text().startswith("Simulated"))
+            assert "HTTP 202" in dashboard.command_status.text()
+            assert len(list(tmp_path.glob("*.json"))) == 1
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
+
+
 @pytest.mark.parametrize(("outcome", "expected"), [
     ("accepted", "Mission accepted"),
     ("unauthorized", "Pi từ chối token (HTTP 401)"),
@@ -482,7 +583,8 @@ def demo_dashboard(qapp, dashboard, monkeypatch):
     dashboard.pi_link.test_button.click()
     _wait_idle(qapp, dashboard.pi_link)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
-    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    assert not dashboard.robot_command_buttons["STOP"].isEnabled()
+    assert not dashboard.robot_command_buttons["START"].isEnabled()
     dashboard.demo_motor_up.setChecked(True)
     dashboard.demo_camera_up.setChecked(True)
     _wait_for(qapp, lambda: dashboard._motor_connected)
@@ -928,7 +1030,8 @@ def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     _wait_for(qapp, lambda: not dashboard._motor_connected)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
     assert dashboard._pi_camera_connected
-    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    assert not dashboard.robot_command_buttons["STOP"].isEnabled()
+    assert not dashboard.robot_command_buttons["ARM"].isEnabled()
     dashboard.demo_motor_up.setChecked(True)
     dashboard.demo_camera_up.setChecked(False)
     _wait_for(qapp, lambda: dashboard._motor_connected)
@@ -961,7 +1064,7 @@ def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     dashboard._on_pi_camera_state(True, link_generation=generation)
     assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
     assert not dashboard._pi_camera_connected
-    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    assert not dashboard.robot_command_buttons["STOP"].isEnabled()
     assert not dashboard.demo_motor_up.isChecked()
     assert not dashboard.demo_camera_up.isChecked()
     dashboard.demo_motor_up.setChecked(True)
@@ -982,7 +1085,8 @@ def test_status_unauthorized_revokes_motor_with_ping_still_running(qapp, demo_da
     _wait_for(qapp, lambda: not dashboard._motor_connected, timeout_s=1)
     assert panel.ping_timer.isActive()
     assert dashboard._pi_connected
-    assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
+    assert not dashboard.robot_command_buttons["STOP"].isEnabled()
+    assert not dashboard.robot_command_buttons["ARM"].isEnabled()
     dashboard.pi_link.token_edit.setText(TOKEN)
     panel.test_button.click()
     _wait_idle(qapp, panel)

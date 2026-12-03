@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -30,6 +31,7 @@ DEMO_PI_TOKEN = "abc123"
 
 CONNECT_TIMEOUT_S = 1.0  # thiết lập kết nối TCP
 READ_TIMEOUT_S = 1.5     # chờ Pi trả lời sau khi đã gửi yêu cầu
+COMMAND_RESULT_TIMEOUT_S = 1.5
 
 
 class PiError(Exception):
@@ -39,10 +41,11 @@ class PiError(Exception):
           server_error | bad_response
     """
 
-    def __init__(self, kind: str, detail: str = "") -> None:
+    def __init__(self, kind: str, detail: str = "", *, simulated: bool = False) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
         self.kind = kind
         self.detail = detail
+        self.simulated = simulated
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,7 @@ class PiHttpClient:
 
     def _call(
         self, method: str, path: str, *, headers=None, require_json=True, allow_empty=False,
-        timeout: tuple[float, float] | None = None, **kwargs
+        timeout: tuple[float, float] | None = None, command_response=False, **kwargs
     ) -> PiReply:
         started = time.perf_counter()
         try:
@@ -152,21 +155,37 @@ class PiHttpClient:
         latency_ms = (time.perf_counter() - started) * 1000.0
 
         code = response.status_code
+        detail = f"HTTP {code}"
+        simulated = False
+        if command_response and code in (409, 503):
+            try:
+                payload = response.json()
+                if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+                    simulated = payload.get("simulated") is True
+                    detail += f": {payload['error']}"
+                    if isinstance(payload.get("detail"), str):
+                        detail += f" — {payload['detail']}"
+            except ValueError:
+                pass
         if code == 401:
             raise PiError("unauthorized", "HTTP 401")
         if code == 403:
             raise PiError("forbidden", "HTTP 403")
         if code in (400, 409, 413, 422):
-            raise PiError("bad_request", f"HTTP {code}")
+            raise PiError("bad_request", detail, simulated=simulated)
         if code >= 500:
-            raise PiError("server_error", f"HTTP {code}")
+            raise PiError("server_error", detail, simulated=simulated)
         if not 200 <= code < 300:
             raise PiError("bad_response", f"HTTP {code}")
-        if not require_json or (allow_empty and code == 204):
+        if not require_json or (allow_empty and code == 204) or (
+            command_response and not response.content
+        ):
             return PiReply({}, latency_ms, code)
         try:
             data = response.json()
         except ValueError as exc:
+            if command_response:
+                return PiReply({}, latency_ms, code)
             raise PiError("bad_response", "phản hồi không phải JSON") from exc
         if not isinstance(data, dict):
             raise PiError("bad_response", "JSON không phải đối tượng")
@@ -215,9 +234,43 @@ class PiHttpClient:
     def send_command(self, command: str) -> PiReply:
         if command not in ROBOT_COMMANDS:
             raise PiError("bad_config", "Unknown robot command")
-        return self._call(
-            "POST", COMMANDS_ROUTE, json={"command": command}, require_json=False,
-        )
+        reply = self._call("POST", COMMANDS_ROUTE, json={"command": command},
+                           command_response=True)
+        command_id = reply.data.get("command_id")
+        if command_id is None:
+            return reply  # Legacy 2xx: HTTP acceptance only.
+        if command != "STOP" or not isinstance(command_id, str) or not re.fullmatch(
+            r"[0-9a-f]{32}", command_id
+        ):
+            raise PiError("bad_response", "Invalid command ID")
+        return self._wait_for_stop(command_id, reply)
+
+    def _wait_for_stop(self, command_id: str, accepted: PiReply) -> PiReply:
+        deadline = time.monotonic() + COMMAND_RESULT_TIMEOUT_S
+        last = accepted.data
+        sequence = None
+        while (remaining := deadline - time.monotonic()) > 0:
+            timeout = (min(0.35, remaining / 2), min(0.35, remaining / 2))
+            try:
+                reply = self._call("GET", f"{COMMANDS_ROUTE}/{command_id}", timeout=timeout)
+            except PiError:
+                break
+            data = reply.data
+            seq, state = data.get("seq"), data.get("state")
+            if (reply.status_code != 200 or data.get("command_id") != command_id
+                or data.get("command") != "STOP" or type(seq) is not int
+                or not 1 <= seq <= 255 or (sequence is not None and seq != sequence)
+                or state not in ("queued", "sent", "frame_received", "executed",
+                                 "unconfirmed", "failed")
+                or type(data.get("frame_ack")) is not bool):
+                last = {**last, "error": "invalid_stop_result"}
+                break
+            sequence = seq
+            last = {**accepted.data, **data}
+            if state in ("executed", "unconfirmed", "failed"):
+                return PiReply(last, accepted.latency_ms, accepted.status_code)
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+        return PiReply({**last, "state": "unconfirmed"}, accepted.latency_ms, accepted.status_code)
 
     def read_motor_telemetry(self) -> MotorTelemetryReply:
         requested_at = time.monotonic()

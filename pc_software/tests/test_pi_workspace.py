@@ -9,11 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient
 
 
-def test_workspace_heartbeat_http_and_shutdown(monkeypatch):
+def test_workspace_heartbeat_http_and_shutdown(monkeypatch, tmp_path):
     rx = queue.Queue()
     sent = queue.Queue()
 
@@ -63,6 +64,7 @@ def test_workspace_heartbeat_http_and_shutdown(monkeypatch):
     server_type = main.PiHttpServer
     monkeypatch.setattr(main, "PiHttpServer", make_server)
     monkeypatch.setattr(main, "TOKEN", "test")
+    monkeypatch.setattr(main, "default_mission_directory", lambda: tmp_path)
     monkeypatch.setattr(main, "StatusLED", lambda: SimpleNamespace(
         start=lambda: None, stop=led_stopped.set,
     ))
@@ -109,6 +111,53 @@ def test_workspace_heartbeat_http_and_shutdown(monkeypatch):
                 time.sleep(0.51)
                 sample = status()
                 assert not sample["online"] and sample["heartbeat_ack_age_ms"] >= 500
+
+            base = f"http://127.0.0.1:{port}/v1/commands"
+            headers = {"Authorization": "Bearer test"}
+            assert requests.post(base, json={"command": "STOP"}, timeout=1).status_code == 401
+            for command, error in (("START", "mission_start_unavailable"), ("ARM", "arm_unsupported")):
+                reply = requests.post(base, headers=headers, json={"command": command}, timeout=1)
+                assert reply.status_code == 409 and reply.json()["error"] == error
+            assert client.read_motor_telemetry().status_code == 204
+
+            def stop_command():
+                accepted = requests.post(base, headers=headers, json={"command": "STOP"}, timeout=1)
+                assert accepted.status_code == 202 and accepted.json()["accepted"]
+                url = f"{base}/{accepted.json()['command_id']}"
+                assert requests.get(url, timeout=1).status_code == 401
+                while (frame := sent.get(timeout=1)) == expected_frame:
+                    pass
+                assert frame[:5] == b"\xaa\x02\x02\x00\x00"
+                assert frame == uart.encode(uart.Command.STOP, 0, frame[5])
+                return frame[5], lambda: requests.get(url, headers=headers, timeout=1).json()
+
+            def wait_state(read, expected):
+                deadline = time.monotonic() + 1
+                while (state := read()["state"]) != expected and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert state == expected
+
+            seq, read = stop_command()
+            rx.put(uart.encode(uart.Status.ACK_UART, 0, seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq % 255 + 1))
+            wait_state(read, "frame_received")
+            assert read()["frame_ack"] is True
+            wait_state(read, "unconfirmed")
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq))
+
+            next_seq, read_next = stop_command()
+            assert next_seq != seq
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq))
+            rx.put(uart.encode(uart.Status.ACK_UART, 0, next_seq))
+            wait_state(read_next, "frame_received")
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, next_seq))
+            wait_state(read_next, "executed")
+            assert read()["state"] == "unconfirmed"
+            rx.put(good_ack)
+            time.sleep(0.1)
+            assert status()["online"]
+            while not sent.empty():
+                assert sent.get_nowait() == expected_frame
 
         status_entered = threading.Event()
         status_checked = threading.Event()

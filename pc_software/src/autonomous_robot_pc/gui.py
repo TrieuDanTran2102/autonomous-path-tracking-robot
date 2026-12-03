@@ -84,7 +84,7 @@ QPushButton:hover {{ background: #222b36; border-color: #3a4757; }}
 QPushButton:pressed {{ background: #10151b; }}
 QPushButton:disabled {{ background: #11151a; border-color: #1e252d; color: #566170; }}
 QPushButton[role="primary"] {{ background: #1565c0; border-color: #1e7be0; color: white; font-weight: 700; }}
-QPushButton[role="danger"] {{ background: #8e2424; border-color: #b33333; color: white; font-weight: 700; }}
+QPushButton[role="danger"]:enabled {{ background: #8e2424; border-color: #b33333; color: white; font-weight: 700; }}
 QDoubleSpinBox, QListWidget {{
     background: #07090b; border: 1px solid #2b3440; border-radius: 4px;
     padding: 5px 7px; color: {COLOR_TEXT}; font-family: Consolas, monospace;
@@ -873,7 +873,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._update_robot_commands()
 
     def _send_command(self, command: str) -> None:
-        if not self._pi_connected or not self._motor_connected or self._command_busy:
+        if not self.robot_command_buttons[command].isEnabled():
             return
         credentials = self._write_credentials(self.command_status)
         if credentials is None:
@@ -892,7 +892,16 @@ class RobotApp(QtWidgets.QMainWindow):
             return
         if error is None:
             assert reply is not None
-            message = f"Pi accepted {command} (HTTP {reply.status_code})."
+            state = reply.data.get("state")
+            if state == "executed":
+                message = f"STM32 đã xử lý STOP (seq={reply.data['seq']}, ACK_MOTOR)."
+            elif state == "unconfirmed":
+                evidence = "STM32 đã nhận frame (ACK_UART)." if reply.data.get("frame_ack") else ""
+                message = f"STOP: Chưa xác nhận. {evidence}".strip()
+            elif state == "failed":
+                message = f"STOP: Pi báo lỗi UART ({reply.data.get('error')}). Chưa xác nhận."
+            else:
+                message = f"Pi accepted {command} (HTTP {reply.status_code})."
         elif error.kind in _WRITE_AUTH_ERRORS:
             message = f"{command}: {_WRITE_AUTH_ERRORS[error.kind]}."
         elif error.detail == "HTTP 404":
@@ -908,7 +917,8 @@ class RobotApp(QtWidgets.QMainWindow):
             }.get(error.kind, "request failed")
             detail = f" ({error.detail})" if error.detail else ""
             message = f"{command}: {reason}{detail}."
-        if self.demo_mode:
+        if (self.demo_mode or (reply is not None and reply.data.get("simulated") is True)
+                or (error is not None and error.simulated)):
             message = f"Simulated · {message}"
         self.command_status.setText(message)
 
