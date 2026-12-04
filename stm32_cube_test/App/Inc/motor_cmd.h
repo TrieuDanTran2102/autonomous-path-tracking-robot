@@ -44,6 +44,8 @@ int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles);
 
 /* Dừng khẩn cấp, an toàn gọi từ task khác (linkWatchdog, uartTask). */
 void motor_cmd_request_stop(void);
+void motor_cmd_sequence_gap(void);
+int motor_cmd_sync(uint16_t cookie);
 
 void taskMotor_handle(void *argument);
 

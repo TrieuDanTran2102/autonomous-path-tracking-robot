@@ -79,7 +79,7 @@ float encoder_rpm_to_speed_mps(float rpm)
     return rpm * (3.14159265F * 0.065F / 60.0F);
 }
 void system_error_raise(system_error_code_t code) { (void)code; }
-int debug_log_printf(debug_log_level_t level, const char *format, ...)
+int status_post_debug(debug_log_level_t level, const char *format, ...)
 {
     va_list args;
     (void)level;

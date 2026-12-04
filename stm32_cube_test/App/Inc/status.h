@@ -2,10 +2,8 @@
 #define STATUS_H
 
 #include <stdint.h>
-#include <cmsis_os2.h>
 
 #include "debug_log.h"
-#include "uart_protocol.h"
 
 typedef enum {
     SRC_UART = 0,
@@ -24,6 +22,9 @@ typedef enum {
     ERR_UART_SEQ_GAP            = 0x15,
     ERR_UART_SEQ_DUP            = 0x16,
     ERR_UART_SEQ_BACK           = 0x17,
+    ACK_SYNC                    = 0x18,
+    ERR_UART_SYNC_REQUIRED      = 0x19,
+    ACK_LINK_RECOVERED          = 0x1A,
 
     // Motor group (0x2_)
     ACK_MOTOR                   = 0x20,
@@ -32,6 +33,7 @@ typedef enum {
     ERR_MOTOR_INVALID_CMD       = 0x23,
     ERR_MOTOR_CMD_QUEUE_FULL    = 0x24,
     ERR_MOTOR_SPEED_RANGE       = 0x25,
+    ERR_MOTOR_STOP_FAILED       = 0x26,
 
     // System group (0x3_)
     ACK_HEARTBEAT               = 0x30,
@@ -50,10 +52,23 @@ typedef struct {
 } status_event_t;
 
 void status_init(void);
+int status_post_debug(debug_log_level_t level, const char *format, ...)
+    __attribute__((format(printf, 2, 3)));
+#ifndef STATUS_APP_LOGS
+#define STATUS_APP_LOGS 0
+#endif
+#if STATUS_APP_LOGS
+#define STATUS_INFO(...) status_post_debug(DEBUG_LOG_LEVEL_INFO, __VA_ARGS__)
+#define STATUS_WARN(...) status_post_debug(DEBUG_LOG_LEVEL_WARNING, __VA_ARGS__)
+#define STATUS_ERROR(...) status_post_debug(DEBUG_LOG_LEVEL_ERROR, __VA_ARGS__)
+#else
+#define STATUS_INFO(...) (0 ? status_post_debug(DEBUG_LOG_LEVEL_INFO, __VA_ARGS__) : 0)
+#define STATUS_WARN(...) (0 ? status_post_debug(DEBUG_LOG_LEVEL_WARNING, __VA_ARGS__) : 0)
+#define STATUS_ERROR(...) (0 ? status_post_debug(DEBUG_LOG_LEVEL_ERROR, __VA_ARGS__) : 0)
+#endif
 int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
 
 void taskStatus_handle(void *argument);
-typedef void (*status_handle_t)(const status_event_t *ev);  
 
 #endif

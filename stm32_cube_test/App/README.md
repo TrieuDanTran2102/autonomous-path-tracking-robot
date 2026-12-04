@@ -41,7 +41,7 @@ chuỗi lệnh UART. Các API dùng chung đúng state machine và duty đã hi�
 robot_result_t result = robot_forward();
 if (result != ROBOT_OK)
 {
-    (void)DEBUG_LOG_ERROR("forward failed: %s", robot_result_name(result));
+    (void)STATUS_ERROR("forward failed: %s", robot_result_name(result));
     (void)robot_stop();
 }
 ```
@@ -137,7 +137,7 @@ xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định
 - Task copy byte mới vào vùng tạm, kiểm tra lại cửa sổ thời gian, rồi parse và dispatch. Con trỏ DMA được chuẩn hóa tại điểm wrap, nên hai lượt đọc cùng vị trí không lặp dữ liệu. Parser giữ tối đa 7 byte chưa đủ khung giữa các lượt.
 - Một vòng DMA đầy mất ít nhất 44,4 ms ở baud hiện tại. Cửa sổ từ 40 ms trở lên bị bỏ vì NDTR có thể trùng sau một hoặc nhiều vòng. Task đặt lại con trỏ ở vị trí mới nhất và xóa phần khung đang ghép. HAL tick và DWT cùng kiểm tra giới hạn trong lúc firmware chạy. Sau khi dừng CPU bằng debugger trong lúc Pi phát, reset phiên thử trước khi đánh giá kết quả.
 - Khi có lỗi UART/DMA, task bỏ dữ liệu chưa xác nhận, dừng riêng RX và thử khởi động lại. Nếu khởi động thất bại, task lặp lại sau 20 ms. Quan sát `uart_rx_diag` bằng debugger để kiểm tra lỗi HAL cuối, lần khởi động thất bại, cửa sổ nghi tràn và khung hỏng. Các báo lỗi parser qua status queue giới hạn một lần mỗi 100 ms.
-- Gói hợp lệ đi qua theo dõi sequence, tạo ACK nhận frame, nuôi watchdog rồi dispatch. `taskStatus` vẫn dùng `uart_protocol_encode` và `HAL_UART_Transmit` trên USART3. Status queue 32 phần tử có thể đầy khi bơm dữ liệu liên tục.
+- Gói hợp lệ đi qua theo dõi sequence, tạo ACK nhận frame, nuôi watchdog rồi dispatch. `taskWireStatus` dùng `uart_protocol_encode` và `HAL_UART_Transmit` trên USART3. Status queue 32 phần tử có thể đầy khi bơm dữ liệu liên tục.
 - Ngưỡng link watchdog là 400 ms với chu kỳ kiểm tra 20 ms. Tham khảo checklist bàn thử và lệnh chạy test host trong [Test/README.md](../Test/README.md).
 
 ## 3. Khung gói (8 byte)
@@ -166,39 +166,39 @@ AA | cmd | len | data (2 byte, little-endian) | seq | crc8 | 55
 - Vector kiểm tra: `crc8_autosar("123456789") == 0xDF` (đã chạy thử, đúng).
 - Phải khớp từng byte với `uart_protocol.py` bên Pi.
 
-## 5. Kiểm tra gói nhận
+## 5. Phản hồi và debug
 
-Thứ tự kiểm tra: header, footer, length, CRC. Cả bốn lỗi đều gửi status với `seq = PACKET_SEQ_NONE`, vì gói đã hỏng thì seq trong đó không còn đáng tin.
+Frame đúng cấu trúc và CRC nhận ACK_UART 0x10. Heartbeat nhận ACK_HEARTBEAT
+0x30 với seq 0. Lỗi cấu trúc 0x11–0x14 dùng seq 0. Với lệnh có data khác
+0, phản hồi lệnh mang lại data đó làm tag. Với ACK_UART và ACK_MOTOR khi
+data bằng 0, trường data trả độ trễ như trước.
 
-| Mã | Giá trị | arg0 | arg1 |
-|---|---|---|---|
-| `ACK_UART` | 0x10 | latency (µs) | 0 |
-| `ERR_UART_BAD_HEADER` | 0x11 | header nhận | header mong đợi |
-| `ERR_UART_BAD_FOOTER` | 0x12 | footer nhận | footer mong đợi |
-| `ERR_UART_BAD_LENGTH` | 0x13 | length nhận | 0 |
-| `ERR_UART_BAD_CRC` | 0x14 | crc nhận | crc tính |
-| `ACK_MOTOR` | 0x20 | (motor lib) | |
+`taskWireStatus` gửi frame nhị phân USART3 từ queue riêng 32 mục.
+`taskStatus` là nơi duy nhất định dạng và ghi debug trên USART1. Task khác
+đẩy sự kiện gọn gồm format tĩnh và giá trị đã chụp hoặc cập nhật bộ đếm.
+Build mặc định chỉ in trạng thái heartbeat mỗi 2 giây, sự kiện watchdog
+và ACK/lỗi của lệnh USART3. Log encoder và console tắt theo mặc định.
+Queue debug giữ 16 mục và bỏ sự kiện mới khi đầy. Quan sát `debug_drops`,
+`uart_tx_diag` và `uart_rx_diag` trong debugger. Nếu `heartbeat_received`
+tăng nhưng `heartbeat_ack_sent` không tăng, kiểm tra lỗi khởi tạo queue/task,
+`drops` và `last_tx_status` của đường phát. Console và status dùng post
+không chờ. Tải debug không chiếm chỗ trong queue UART3.
 
-## 6. Status và phản hồi
+## 6. Sequence và STOP
 
-- `status_event_t`: `{src, code, seq, arg0, arg1, tick}`. Dùng khởi tạo chỉ định, không khởi tạo theo vị trí.
-- `status_post_ack(src, code, timestamp, seq)` và `status_post_error(src, code, arg0, arg1, seq)` đều dùng `osMessageQueuePut` với timeout 0, và trả 0 nếu queue đầy.
-- Mỗi handler trong `status_handlers[]` làm hai việc: đóng gói phản hồi bằng `uart_protocol_encode(..., ev->seq)` rồi gửi về Pi qua huart3, và `DEBUG_LOG` kèm ` seq=%u`.
-- Pi nhận được seq của lệnh nó vừa gửi, nên ghép được ACK với lệnh.
-
-## 7. Theo dõi seq (`track_seq`)
-
-
-- `track_seq` so sánh `seq` của gói hợp lệ vừa nhận với seq mong đợi (`expected = last_seq % 255 + 1`, chu kỳ 1..255). Hàm chỉ phân loại và cảnh báo, không từ chối gói.
-- Gói không vượt qua bước kiểm tra header, footer, length hoặc CRC sẽ không đi qua `track_seq`. Vì vậy, một gói bị loại ở các bước này có thể khiến gói hợp lệ tiếp theo bị cảnh báo `SEQ_GAP`.
-
-Cách phân loại dựa trên `ahead = (seq - expected + 255) % 255`:
-
-| Kết quả | Điều kiện | `last_seq` | Mã status | Hành vi của `taskUart` |
-|---|---|---|---|---|
-| `SEQ_OK` | `ahead == 0` | cập nhật | không có | ACK và thực thi bình thường |
-| `SEQ_GAP` | `1 ≤ ahead ≤ 127` | cập nhật | `ERR_UART_SEQ_GAP` (0x15) | ACK và thực thi, cảnh báo mất gói |
-| `SEQ_DUP` | `seq == last_seq` | giữ nguyên | `ERR_UART_SEQ_DUP` (0x16) | ACK lại, không thực thi lại |
-| `SEQ_BACK` | `ahead > 127` | cập nhật | `ERR_UART_SEQ_BACK` (0x17) | ACK và thực thi, cảnh báo |
-
-Các cảnh báo đi qua `statusQueue` và được log trên huart1 bởi `taskStatus`. Chúng không gửi gói về Pi, vì đó không phải lỗi của gói.
+- Sequence vận hành 1–255, với 255 tiếp theo là 1. Heartbeat 0 đi riêng.
+- Duplicate 0x16, backward 0x17 và gap 0x15 trả lỗi theo sequence. Lệnh
+  chạy bị từ chối không cập nhật mốc. Với `ahead=(seq-expected+255)%255`,
+  1–127 là gap, 128–254 là backward. Gap khi đã cho phép chạy cắt motor,
+  dọn queue và khóa lệnh chạy cho tới khi đồng bộ lại.
+- STOP 0x02 hợp lệ luôn yêu cầu cắt ngõ ra và chặn lệnh mới, kể cả sequence
+  bất thường hoặc queue motor đầy. TaskMotor bỏ cả lệnh vừa lấy và mọi lệnh
+  còn trong queue, sau đó reset trạng thái console và điều khiển. ACK_MOTOR
+  0x20 chỉ phát khi cắt và dọn thành công. Lỗi dùng 0x26. ACK_MOTOR xác nhận
+  thao tác firmware, cần đo riêng để kết luận bánh đã đứng yên.
+- Sau STOP thành công dùng SYNC 0x06, seq khác 0 và data là tag khác 0 của
+  STOP đó. Chỉ chấp nhận một lần khi đã dọn queue, driver đã disable và
+  setpoint về 0. ACK_SYNC 0x18 xác nhận mốc mới, lỗi 0x19. START 0x01 chỉ
+  phục hồi watchdog, trả 0x1A và không tự cấp quyền chạy. Nếu trong FAILSAFE,
+  đồng bộ trước rồi yêu cầu START riêng. STOP và FAILSAFE đều thu hồi quyền
+  chạy. Heartbeat phục hồi không đặt mốc hoặc tự cấp quyền.

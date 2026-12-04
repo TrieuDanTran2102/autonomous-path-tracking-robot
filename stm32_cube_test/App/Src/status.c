@@ -1,193 +1,206 @@
 #include "status.h"
+#include "uart_protocol.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
 
 extern osThreadId_t taskStatusHandle;
 extern const osThreadAttr_t taskStatus_attributes;
 extern osMessageQueueId_t statusQueueHandle;
-extern const osMessageQueueAttr_t statusQueue_attributes;
-
+extern osMessageQueueAttr_t statusQueue_attributes;
 extern UART_HandleTypeDef huart3;
 
-#ifndef STATUS_LOG_ACK
-#define STATUS_LOG_ACK 0
-#endif
+#define DEBUG_ARGS 20U
+#define DEBUG_QUEUE_LEN 16U
+#define HEARTBEAT_REPORT_MS 2000U
 
-void status_init(void) {
+typedef struct {
+    const char *format;
+    uintptr_t args[DEBUG_ARGS];
+    debug_log_level_t level;
+} debug_event_t;
+
+static osMessageQueueId_t debug_queue;
+static osThreadId_t wire_task;
+static volatile uint32_t debug_drops;
+static volatile struct {
+    uint32_t queue_init_failures;
+    uint32_t task_init_failures;
+    uint32_t drops;
+    uint32_t errors;
+    uint32_t heartbeat_ack_sent;
+    HAL_StatusTypeDef last_tx_status;
+} uart_tx_diag;
+
+static const char *conversion(const char *format)
+{
+    while (*format && *format != '%') ++format;
+    return format;
+}
+
+/* Call sites use constant formats and strings with static lifetime. No printf
+ * or UART access here. Capture only the argument values for taskStatus. */
+int status_post_debug(debug_log_level_t level, const char *format, ...)
+{
+    debug_event_t event = { .format = format, .level = level };
+    const char *p = format;
+    unsigned count = 0U;
+    int valid = 1;
+    va_list args;
+    va_start(args, format);
+    while (*(p = conversion(p))) {
+        ++p;
+        if (*p == '%') { ++p; continue; }
+        if (count == DEBUG_ARGS) { valid = 0; break; }
+        if (*p == 's') event.args[count++] = (uintptr_t)va_arg(args, const char *);
+        else if (*p == 'c') event.args[count++] = (uintptr_t)va_arg(args, int);
+        else if (*p == 'u') event.args[count++] = va_arg(args, unsigned int);
+        else if (*p == 'l' && p[1] == 'u') {
+            event.args[count++] = va_arg(args, unsigned long);
+            ++p;
+        } else if (*p == 'l' && p[1] == 'd') {
+            event.args[count++] = (uintptr_t)va_arg(args, long);
+            ++p;
+        } else { valid = 0; break; }
+        ++p;
+    }
+    va_end(args);
+    if (valid && debug_queue != NULL && osMessageQueuePut(debug_queue, &event, 0, 0) == osOK)
+        return 1;
+    __atomic_fetch_add(&debug_drops, 1U, __ATOMIC_RELAXED);
+    return 0;
+}
+
+static void render_debug(const debug_event_t *event)
+{
+    char message[384];
+    size_t used = 0U;
+    unsigned arg = 0U;
+    const char *p = event->format;
+    while (*p && used < sizeof(message) - 1U) {
+        if (*p++ != '%') { message[used++] = p[-1]; continue; }
+        if (*p == '%') { message[used++] = *p++; continue; }
+        uintptr_t value = event->args[arg++];
+        size_t room = sizeof(message) - used;
+        char *out = message + used;
+        int n;
+        switch (*p++) {
+        case 's': n = snprintf(out, room, "%s", (const char *)value); break;
+        case 'c': n = snprintf(out, room, "%c", (int)value); break;
+        case 'u': n = snprintf(out, room, "%u", (unsigned int)value); break;
+        case 'l':
+            if (*p++ == 'd') n = snprintf(out, room, "%ld", (long)value);
+            else n = snprintf(out, room, "%lu", (unsigned long)value);
+            break;
+        default: return;
+        }
+        if (n < 0) return;
+        used += (size_t)n < room ? (size_t)n : room - 1U;
+    }
+    message[used] = '\0';
+    debug_log_printf(event->level, "%s", message);
+}
+
+static void taskWireStatus(void *argument)
+{
+    (void)argument;
+    status_event_t event;
+    for (;;) {
+        if (osMessageQueueGet(statusQueueHandle, &event, NULL, osWaitForever) != osOK) continue;
+        uart_packet_t packet;
+        uart_protocol_encode(&packet, event.code, event.arg0, event.seq);
+        HAL_StatusTypeDef status = HAL_UART_Transmit(&huart3, (uint8_t *)&packet,
+                                                     sizeof(packet), 5U);
+        uart_tx_diag.last_tx_status = status;
+        if (status != HAL_OK)
+            ++uart_tx_diag.errors;
+        else if (event.code == ACK_HEARTBEAT)
+            ++uart_tx_diag.heartbeat_ack_sent;
+        else if (event.code == ACK_UART || event.code == ACK_MOTOR ||
+                 event.code == ACK_SYNC || event.code == ACK_LINK_RECOVERED)
+            status_post_debug(DEBUG_LOG_LEVEL_INFO, "USART3 ACK code=%u seq=%u data=%u",
+                              (unsigned)event.code, (unsigned)event.seq,
+                              (unsigned)event.arg0);
+    }
+}
+
+void status_init(void)
+{
+    static const osThreadAttr_t wire_attr = {
+        .name = "taskWireStatus", .stack_size = 512U, .priority = osPriorityNormal
+    };
     statusQueueHandle = osMessageQueueNew(32, sizeof(status_event_t), &statusQueue_attributes);
-    taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
-}
-
-int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq) {
-    status_event_t ev = {
-        .src = src,
-        .code = code,
-        .seq = seq,
-        .arg0 = timestamp,
-        .arg1 = 0,
-        .tick = osKernelGetTickCount()
-    };
-    if (osMessageQueuePut(statusQueueHandle, &ev, 0, 0) != osOK) {
-        return 0;
-    };
-    return 1;
-}
-
-int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq) {
-    status_event_t ev = {
-        .src = src,
-        .code = code,
-        .seq = seq,
-        .arg0 = arg0,
-        .arg1 = arg1,
-        .tick = osKernelGetTickCount()
-    };
-    if (osMessageQueuePut(statusQueueHandle, &ev, 0, 0) != osOK) {
-        return 0;
-    }
-    return 1;
-}
-
-static const char *src_name(uint8_t s) {
-    switch (s)
-    {
-    case SRC_UART:  return "UART";
-    case SRC_MOTOR: return "MOTOR";
-    default:        return "SYS";
-    }
-}
-
-static void handle_ack(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100)  ;
-#if STATUS_LOG_ACK    
-    if (ev->code == ACK_UART) {
-        DEBUG_LOG_INFO("%s - Command Valid. Start Execution (%lu us) seq=%u", src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->seq);
+    if (statusQueueHandle == NULL) {
+        ++uart_tx_diag.queue_init_failures;
     } else {
-        DEBUG_LOG_INFO("%s - Command Executed (%lu us) seq=%u", src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->seq);
+        wire_task = osThreadNew(taskWireStatus, NULL, &wire_attr);
+        if (wire_task == NULL) ++uart_tx_diag.task_init_failures;
     }
-#endif    
+
+    debug_queue = osMessageQueueNew(DEBUG_QUEUE_LEN, sizeof(debug_event_t), NULL);
+    if (debug_queue != NULL)
+        taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
+    if (wire_task == NULL)
+        status_post_debug(DEBUG_LOG_LEVEL_ERROR,
+                     "USART3 status unavailable: queue failures=%u task failures=%u",
+                     (unsigned)uart_tx_diag.queue_init_failures,
+                     (unsigned)uart_tx_diag.task_init_failures);
 }
 
-static void handle_uart_bad_header(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - Bad header. rx: H=0x%02X exp: H=0x%02X seq=%u",src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->arg1, (unsigned int)ev->seq);
+int status_post_ack(status_src_t src, status_id_t code, uint32_t value, uint8_t seq)
+{
+    status_event_t event = { .src = src, .code = code, .arg0 = value, .seq = seq };
+    int queued = wire_task != NULL &&
+                 osMessageQueuePut(statusQueueHandle, &event, 0, 0) == osOK;
+    if (!queued) __atomic_fetch_add(&uart_tx_diag.drops, 1U, __ATOMIC_RELAXED);
+    if ((code >= ERR_UART_SEQ_GAP && code <= ERR_UART_SEQ_BACK) ||
+        code == ERR_UART_SYNC_REQUIRED || code == ERR_MOTOR_STOP_FAILED ||
+        code == ERR_MOTOR_INVALID_CMD || code == ERR_MOTOR_CMD_QUEUE_FULL ||
+        code == EVT_LINK_CMD_BLOCKED)
+        status_post_debug(DEBUG_LOG_LEVEL_WARNING, "status=%u src=%u data=%u seq=%u", (unsigned)code,
+                    (unsigned)src, (unsigned)(uint16_t)value, (unsigned)seq);
+    return queued;
 }
 
-static void handle_uart_bad_footer(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - Bad footer. rx: F=0x%02X exp: F=0x%02X seq=%u", src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->arg1, (unsigned int)ev->seq);
+int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq)
+{
+    if (code == EVT_LINK_ACTIVE)
+        return status_post_debug(DEBUG_LOG_LEVEL_INFO, "LINK - ACTIVE (explicit recovery=%u)",
+                                 (unsigned)arg0);
+    if (code == EVT_LINK_FAILSAFE)
+        return status_post_debug(DEBUG_LOG_LEVEL_WARNING, "LINK - FAILSAFE after %u ms",
+                                 (unsigned)arg0);
+    status_post_debug(DEBUG_LOG_LEVEL_WARNING, "status=%u src=%u arg0=%u arg1=%u seq=%u", (unsigned)code,
+                (unsigned)src, (unsigned)arg0, (unsigned)arg1, (unsigned)seq);
+    uint16_t value = code >= ERR_MOTOR_OVERCURRENT && code <= ERR_MOTOR_SPEED_RANGE ? arg1 : arg0;
+    return status_post_ack(src, code, value, seq);
 }
-
-static void handle_uart_bad_length(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - Bad data length. rx=0x%02X, exp=0x02 seq=%u", src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->seq);
-}
-
-static void handle_uart_bad_crc(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - Bad crc. rx=0x%02X, exp=0x%02X seq=%u", src_name(ev->src), 
-                    (unsigned int)ev->arg0, (unsigned int)ev->arg1, (unsigned int)ev->seq);
-}
-
-static void handle_uart_seq_gap(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - Seq gap. exp=%u rx=%u (lost %u)", src_name(ev->src),
-                    (unsigned int)ev->arg0, (unsigned int)ev->arg1,
-                    (unsigned int)(((int)ev->arg1 - (int)ev->arg0 + 255) % 255));
-}
-
-static void handle_uart_seq_dup(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_WARNING("%s - Duplicate seq=%u (retry). Re-ACK, skip execution",
-                      src_name(ev->src), (unsigned int)ev->arg0);
-}
-
-static void handle_uart_seq_back(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg0, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_WARNING("%s - Seq went back. exp=%u rx=%u (late packet or Pi restarted)",
-                      src_name(ev->src), (unsigned int)ev->arg0, (unsigned int)ev->arg1);
-}
-
-static void handle_evt_link_active(const status_event_t *ev) {
-    (void)ev;
-    DEBUG_LOG_WARNING("LINK - -> ACTIVE");
-}
-
-static void handle_evt_link_failsafe(const status_event_t *ev) {
-    DEBUG_LOG_ERROR("LINK - no valid frame > %u ms, -> FAILSAFE",
-                    (unsigned int)ev->arg0);          /* arg0 = timeout ms */
-}
-
-static void handle_evt_link_cmd_blocked(const status_event_t *ev) {
-    DEBUG_LOG_WARNING("LINK - cmd 0x%02X blocked in FAILSAFE seq=%u",
-                      (unsigned int)ev->arg0, (unsigned int)ev->seq);
-}
-
-static void handle_motor_err(const status_event_t *ev) {
-    uart_packet_t packet;
-    uart_protocol_encode(&packet, (uint8_t)ev->code, ev->arg1, ev->seq);
-    HAL_UART_Transmit(&huart3, (uint8_t*)&packet, sizeof(packet), 100);
-    DEBUG_LOG_ERROR("%s - err=0x%02X cmd=0x%02X detail=%u seq=%u", src_name(ev->src),
-                    (unsigned int)ev->code, (unsigned int)ev->arg0,
-                    (unsigned int)ev->arg1, (unsigned int)ev->seq);
-}
-
-const status_handle_t status_handlers[] = {
-    [ACK_UART]                   = handle_ack,
-    [ERR_UART_BAD_HEADER]        = handle_uart_bad_header,
-    [ERR_UART_BAD_FOOTER]        = handle_uart_bad_footer,
-    [ERR_UART_BAD_LENGTH]        = handle_uart_bad_length,
-    [ERR_UART_BAD_CRC]           = handle_uart_bad_crc,
-    [ERR_UART_SEQ_GAP]           = handle_uart_seq_gap,
-    [ERR_UART_SEQ_DUP]           = handle_uart_seq_dup,
-    [ERR_UART_SEQ_BACK]          = handle_uart_seq_back,
-
-    [ACK_MOTOR]                  = handle_ack,
-    [ERR_MOTOR_INVALID_CMD]      = handle_motor_err,
-    [ERR_MOTOR_CMD_QUEUE_FULL]   = handle_motor_err,
-
-    [ACK_HEARTBEAT]              = handle_ack,
-    [EVT_LINK_ACTIVE]            = handle_evt_link_active,
-    [EVT_LINK_FAILSAFE]          = handle_evt_link_failsafe,
-    [EVT_LINK_CMD_BLOCKED]       = handle_evt_link_cmd_blocked,
-};
-
-#define STATUS_HANDLER_COUNT (sizeof(status_handlers) / sizeof(status_handlers[0]))
 
 void taskStatus_handle(void *argument)
 {
-  /* USER CODE BEGIN taskStatus_handle */
-  status_event_t ev;
-  /* Infinite loop */
-  for(;;)
-  {
-    if (osMessageQueueGet(statusQueueHandle, &ev, NULL, osWaitForever) == osOK) {
-        if (ev.code < STATUS_HANDLER_COUNT && status_handlers[ev.code] != NULL) {
-            status_handlers[ev.code](&ev);
-        } else {
-            DEBUG_LOG_WARNING("STATUS - no handler for code=0x%02X src=%u",
-                              (unsigned int)ev.code, (unsigned int)ev.src);
+    (void)argument;
+    debug_event_t event;
+    uint32_t last_report = HAL_GetTick();
+    for (;;) {
+        if (osMessageQueueGet(debug_queue, &event, NULL, osKernelGetTickFreq()) == osOK)
+            render_debug(&event);
+        uint32_t now = HAL_GetTick();
+        if (now - last_report >= HEARTBEAT_REPORT_MS) {
+            last_report = now;
+            uart_rx_diagnostics_t rx = uart_protocol_rx_diagnostics();
+            debug_log_printf(DEBUG_LOG_LEVEL_INFO,
+                             "HEARTBEAT rx=%lu ack_tx=%lu rx_bytes=%lu malformed=%lu "
+                             "rx_err=%lu rx_hal=%lu restart_fail=%lu rx_task_fail=%lu "
+                             "overrun=%lu tx_err=%lu drops=%lu tx_hal=%u",
+                             (unsigned long)rx.heartbeat_received,
+                             (unsigned long)uart_tx_diag.heartbeat_ack_sent,
+                             (unsigned long)rx.bytes_received, (unsigned long)rx.malformed,
+                             (unsigned long)rx.uart_errors, (unsigned long)rx.last_hal_error,
+                             (unsigned long)rx.restart_failures,
+                             (unsigned long)rx.task_start_failures,
+                             (unsigned long)rx.overrun_windows,
+                             (unsigned long)uart_tx_diag.errors, (unsigned long)uart_tx_diag.drops,
+                             (unsigned)uart_tx_diag.last_tx_status);
         }
     }
-  }
-  /* USER CODE END taskStatus_handle */
 }

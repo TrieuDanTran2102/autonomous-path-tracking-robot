@@ -40,6 +40,7 @@ typedef enum
     CMD_STOP      = 0x02,
     /* 0x03, 0x04: để trống (cũ: SET_SPEED, SET_DIRECTION) */
     CMD_HEARTBEAT = 0x05,
+    CMD_SYNC      = 0x06,
 
     CMD_START_REAR_PAIR   = 0x40,
     CMD_START_REAR_LEFT   = 0x41,
@@ -63,11 +64,22 @@ typedef enum
     CMD_MAX_COMMANDS
 } uart_command_t;
 
-typedef enum {SEQ_OK = 0, SEQ_GAP, SEQ_DUP, SEQ_BACK } seq_result_t;
-
 typedef void (*uart_command_handler_t)(uint16_t data, uint8_t seq); // => Motor.c/Motor.h 
 
 void uart_protocol_init(void);
+typedef struct {
+    uint32_t uart_errors;
+    uint32_t last_hal_error;
+    uint32_t restart_failures;
+    uint32_t task_start_failures;
+    uint32_t overrun_windows;
+    uint32_t malformed;
+    uint32_t status_drops;
+    uint32_t heartbeat_received;
+    uint32_t bytes_received;
+} uart_rx_diagnostics_t;
+
+uart_rx_diagnostics_t uart_protocol_rx_diagnostics(void);
 void uart_protocol_encode(uart_packet_t *packet, uint8_t command, uint16_t data, uint8_t seq);
 void uartTask_handle(void *argument);
 
