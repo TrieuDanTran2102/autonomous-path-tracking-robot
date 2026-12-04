@@ -127,9 +127,10 @@ def test_workspace_heartbeat_http_and_shutdown(monkeypatch, tmp_path):
                 assert requests.get(url, timeout=1).status_code == 401
                 while (frame := sent.get(timeout=1)) == expected_frame:
                     pass
-                assert frame[:5] == b"\xaa\x02\x02\x00\x00"
-                assert frame == uart.encode(uart.Command.STOP, 0, frame[5])
-                return frame[5], lambda: requests.get(url, headers=headers, timeout=1).json()
+                assert frame[:3] == b"\xaa\x02\x02"
+                tag = int.from_bytes(frame[3:5], "little")
+                assert tag and frame == uart.encode(uart.Command.STOP, tag, frame[5])
+                return frame[5], tag, lambda: requests.get(url, headers=headers, timeout=1).json()
 
             def wait_state(read, expected):
                 deadline = time.monotonic() + 1
@@ -137,20 +138,21 @@ def test_workspace_heartbeat_http_and_shutdown(monkeypatch, tmp_path):
                     time.sleep(0.01)
                 assert state == expected
 
-            seq, read = stop_command()
-            rx.put(uart.encode(uart.Status.ACK_UART, 0, seq))
-            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq % 255 + 1))
+            seq, tag, read = stop_command()
+            rx.put(uart.encode(uart.Status.ACK_UART, tag, seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, tag, seq % 255 + 1))
             wait_state(read, "frame_received")
             assert read()["frame_ack"] is True
             wait_state(read, "unconfirmed")
-            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, tag, seq))
 
-            next_seq, read_next = stop_command()
+            next_seq, next_tag, read_next = stop_command()
             assert next_seq != seq
-            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, seq))
-            rx.put(uart.encode(uart.Status.ACK_UART, 0, next_seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, tag, seq))
+            rx.put(uart.encode(uart.Status.ACK_UART, next_tag, next_seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, tag, next_seq))
             wait_state(read_next, "frame_received")
-            rx.put(uart.encode(uart.Status.ACK_MOTOR, 0, next_seq))
+            rx.put(uart.encode(uart.Status.ACK_MOTOR, next_tag, next_seq))
             wait_state(read_next, "executed")
             assert read()["state"] == "unconfirmed"
             rx.put(good_ack)
@@ -195,3 +197,42 @@ def test_workspace_heartbeat_http_and_shutdown(monkeypatch, tmp_path):
         assert sent.get_nowait() == expected_frame
     assert server.socket.fileno() == -1
     assert status_checked.is_set()
+
+
+def test_stop_reports_uart_unavailable_after_serial_open_failure(monkeypatch, tmp_path):
+    workspace = Path(__file__).resolve().parents[2] / "RaspberryPi" / "Workspace"
+    monkeypatch.syspath_prepend(str(workspace))
+    monkeypatch.setitem(sys.modules, "serial", SimpleNamespace())
+    main = importlib.import_module("main")
+    make_server = main.PiHttpServer
+    listening = queue.Queue()
+
+    def fail_open(*args, **kwargs):
+        raise OSError("fake UART open failure")
+
+    def loopback_server(_address, token, heartbeat_age):
+        server = make_server(("127.0.0.1", 0), token, heartbeat_age)
+        listening.put(server.server_port)
+        return server
+
+    monkeypatch.setattr(main, "UartProtocol", fail_open)
+    monkeypatch.setattr(main, "TOKEN", "test")
+    monkeypatch.setattr(main, "PiHttpServer", loopback_server)
+    monkeypatch.setattr(main, "default_mission_directory", lambda: tmp_path)
+    monkeypatch.setattr(main, "StatusLED", lambda: SimpleNamespace(
+        start=lambda: None, stop=lambda: None,
+    ))
+    stop = threading.Event()
+    entry = threading.Thread(target=main.main, args=(stop,))
+    entry.start()
+    try:
+        port = listening.get(timeout=2)
+        with PiHttpClient("127.0.0.1", port, "test") as client:
+            assert client.ping().data["ok"]
+            assert client.read_status().data["motor_link"]["online"] is False
+            with pytest.raises(PiError, match="HTTP 503: uart_unavailable"):
+                client.send_command("STOP")
+    finally:
+        stop.set()
+        entry.join(timeout=2)
+    assert not entry.is_alive()

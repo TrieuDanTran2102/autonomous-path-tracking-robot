@@ -16,7 +16,7 @@
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ./pc_software
-python -m autonomous_robot_pc.main --config ./config
+pythonw -m autonomous_robot_pc.main --config ./config
 ```
 
 Nếu prompt đã có `(.venv)`, chỉ cần chạy hai lệnh cuối. `pyproject.toml` nằm trong `pc_software`, còn thư mục cấu hình nằm tại `config` ở gốc repository.
