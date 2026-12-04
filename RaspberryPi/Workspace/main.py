@@ -1,12 +1,15 @@
 import logging
 import os
 import signal
+import sys
 import threading
+from contextlib import ExitStack
+from secrets import randbelow
 
-from http_server import PORT, TOKEN, PiHttpServer
+from http_server import PORT, TOKEN, PiHttpServer, heartbeat_online
 from mission_store import MissionStore, default_mission_directory
 from status_led import StatusLED
-from uart_protocol import UartProtocol
+from uart_protocol import Command, UartProtocol
 
 log = logging.getLogger(__name__)
 ALIVE_STEP = 0.05
@@ -19,6 +22,8 @@ def robot_command(uart, command):
         return "arm_unsupported"
     if command != "STOP":
         return "invalid_command"
+    if uart is None:
+        return "uart_unavailable"
     try:
         command_id = uart.request_stop()
     except RuntimeError as exc:
@@ -26,7 +31,39 @@ def robot_command(uart, command):
     return {"command_id": command_id}
 
 
-def main(stop: threading.Event) -> None:
+def bench_console(uart, stop):
+    commands = {"sync": Command.SYNC, "recover": Command.START,
+                "front-left": Command.START_FRONT_LEFT}
+    print("Bench commands: stop, sync, recover, front-left, quit", flush=True)
+    for line in sys.stdin:
+        name = line.strip().lower()
+        if name == "quit":
+            stop.set()
+            return
+        try:
+            if name == "stop":
+                command_id = uart.request_stop()
+            elif name in commands:
+                if name == "front-left" and not heartbeat_online(uart.heartbeat_ack_age_ms()):
+                    raise RuntimeError("heartbeat_unavailable")
+                command_id = uart.request_bench_command(commands[name])
+            else:
+                continue
+        except RuntimeError as exc:
+            print(str(exc), flush=True)
+            continue
+        while not stop.is_set():
+            result = uart.command_result(command_id)
+            if result["state"] in ("executed", "failed", "unconfirmed"):
+                if result["state"] == "unconfirmed":
+                    print("Chưa xác nhận", flush=True)
+                print(result, flush=True)
+                break
+            stop.wait(0.02)
+    stop.set()
+
+
+def main(stop: threading.Event, *, bench=False) -> None:
     if not TOKEN:
         raise SystemExit("Hãy đặt biến môi trường PI_API_TOKEN")
 
@@ -37,11 +74,22 @@ def main(stop: threading.Event) -> None:
         except (OSError, RuntimeError) as exc:
             log.warning("ACT LED unavailable: %s", exc)
 
-        with UartProtocol("/dev/serial0") as uart:
-            with PiHttpServer(("0.0.0.0", PORT), TOKEN, uart.heartbeat_ack_age_ms) as server:
+        with ExitStack() as stack:
+            try:
+                uart = stack.enter_context(UartProtocol("/dev/serial0",
+                                                       initial_sequence=randbelow(255) + 1))
+            except OSError as exc:
+                uart = None
+                log.error("UART unavailable: %s", exc)
+            age = uart.heartbeat_ack_age_ms if uart is not None else lambda: None
+            with PiHttpServer(("0.0.0.0", PORT), TOKEN, age) as server:
                 server.mission_store = MissionStore(default_mission_directory())
                 server.command_backend = lambda command: robot_command(uart, command)
-                server.read_command_result = uart.stop_result
+                if uart is not None:
+                    server.read_command_result = uart.stop_result
+                    if bench:
+                        threading.Thread(target=bench_console, args=(uart, stop),
+                                         name="Motor bench", daemon=True).start()
                 http_thread = threading.Thread(
                     target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="Pi HTTP"
                 )
@@ -51,7 +99,8 @@ def main(stop: threading.Event) -> None:
                     while not stop.is_set():
                         if not http_thread.is_alive():
                             raise RuntimeError("Pi HTTP server stopped")
-                        uart.alive()
+                        if uart is not None:
+                            uart.alive()
                         stop.wait(ALIVE_STEP)
                 finally:
                     server.shutdown()
@@ -72,4 +121,6 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    main(stop)
+    if sys.argv[1:] not in ([], ["--bench-console"]):
+        raise SystemExit("Usage: python3 main.py [--bench-console]")
+    main(stop, bench="--bench-console" in sys.argv)
