@@ -1,6 +1,6 @@
 #include "motor_console.h"
 
-#include "debug_log.h"
+#include "status.h"
 #include "encoder.h"
 #include "motor_control.h"
 #include "robot_motion.h"
@@ -10,7 +10,8 @@
 #include <string.h>
 
 #define MOTOR_CONSOLE_LINE_SIZE       32U
-#define MOTOR_CONSOLE_RX_PER_STEP     16U
+#define MOTOR_CONSOLE_RX_RING_SIZE    2048U
+#define MOTOR_CONSOLE_RX_PER_STEP     64U
 #define MOTOR_CONSOLE_REPORT_PERIOD_MS 100U
 #define MOTOR_CONSOLE_TURN_INNER_SCALE  0.80F
 
@@ -66,6 +67,9 @@ typedef enum
 } auto_route_step_t;
 
 static UART_HandleTypeDef *console_uart;
+static uint8_t console_rx_ring[MOTOR_CONSOLE_RX_RING_SIZE];
+static volatile uint32_t console_rx_laps;
+static uint32_t console_rx_consumed;
 static speed_controller_pair_t *console_speed_controllers;
 static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
@@ -95,7 +99,7 @@ static long scaled_long(float value, float scale)
 
 static void print_duties(void)
 {
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "duties: FL=%lu%%, FR=%lu%%, RL=%lu%%, RR=%lu%%",
         duty_percent(duty_front_left), duty_percent(duty_front_right),
         duty_percent(duty_rear_left), duty_percent(duty_rear_right));
@@ -110,21 +114,21 @@ static void reset_report_baseline(uint32_t now_ms)
 
 static void print_help(void)
 {
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "commands: start | start left | start right | start front left | start front right");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "groups: start group left | start group right | forward | reverse | stop | duty | help");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "maneuvers: turn left | turn right | rotate left | rotate right");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "auto route: route demo | route status | route stop");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "set duty: duty fl 0..100 | duty fr 0..100 | duty rl 0..100 | duty rr 0..100");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "safety/test: stop (immediate sleep) | ramp stop | coast | brake | limit 0..100 | limit");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "PI timing: pi period | pi period 10..100 (milliseconds)");
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "P speed: p | p target <left_rpm> <right_rpm> | p gain <left> <right> | p on | p off");
 }
 
@@ -175,25 +179,25 @@ static robot_result_t start_mode(motor_console_mode_t mode, uint32_t now_ms)
     }
 
     if (mode == MOTOR_CONSOLE_REAR_BOTH)
-        (void)DEBUG_LOG_INFO("command accepted: start (RL=%lu%%, RR=%lu%%)",
+        (void)STATUS_INFO("command accepted: start (RL=%lu%%, RR=%lu%%)",
                              duty_percent(duty_rear_left), duty_percent(duty_rear_right));
     else if (mode == MOTOR_CONSOLE_REAR_LEFT)
-        (void)DEBUG_LOG_INFO("command accepted: start left, duty=%lu%%",
+        (void)STATUS_INFO("command accepted: start left, duty=%lu%%",
                              duty_percent(duty_rear_left));
     else if (mode == MOTOR_CONSOLE_REAR_RIGHT)
-        (void)DEBUG_LOG_INFO("command accepted: start right, duty=%lu%%",
+        (void)STATUS_INFO("command accepted: start right, duty=%lu%%",
                              duty_percent(duty_rear_right));
     else if (mode == MOTOR_CONSOLE_FRONT_LEFT)
-        (void)DEBUG_LOG_INFO("command accepted: start front left, duty=%lu%% (no encoder)",
+        (void)STATUS_INFO("command accepted: start front left, duty=%lu%% (no encoder)",
                              duty_percent(duty_front_left));
     else if (mode == MOTOR_CONSOLE_FRONT_RIGHT)
-        (void)DEBUG_LOG_INFO("command accepted: start front right, duty=%lu%% (no encoder)",
+        (void)STATUS_INFO("command accepted: start front right, duty=%lu%% (no encoder)",
                              duty_percent(duty_front_right));
     else if (mode == MOTOR_CONSOLE_GROUP_LEFT)
-        (void)DEBUG_LOG_INFO("command accepted: start group left (FL=%lu%%, RL=%lu%%)",
+        (void)STATUS_INFO("command accepted: start group left (FL=%lu%%, RL=%lu%%)",
                              duty_percent(duty_front_left), duty_percent(duty_rear_left));
     else if (mode == MOTOR_CONSOLE_GROUP_RIGHT)
-        (void)DEBUG_LOG_INFO("command accepted: start group right (FR=%lu%%, RR=%lu%%)",
+        (void)STATUS_INFO("command accepted: start group right (FR=%lu%%, RR=%lu%%)",
                              duty_percent(duty_front_right), duty_percent(duty_rear_right));
     return ROBOT_OK;
 }
@@ -247,7 +251,7 @@ static void select_auto_route_step(auto_route_step_t step, uint32_t now_ms)
     }
 
     auto_route_deadline_ms = now_ms + duration_ms;
-    (void)DEBUG_LOG_INFO("route step: %s, duration=%lu ms",
+    (void)STATUS_INFO("route step: %s, duration=%lu ms",
                          auto_route_step_name(step), (unsigned long)duration_ms);
 }
 
@@ -260,12 +264,12 @@ static void start_auto_route(uint32_t now_ms)
     {
         auto_route_step = AUTO_ROUTE_IDLE;
         console_mode = MOTOR_CONSOLE_STOPPED;
-        (void)DEBUG_LOG_WARNING("route rejected: %s",
+        (void)STATUS_WARN("route rejected: %s",
                                 motor_control_result_name(result));
         return;
     }
     reset_report_baseline(now_ms);
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "route demo started; final forward lasts 4 s, then all wheels stop");
     select_auto_route_step(AUTO_ROUTE_FORWARD_1, now_ms);
 }
@@ -276,7 +280,7 @@ static void stop_auto_route(const char *message)
     speed_controller_set_enabled(console_speed_controllers, 0);
     (void)motor_control_stop_all();
     console_mode = MOTOR_CONSOLE_STOPPED;
-    (void)DEBUG_LOG_INFO("%s", message);
+    (void)STATUS_INFO("%s", message);
 }
 
 static void update_auto_route(uint32_t now_ms)
@@ -325,7 +329,7 @@ static robot_result_t select_manual_maneuver(motor_console_mode_t mode, const ch
         (void)motor_control_stop_all();
         return result;
     }
-    (void)DEBUG_LOG_INFO("command accepted: %s", name);
+    (void)STATUS_INFO("command accepted: %s", name);
     return ROBOT_OK;
 }
 
@@ -410,7 +414,7 @@ robot_result_t robot_stop(void)
     console_mode = MOTOR_CONSOLE_STOPPED;
     if (motion_initialized == 0U) return ROBOT_ERROR_NOT_INITIALIZED;
     if (result != MOTOR_CONTROL_OK) return robot_result_from_motor(result);
-    (void)DEBUG_LOG_INFO("command accepted: stop; all wheels disabled");
+    (void)STATUS_INFO("command accepted: stop; all wheels disabled");
     return ROBOT_OK;
 }
 
@@ -430,7 +434,7 @@ robot_result_t robot_ramp_stop(void)
     if (result == MOTOR_CONTROL_OK)
         result = motor_control_set_right_group(0.0F, 0.0F);
     if (result != MOTOR_CONTROL_OK) return robot_result_from_motor(result);
-    (void)DEBUG_LOG_INFO("command accepted: ramp stop");
+    (void)STATUS_INFO("command accepted: ramp stop");
     return ROBOT_OK;
 }
 
@@ -443,7 +447,7 @@ robot_result_t robot_coast(void)
     result = motor_control_coast_all();
     if (result != MOTOR_CONTROL_OK) return robot_result_from_motor(result);
     console_mode = MOTOR_CONSOLE_COAST;
-    (void)DEBUG_LOG_INFO("command accepted: coast");
+    (void)STATUS_INFO("command accepted: coast");
     return ROBOT_OK;
 }
 
@@ -456,15 +460,14 @@ robot_result_t robot_brake(void)
     result = motor_control_brake_all();
     if (result != MOTOR_CONTROL_OK) return robot_result_from_motor(result);
     console_mode = MOTOR_CONSOLE_BRAKE;
-    (void)DEBUG_LOG_INFO("command accepted: brake");
+    (void)STATUS_INFO("command accepted: brake");
     return ROBOT_OK;
 }
 
-static void report_robot_error(const char *action, robot_result_t result)
+static void report_robot_error(robot_result_t result)
 {
     if (result != ROBOT_OK)
-        (void)DEBUG_LOG_WARNING("%s rejected: %s", action,
-                                robot_result_name(result));
+        (void)STATUS_WARN("console command rejected: %s", robot_result_name(result));
 }
 
 static int execute_duty_command(const char *command)
@@ -505,19 +508,19 @@ static int execute_duty_command(const char *command)
     }
     else
     {
-        (void)DEBUG_LOG_WARNING("invalid duty wheel; use fl, fr, rl, or rr");
+        (void)STATUS_WARN("invalid duty wheel; use fl, fr, rl, or rr");
         return 1;
     }
 
     percent = strtoul(value_text, &end, 10);
     if ((end == value_text) || (*end != '\0') || (percent > 100UL))
     {
-        (void)DEBUG_LOG_WARNING("invalid duty value; use an integer from 0 to 100");
+        (void)STATUS_WARN("invalid duty value; use an integer from 0 to 100");
         return 1;
     }
 
     *target = (float)percent * 0.01F;
-    (void)DEBUG_LOG_INFO("duty updated: %c%c=%lu%%",
+    (void)STATUS_INFO("duty updated: %c%c=%lu%%",
                          wheel[0], wheel[1], percent);
     return 1;
 }
@@ -528,7 +531,7 @@ static int execute_limit_command(const char *command)
     unsigned long percent;
     if (strcmp(command, "limit") == 0)
     {
-        (void)DEBUG_LOG_INFO("limit: %lu%%",
+        (void)STATUS_INFO("limit: %lu%%",
                              duty_percent(motor_control_get_test_pwm_limit()));
         return 1;
     }
@@ -537,10 +540,10 @@ static int execute_limit_command(const char *command)
     if ((end == command + 6U) || (*end != '\0') || (percent > 100UL) ||
         (motor_control_set_test_pwm_limit((float)percent * 0.01F) != 0))
     {
-        (void)DEBUG_LOG_WARNING("invalid PWM limit; use 0..100");
+        (void)STATUS_WARN("invalid PWM limit; use 0..100");
         return 1;
     }
-    (void)DEBUG_LOG_INFO("limit updated: %lu%%", percent);
+    (void)STATUS_INFO("limit updated: %lu%%", percent);
     return 1;
 }
 
@@ -551,9 +554,9 @@ static int execute_pi_period_command(const char *command)
     if (strcmp(command, "pi period") == 0)
     {
         if (console_speed_controllers == 0)
-            (void)DEBUG_LOG_WARNING("PI controller is not initialized");
+            (void)STATUS_WARN("PI controller is not initialized");
         else
-            (void)DEBUG_LOG_INFO("pi period: %lu ms",
+            (void)STATUS_INFO("pi period: %lu ms",
                                  (unsigned long)speed_controller_get_period_ms(
                                      console_speed_controllers));
         return 1;
@@ -565,10 +568,10 @@ static int execute_pi_period_command(const char *command)
         (speed_controller_set_period_ms(console_speed_controllers,
                                         (uint32_t)period_ms) != 0))
     {
-        (void)DEBUG_LOG_WARNING("invalid PI period; use an integer from 10 to 100 ms");
+        (void)STATUS_WARN("invalid PI period; use an integer from 10 to 100 ms");
         return 1;
     }
-    (void)DEBUG_LOG_INFO("pi period updated: %lu ms", period_ms);
+    (void)STATUS_INFO("pi period updated: %lu ms", period_ms);
     return 1;
 }
 
@@ -596,12 +599,12 @@ static void print_p_status(void)
     const speed_controller_t *right;
     if (console_speed_controllers == 0)
     {
-        (void)DEBUG_LOG_WARNING("P controller is not initialized");
+        (void)STATUS_WARN("P controller is not initialized");
         return;
     }
     left = speed_controller_get(console_speed_controllers, SPEED_SIDE_LEFT);
     right = speed_controller_get(console_speed_controllers, SPEED_SIDE_RIGHT);
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "p status: enabled=%u; L target_x10=%ld,kp_x10000=%ld,rpm_x10=%ld,pwm_pct=%ld; "
         "R target_x10=%ld,kp_x10000=%ld,rpm_x10=%ld,pwm_pct=%ld",
         (unsigned int)speed_controller_is_enabled(console_speed_controllers),
@@ -625,32 +628,32 @@ static int execute_p_command(const char *command, uint32_t now_ms)
     {
         if (console_speed_controllers == 0)
         {
-            (void)DEBUG_LOG_WARNING("P controller is not initialized");
+            (void)STATUS_WARN("P controller is not initialized");
             return 1;
         }
         if ((speed_controller_get(console_speed_controllers, SPEED_SIDE_LEFT)->target_rpm == 0.0F) &&
             (speed_controller_get(console_speed_controllers, SPEED_SIDE_RIGHT)->target_rpm == 0.0F))
         {
-            (void)DEBUG_LOG_WARNING("set a non-zero P target before p on");
+            (void)STATUS_WARN("set a non-zero P target before p on");
             return 1;
         }
         if ((speed_controller_get(console_speed_controllers, SPEED_SIDE_LEFT)->kp == 0.0F) &&
             (speed_controller_get(console_speed_controllers, SPEED_SIDE_RIGHT)->kp == 0.0F))
         {
-            (void)DEBUG_LOG_WARNING("set a non-zero P gain before p on");
+            (void)STATUS_WARN("set a non-zero P gain before p on");
             return 1;
         }
         motor_result = motor_control_enable();
         if (motor_result != MOTOR_CONTROL_OK)
         {
-            (void)DEBUG_LOG_WARNING("p on rejected: %s",
+            (void)STATUS_WARN("p on rejected: %s",
                                     motor_control_result_name(motor_result));
             return 1;
         }
         speed_controller_set_enabled(console_speed_controllers, 1);
         console_mode = MOTOR_CONSOLE_P_CONTROL;
         reset_report_baseline(now_ms);
-        (void)DEBUG_LOG_INFO("p enabled; PWM starts at zero and is ramp-limited");
+        (void)STATUS_INFO("p enabled; PWM starts at zero and is ramp-limited");
         return 1;
     }
     if (strcmp(command, "p off") == 0)
@@ -658,7 +661,7 @@ static int execute_p_command(const char *command, uint32_t now_ms)
         speed_controller_set_enabled(console_speed_controllers, 0);
         (void)motor_control_stop_all();
         console_mode = MOTOR_CONSOLE_STOPPED;
-        (void)DEBUG_LOG_INFO("p disabled; motors stopped");
+        (void)STATUS_INFO("p disabled; motors stopped");
         return 1;
     }
     if (strncmp(command, "p target ", 9U) == 0)
@@ -670,10 +673,10 @@ static int execute_p_command(const char *command, uint32_t now_ms)
             (speed_controller_set_target(console_speed_controllers, SPEED_SIDE_LEFT, left) != 0) ||
             (speed_controller_set_target(console_speed_controllers, SPEED_SIDE_RIGHT, right) != 0))
         {
-            (void)DEBUG_LOG_WARNING("invalid P target; use two RPM values from -500 to 500");
+            (void)STATUS_WARN("invalid P target; use two RPM values from -500 to 500");
             return 1;
         }
-        (void)DEBUG_LOG_INFO("p target updated: L_x10=%ld,R_x10=%ld",
+        (void)STATUS_INFO("p target updated: L_x10=%ld,R_x10=%ld",
                              scaled_long(left, 10.0F), scaled_long(right, 10.0F));
         return 1;
     }
@@ -686,10 +689,10 @@ static int execute_p_command(const char *command, uint32_t now_ms)
             (speed_controller_set_kp(console_speed_controllers, SPEED_SIDE_LEFT, left) != 0) ||
             (speed_controller_set_kp(console_speed_controllers, SPEED_SIDE_RIGHT, right) != 0))
         {
-            (void)DEBUG_LOG_WARNING("invalid P gain; use two values from 0.0000 to 0.0500");
+            (void)STATUS_WARN("invalid P gain; use two values from 0.0000 to 0.0500");
             return 1;
         }
-        (void)DEBUG_LOG_INFO("p gain updated: L_x10000=%ld,R_x10000=%ld",
+        (void)STATUS_INFO("p gain updated: L_x10000=%ld,R_x10000=%ld",
                              scaled_long(left, 10000.0F), scaled_long(right, 10000.0F));
         return 1;
     }
@@ -718,7 +721,7 @@ static void execute_command(uint32_t now_ms)
     }
     if (strcmp(command, "route status") == 0)
     {
-        (void)DEBUG_LOG_INFO("route status: %s", auto_route_step_name(auto_route_step));
+        (void)STATUS_INFO("route status: %s", auto_route_step_name(auto_route_step));
         return;
     }
     if (strcmp(command, "route stop") == 0)
@@ -749,61 +752,91 @@ static void execute_command(uint32_t now_ms)
         /* Duty is applied by apply_motor_command() in this same app cycle. */
     }
     else if (strcmp(command, "start") == 0)
-        report_robot_error(command, robot_start_rear_pair());
+        report_robot_error(robot_start_rear_pair());
     else if (strcmp(command, "start left") == 0)
-        report_robot_error(command, robot_start_rear_left());
+        report_robot_error(robot_start_rear_left());
     else if (strcmp(command, "start right") == 0)
-        report_robot_error(command, robot_start_rear_right());
+        report_robot_error(robot_start_rear_right());
     else if (strcmp(command, "start front left") == 0)
-        report_robot_error(command, robot_start_front_left());
+        report_robot_error(robot_start_front_left());
     else if (strcmp(command, "start front right") == 0)
-        report_robot_error(command, robot_start_front_right());
+        report_robot_error(robot_start_front_right());
     else if (strcmp(command, "start group left") == 0)
-        report_robot_error(command, robot_start_left_group());
+        report_robot_error(robot_start_left_group());
     else if (strcmp(command, "start group right") == 0)
-        report_robot_error(command, robot_start_right_group());
+        report_robot_error(robot_start_right_group());
     else if ((strcmp(command, "forward") == 0) || (strcmp(command, "start all") == 0))
-        report_robot_error(command, robot_forward());
+        report_robot_error(robot_forward());
     else if (strcmp(command, "reverse") == 0)
-        report_robot_error(command, robot_reverse());
+        report_robot_error(robot_reverse());
     else if ((strcmp(command, "turn left") == 0) ||
              (strcmp(command, "turn right") == 0) ||
              (strcmp(command, "rotate left") == 0) ||
              (strcmp(command, "rotate right") == 0))
     {
         if (strcmp(command, "turn left") == 0)
-            report_robot_error(command, robot_turn_left());
+            report_robot_error(robot_turn_left());
         else if (strcmp(command, "turn right") == 0)
-            report_robot_error(command, robot_turn_right());
+            report_robot_error(robot_turn_right());
         else if (strcmp(command, "rotate left") == 0)
-            report_robot_error(command, robot_rotate_left());
+            report_robot_error(robot_rotate_left());
         else
-            report_robot_error(command, robot_rotate_right());
+            report_robot_error(robot_rotate_right());
     }
     else if (strcmp(command, "stop") == 0)
-        report_robot_error(command, robot_stop());
+        report_robot_error(robot_stop());
     else if (strcmp(command, "ramp stop") == 0)
-        report_robot_error(command, robot_ramp_stop());
+        report_robot_error(robot_ramp_stop());
     else if (strcmp(command, "coast") == 0)
-        report_robot_error(command, robot_coast());
+        report_robot_error(robot_coast());
     else if (strcmp(command, "brake") == 0)
-        report_robot_error(command, robot_brake());
+        report_robot_error(robot_brake());
     else if ((strcmp(command, "help") == 0) || (strcmp(command, "?") == 0))
         print_help();
     else if (length > 0U)
     {
-        (void)DEBUG_LOG_WARNING("unknown command: %s", command);
+        (void)STATUS_WARN("unknown command; type help");
         print_help();
     }
 }
 
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
+{
+    if (uart == console_uart) ++console_rx_laps;
+}
+
 static void read_commands(uint32_t now_ms)
 {
-    uint8_t character;
+    uint32_t laps;
+    uint32_t produced;
+    uint16_t remaining;
+    uint16_t position;
 
-    for (uint32_t count = 0U; count < MOTOR_CONSOLE_RX_PER_STEP; ++count)
+    if (console_uart->hdmarx == NULL) return;
+    /* The full-transfer IRQ counts laps. A reload can precede its callback;
+     * defer that short interval rather than reading a byte twice. */
+    laps = console_rx_laps;
+    remaining = (uint16_t)__HAL_DMA_GET_COUNTER(console_uart->hdmarx);
+    if (laps != console_rx_laps) return;
+    position = (remaining <= MOTOR_CONSOLE_RX_RING_SIZE)
+        ? (uint16_t)((MOTOR_CONSOLE_RX_RING_SIZE - remaining) % MOTOR_CONSOLE_RX_RING_SIZE)
+        : 0U;
+    produced = laps * MOTOR_CONSOLE_RX_RING_SIZE + position;
+    if ((int32_t)(produced - console_rx_consumed) < 0) return;
+    if (produced - console_rx_consumed > MOTOR_CONSOLE_RX_RING_SIZE)
     {
-        if (HAL_UART_Receive(console_uart, &character, 1U, 0U) != HAL_OK) return;
+        console_rx_consumed = produced;
+        console_line_length = 0U;
+        (void)STATUS_WARN("USART1 console RX overrun; discarded partial command");
+        return;
+    }
+
+    for (uint32_t count = 0U;
+         console_rx_consumed != produced && count < MOTOR_CONSOLE_RX_PER_STEP;
+         ++count)
+    {
+        uint8_t character = console_rx_ring[console_rx_consumed % MOTOR_CONSOLE_RX_RING_SIZE];
+        ++console_rx_consumed;
 
         if ((character == '\r') || (character == '\n'))
         {
@@ -986,7 +1019,7 @@ static void report_encoder(uint32_t now_ms)
     previous_left_total = left_total;
     previous_right_total = right_total;
     previous_report_ms = now_ms;
-    (void)DEBUG_LOG_INFO(
+    (void)STATUS_INFO(
         "encoder rear: RL total=%ld, period=%ld, rpm_x100=%ld, rpm_ema_x100=%ld, "
         "rad_s_x1000=%ld, rad_s_ema_x1000=%ld, speed_mm_s=%ld, speed_ema_mm_s=%ld, "
         "p_enabled=%u,p_l_pwm_pct=%ld,p_r_pwm_pct=%ld; "
@@ -1013,12 +1046,19 @@ void motor_console_init(UART_HandleTypeDef *uart)
     duty_rear_left = MOTOR_CONSOLE_DUTY_REAR_LEFT;
     duty_rear_right = MOTOR_CONSOLE_DUTY_REAR_RIGHT;
     console_line_length = 0U;
+    console_rx_laps = 0U;
+    console_rx_consumed = 0U;
     next_report_ms = 0U;
     previous_report_ms = 0U;
     auto_route_step = AUTO_ROUTE_IDLE;
     auto_route_deadline_ms = 0U;
     motion_initialized = 1U;
-    (void)DEBUG_LOG_INFO("motor console ready; type help");
+    if (HAL_UART_Receive_DMA(console_uart, console_rx_ring,
+                             MOTOR_CONSOLE_RX_RING_SIZE) == HAL_OK)
+        __HAL_DMA_DISABLE_IT(console_uart->hdmarx, DMA_IT_HT);
+    else
+        (void)STATUS_WARN("USART1 console RX DMA start failed");
+    (void)STATUS_INFO("motor console ready; type help");
 }
 
 void motor_console_set_speed_controllers(speed_controller_pair_t *controllers)
@@ -1038,12 +1078,12 @@ void motor_console_process(uint32_t now_ms)
         !motor_control_is_enabled())
     {
         console_mode = MOTOR_CONSOLE_STOPPED;
-        (void)DEBUG_LOG_WARNING("motor disabled; command state reset");
+        (void)STATUS_WARN("motor disabled; command state reset");
     }
     motion_result = apply_motor_command();
     if (motion_result != ROBOT_OK)
     {
-        (void)DEBUG_LOG_WARNING("motion update failed: %s",
+        (void)STATUS_WARN("motion update failed: %s",
                                 robot_result_name(motion_result));
         auto_route_step = AUTO_ROUTE_IDLE;
         console_mode = MOTOR_CONSOLE_STOPPED;
@@ -1055,13 +1095,13 @@ void motor_console_process(uint32_t now_ms)
         if (coast_result == MOTOR_CONTROL_OK)
         {
             console_mode = MOTOR_CONSOLE_COAST;
-            (void)DEBUG_LOG_INFO("ramp stop complete; coast");
+            (void)STATUS_INFO("ramp stop complete; coast");
         }
         else
         {
             console_mode = MOTOR_CONSOLE_STOPPED;
             (void)motor_control_stop_all();
-            (void)DEBUG_LOG_WARNING("ramp stop coast failed: %s",
+            (void)STATUS_WARN("ramp stop coast failed: %s",
                                     motor_control_result_name(coast_result));
         }
     }

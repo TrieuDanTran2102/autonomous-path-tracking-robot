@@ -97,7 +97,7 @@ Khi nhận STOP, Pi khóa luồng phát lệnh chuyển động, bỏ các frame
 trong hàng đợi thường và dành một ô ưu tiên cho STOP. Một frame đã được
 UART chọn có thể hoàn tất trước STOP. Các yêu cầu STOP đồng thời dùng chung
 ID đang chờ. HTTP 202 trả `{"accepted":true,"command_id":"<id>"}` và
-chỉ xác nhận Pi tiếp nhận. Nếu UART đang đóng, trả 503 `uart_unavailable`.
+chỉ xác nhận Pi tiếp nhận. HTTP 503 dùng `command_backend_unavailable` khi router chưa có backend, hoặc `uart_unavailable` khi backend thật không mở được UART hay cổng đã đóng. Ping/status tiếp tục trả lời khi UART không mở được.
 
 Đọc `GET /v1/commands/<id>` với cùng token để lấy `command_id`, `command`,
 `seq`, `state`, `frame_ack` và `error`. Pi giữ tối đa 256 kết quả trong bộ
@@ -107,21 +107,41 @@ nhớ của tiến trình.
 | --- | --- |
 | `queued` | Pi xếp STOP vào ô ưu tiên hoặc đang ghi frame. |
 | `sent` | Driver UART ghi đủ 8 byte. |
-| `frame_received` | STM32 trả ACK_UART `0x10` đúng sequence. |
-| `executed` | STM32 trả ACK_MOTOR `0x20` đúng sequence. |
+| `frame_received` | STM32 trả ACK_UART `0x10` khớp sequence và tag. |
+| `executed` | STM32 trả ACK_MOTOR `0x20` khớp sequence và tag. |
 | `unconfirmed` | Hết cửa sổ 750 ms mà chưa đủ bằng chứng. `frame_ack` giữ lại bằng chứng ACK_UART nếu có. |
-| `failed` | Pi không ghi được đủ frame, hoặc STOP hết hạn khi còn chờ UART. |
+| `failed` | Pi ghi thiếu frame, STOP hết hạn khi còn chờ UART hoặc STM32 trả lỗi dừng. |
 
-Pi gửi opcode `0x02`, data 0, sequence 1–255. Phiên UART chỉ xác nhận
-sequence chưa từng cấp trong phiên đó. Nếu sequence quay vòng, Pi vẫn
-chuyển STOP xuống STM32 nhưng kết quả là `unconfirmed` với
-`sequence_reused` vì ACK trên dây không có ID phiên hoặc opcode lệnh gốc.
-Kết quả hết hạn không đổi khi nhận ACK đến muộn. Cơ chế đối chiếu này có
-phạm vi một phiên UART. Firmware hiện không có mã phiên để phân biệt ACK
-cũ sau khi cả tiến trình Pi khởi động lại. Pi không tự thử gửi lại.
-STM32 có nhánh STOP riêng trước hàng đợi motor. Nhánh này cắt đầu ra ngay,
-trả ACK_MOTOR và yêu cầu task motor bỏ lệnh cũ. Độ trễ và đầu ra vật lý cần
-được đo trên bàn thử.
+Pi gửi STOP `0x02` với sequence 1–255 và tag 16 bit khác 0 trong data.
+Firmware mới trả lại sequence và tag trong ACK/lỗi. Pi dò cả hai trường
+và mã phản hồi, kể cả khi sequence quay từ 255 về 1. Khi Pi khởi động lại,
+sequence và tag khởi đầu ngẫu nhiên. Giao thức hữu hạn vẫn có khả năng
+trùng cặp nếu một phản hồi tồn đọng đúng hai giá trị đó. Pi bỏ ACK tới sau
+khi lệnh kết thúc và không tự gửi lại. Dùng cùng phiên bản firmware và Pi.
+
+STOP vượt qua hàng đợi motor ngay cả khi sequence bị từ chối. Pi chỉ báo
+`executed` sau ACK_MOTOR khớp, được phát sau khi firmware cắt và taskMotor
+dọn lệnh cũ thành công. Kết quả này không thay thế số đo bánh hoặc PWM.
+
+## Công cụ bàn thử nội bộ
+
+Khi được phép thử trên bàn, dùng entry point Pi với `--bench-console` và
+cùng cấu hình token của dịch vụ. Chạy duy nhất một tiến trình mở UART.
+
+```bash
+python3 RaspberryPi/Workspace/main.py --bench-console
+```
+
+- `stop` gửi STOP và in kết quả theo ID/sequence.
+- `sync` gửi `0x06` với tag của STOP thành công gần nhất. Phải có `0x18`.
+- `recover` gửi `0x01` để thoát FAILSAFE sau SYNC. Phải có `0x1A`.
+- `front-left` gửi lệnh cố định hiện có `0x43` cho bánh trước trái. Cần SYNC
+  thành công và heartbeat mới. Gõ `stop` để kết thúc thử.
+- `quit` hoặc EOF kết thúc tiến trình. Dừng thử bằng STOP trước khi thoát.
+
+Công cụ dùng cùng instance UART với HTTP và heartbeat. START mission và ARM
+trên HTTP thật vẫn bị khóa. Hai opcode cũ 0x03/0x04 còn trong enum cho test
+hồi quy giả lập, không dùng trong công cụ bàn thử.
 
 ## Checklist bàn thử STOP
 
@@ -129,6 +149,8 @@ Chỉ triển khai hoặc phát lệnh khi người vận hành yêu cầu. Nân
 hoặc tách tải động cơ và chuẩn bị ngắt nguồn motor.
 
 - [ ] Quan sát ping và status. Upload cùng mission hai lần, kiểm tra hash và một file lưu. Xác nhận upload không gây frame lệnh UART.
-- [ ] Gửi STOP qua dashboard. Capture frame `0x02` và đối chiếu cùng sequence trong GET, ACK_UART và ACK_MOTOR. Đo nSLEEP/PWM. Lặp khi hàng đợi motor STM32 đầy trong cấu hình bàn thử, rồi xác nhận lệnh chạy cũ không được thực thi sau STOP.
+- [ ] Gửi STOP trước qua dashboard hoặc API. Capture frame `0x02` và đối chiếu cùng sequence trong GET, ACK_UART và ACK_MOTOR. Đo nSLEEP/PWM. Lặp khi hàng đợi motor STM32 đầy trong cấu hình bàn thử, rồi xác nhận lệnh chạy cũ không được thực thi sau STOP.
 - [ ] Chặn đường ACK từ STM32 đến Pi. Gửi STOP qua API Pi trên bàn thử khi MOTOR LINK đã xuống. Kiểm tra kết quả `unconfirmed` và nút STOP trên dashboard bị vô hiệu hóa. Khôi phục ACK heartbeat, xác nhận không có STOP phát lại, START hoặc chuyển động tự khởi động.
+- [ ] Sau STOP thành công, nhập `sync`, `recover` nếu có FAILSAFE, rồi `front-left` và `stop`. Quan sát chỉ bánh trước trái có lệnh chạy và xác minh ngõ ra dừng sau STOP.
+- [ ] Khởi động lại Pi. Xác minh heartbeat lên mà không có chuyển động. Dùng STOP mới, SYNC và RECOVER tường minh trước khi gửi lại lệnh cố định.
 - [ ] Gửi START và ARM, kiểm tra 409 và không có opcode điều khiển tương ứng trên UART. Kiểm tra telemetry thật trả 204.

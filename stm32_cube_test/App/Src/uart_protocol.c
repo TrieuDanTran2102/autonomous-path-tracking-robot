@@ -16,15 +16,7 @@ extern const osThreadAttr_t taskUart_attributes;
 static volatile uint8_t rx_ring[RX_RING_SIZE];
 static uint8_t rx_batch[RX_RING_SIZE];
 static volatile uint32_t rx_fault;
-static volatile struct {
-    uint32_t uart_errors;
-    uint32_t last_hal_error;
-    uint32_t restart_failures;
-    uint32_t task_start_failures;
-    uint32_t overrun_windows;
-    uint32_t malformed;
-    uint32_t status_drops;
-} uart_rx_diag; /* Inspect in the debugger without printing on USART3. */
+static volatile uart_rx_diagnostics_t uart_rx_diag;
 
 static uint8_t candidate[UART_FRAME_SIZE];
 static uint16_t rx_cursor;
@@ -40,6 +32,11 @@ void uart_protocol_init(void)
     link_watchdog_init();
     taskUartHandle = osThreadNew(uartTask_handle, NULL, &taskUart_attributes);
     if (taskUartHandle == NULL) ++uart_rx_diag.task_start_failures;
+}
+
+uart_rx_diagnostics_t uart_protocol_rx_diagnostics(void)
+{
+    return uart_rx_diag;
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
@@ -129,60 +126,64 @@ static int valid_frame(const uart_packet_t *packet)
     }
     return 1;
 }
-// Phat hien mat goi (chi log, khong tu choi goi)
-static seq_result_t  track_seq(uint8_t seq) {
-    static uint8_t last_seq = PACKET_SEQ_NONE;
-    if (seq == PACKET_SEQ_NONE) return SEQ_OK;
-    if (last_seq == PACKET_SEQ_NONE) { last_seq = seq; return SEQ_OK; }
+static uint8_t last_seq;
 
-    if (seq == last_seq) {                       // retry: giữ nguyên last_seq
-        status_post_error(SRC_UART, ERR_UART_SEQ_DUP, seq, 0, seq);
-        return SEQ_DUP;
-    }
-
-    uint8_t expected = (uint8_t)(last_seq % 255U + 1U);
-    uint8_t ahead = (uint8_t)(((int)seq - (int)expected + 255) % 255);  // 0..254
-    last_seq = seq;
-
-    if (ahead == 0) return SEQ_OK;
-    if (ahead <= 127) {
-        status_post_error(SRC_UART, ERR_UART_SEQ_GAP, expected, seq, seq);
-        return SEQ_GAP;
-    }
-    status_post_error(SRC_UART, ERR_UART_SEQ_BACK, expected, seq, seq);
-    return SEQ_BACK;
+static status_id_t sequence_error(uint8_t seq)
+{
+    if (seq == PACKET_SEQ_NONE) return ERR_UART_SYNC_REQUIRED;
+    if (last_seq == PACKET_SEQ_NONE) return 0;
+    if (seq == last_seq) return ERR_UART_SEQ_DUP;
+    uint8_t expected = last_seq % 255U + 1U;
+    uint8_t ahead = ((int)seq - (int)expected + 255) % 255;
+    if (ahead == 0U) return 0;
+    return ahead <= 127U ? ERR_UART_SEQ_GAP : ERR_UART_SEQ_BACK;
 }
 
-/* Điều phối lệnh theo trạng thái liên kết */
-static void dispatch_command(const uart_packet_t *p, uint32_t rx_cycles)
+static void accept_frame(const uart_packet_t *p, uint32_t rx_cycles)
 {
-    uint8_t f = motor_cmd_flags(p->command);
-
-    if ((f & MCF_KNOWN) == 0U) {
-        status_post_error(SRC_MOTOR, ERR_MOTOR_INVALID_CMD, p->command, 0, p->seq);
-        return;
-    }
-    if (f & MCF_EXIT_FAILSAFE) link_watchdog_on_start(); /* gọi hook exit trước khi lệnh khác tới motor */
-    if ((f & MCF_MOTION) == 0U) return; /* IDLE, START: chỉ tầng giao thức */
-
-    if ((f & MCF_BLOCK_FAILSAFE) && link_get_state() == LINK_FAILSAFE) {
-        status_post_error(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, p->command, 0, p->seq);
-        return;
-    }
-    (void)motor_cmd_post(p->command, p->data, p->seq, rx_cycles);
-}
-
-static void accept_frame(const uart_packet_t *packet, uint32_t rx_cycles)
-{
-    uint32_t latency_us = DWT_CyclesToUs(DWT_GetCycles() - rx_cycles);
-    seq_result_t seq = track_seq(packet->seq);
-    status_id_t ack = (packet->command == CMD_HEARTBEAT) ? ACK_HEARTBEAT : ACK_UART;
-    if (!status_post_ack(SRC_UART, ack, latency_us, packet->seq))
+    uint32_t value = p->data;
+    if (value == 0U || p->command == CMD_HEARTBEAT)
+        value = DWT_CyclesToUs(DWT_GetCycles() - rx_cycles);
+    status_id_t ack = p->command == CMD_HEARTBEAT ? ACK_HEARTBEAT : ACK_UART;
+    if (p->command == CMD_HEARTBEAT && p->seq == PACKET_SEQ_NONE)
+        ++uart_rx_diag.heartbeat_received;
+    if (!status_post_ack(SRC_UART, ack, value, p->seq))
         ++uart_rx_diag.status_drops;
     link_watchdog_feed(link_now_ms());
 
-    if (packet->command != CMD_HEARTBEAT && seq != SEQ_DUP)
-        dispatch_command(packet, rx_cycles);
+    if (p->command == CMD_HEARTBEAT) return;
+    if (p->command == CMD_SYNC) {
+        int synced = p->seq != PACKET_SEQ_NONE && motor_cmd_sync(p->data);
+        if (synced) last_seq = p->seq;
+        status_post_ack(SRC_UART, synced ? ACK_SYNC : ERR_UART_SYNC_REQUIRED,
+                        p->data, p->seq);
+        return;
+    }
+
+    status_id_t error = sequence_error(p->seq);
+    if (p->command == CMD_STOP) {
+        if (error) status_post_ack(SRC_UART, error, p->data, p->seq);
+        if (motor_cmd_post(p->command, p->data, p->seq, rx_cycles) && !error)
+            last_seq = p->seq;
+        return;
+    }
+    uint8_t flags = motor_cmd_flags(p->command);
+    if (!(flags & MCF_KNOWN)) {
+        status_post_ack(SRC_MOTOR, ERR_MOTOR_INVALID_CMD, p->data, p->seq);
+        return;
+    }
+    if (error) {
+        if (error == ERR_UART_SEQ_GAP) motor_cmd_sequence_gap();
+        status_post_ack(SRC_UART, error, p->data, p->seq);
+        return;
+    }
+    if (flags & MCF_EXIT_FAILSAFE) {
+        link_watchdog_on_start();
+        status_post_ack(SRC_UART, ACK_LINK_RECOVERED, p->data, p->seq);
+    }
+    if ((flags & MCF_MOTION) && !motor_cmd_post(p->command, p->data, p->seq, rx_cycles))
+        return;
+    last_seq = p->seq;
 }
 
 static void parse_byte(uint8_t byte, uint32_t rx_cycles)
@@ -275,6 +276,7 @@ static void poll_rx(void)
     rx_cursor = producer;
     cursor_ms = sampled_ms;
     cursor_cycles = sampled_cycles;
+    uart_rx_diag.bytes_received += count;
     for (uint16_t i = 0; i < count; ++i) parse_byte(rx_batch[i], sampled_cycles);
 }
 

@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import struct
 import threading
 import time
 from dataclasses import dataclass
 from uuid import uuid4
+from secrets import randbelow
 
 from enum import IntEnum
 from typing import Callable, Iterator, NamedTuple
 
-import serial  # type: ignore # pip install pyserial
+try:
+    import serial  # type: ignore # pip install pyserial for hardware
+except ImportError:
+    serial = None
 
 from heartbeat_state import HEARTBEAT_PERIOD_MS, HeartbeatState
 
@@ -42,9 +47,12 @@ class Command(IntEnum):
     IDLE                                = 0x00
     START                               = 0x01
     STOP                                = 0x02
+    # Historical values kept for protocol simulations. Current STM32 rejects them.
     SET_SPEED                           = 0x03
     SET_DIRECTION                       = 0x04
     HEARTBEAT                           = 0x05
+    SYNC                                = 0x06
+    START_FRONT_LEFT                    = 0x43
 
 
 class Status(IntEnum):
@@ -56,13 +64,18 @@ class Status(IntEnum):
     ERR_UART_SEQ_GAP                    = 0x15
     ERR_UART_SEQ_DUP                    = 0x16
     ERR_UART_SEQ_BACK                   = 0x17
+    ACK_SYNC                            = 0x18
+    ERR_UART_SYNC_REQUIRED              = 0x19
+    ACK_LINK_RECOVERED                  = 0x1A
     ACK_MOTOR                           = 0x20
     ERR_MOTOR_OVERCURRENT               = 0x21
     ERR_MOTOR_STALL                     = 0x22
     ERR_MOTOR_INVALID_CMD               = 0x23
     ERR_MOTOR_CMD_QUEUE_FULL            = 0x24
     ERR_MOTOR_SPEED_RANGE               = 0x25
+    ERR_MOTOR_STOP_FAILED               = 0x26
     ACK_HEARTBEAT                       = 0x30
+    ERR_LINK_CMD_BLOCKED                = 0x33
 
 
 class StatusMsg(NamedTuple):
@@ -149,7 +162,11 @@ class PacketParser:
 
 # ---- handler mặc định ----
 StatusHandler = Callable[[StatusMsg], None]
-_ACK_TEXT = {Status.ACK_UART: "Command Valid", Status.ACK_MOTOR: "Command Executed", Status.ACK_HEARTBEAT: "Heartbeat OK"}
+_ACK_TEXT = {
+    Status.ACK_UART: "Command Valid", Status.ACK_MOTOR: "Command Executed",
+    Status.ACK_HEARTBEAT: "Heartbeat OK", Status.ACK_SYNC: "Sequence Synchronized",
+    Status.ACK_LINK_RECOVERED: "Watchdog Recovered",
+}
 
 
 # def _on_ack(msg: StatusMsg) -> None:
@@ -171,34 +188,57 @@ def _put(q: queue.Queue, item) -> bool:
     return True
 
 
-STOP_TIMEOUT_S = 0.75
+COMMAND_TIMEOUT_S = 0.75
+COMMAND_ERRORS = frozenset({
+    Status.ERR_UART_SEQ_GAP, Status.ERR_UART_SEQ_DUP, Status.ERR_UART_SEQ_BACK,
+    Status.ERR_UART_SYNC_REQUIRED, Status.ERR_MOTOR_INVALID_CMD,
+    Status.ERR_MOTOR_CMD_QUEUE_FULL, Status.ERR_MOTOR_STOP_FAILED,
+    Status.ERR_LINK_CMD_BLOCKED,
+})
 
 
 @dataclass
-class StopResult:
+class CommandResult:
     command_id: str
     seq: int
     deadline: float
-    confirmable: bool
+    command: Command
+    tag: int
+    queued_at: float
     state: str = "queued"
     frame_ack: bool = False
-    motor_ack: bool = False
+    completion: str | None = None
     error: str | None = None
 
 
 class UartProtocol:
-    def __init__(self, port: str = "/dev/serial0", baudrate: int = BAUD) -> None:
-        self._ser = serial.Serial(port, baudrate, timeout=0.02, write_timeout=0.1)
+    def __init__(self, port: str = "/dev/serial0", baudrate: int = BAUD, *,
+                 initial_sequence: int = 1, serial_factory=None) -> None:
+        if serial_factory is None:
+            if serial is None:
+                raise OSError("pyserial is required for real UART")
+            serial_factory = serial.Serial
+        self._ser = serial_factory(port, baudrate, timeout=0.02, write_timeout=0.1)
+        if os.name == "posix" and hasattr(self._ser, "fileno"):
+            import fcntl
+
+            try:
+                fcntl.flock(self._ser.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                self._ser.close()
+                raise OSError(f"Cannot own UART {port}: {exc}") from exc
         self._parser = PacketParser()
         self._tx_q: queue.Queue = queue.Queue(QUEUE_LEN)
         self._status_q: queue.Queue = queue.Queue(QUEUE_LEN)
-        self._next_seq = 1                   # seq lệnh gửi đi: 1..255, không dùng 0
+        self._next_seq = initial_sequence
         self._seq_lock = threading.Lock()
         self._tx_ready = threading.Event()
         self._motion_inhibited = False
-        self._used_sequences: set[int] = set()
-        self._stop_results: dict[str, StopResult] = {}
-        self._pending_stop: StopResult | None = None
+        self._next_tag = randbelow(65535) + 1
+        self._confirmed_stop_tag = 0
+        self._bench_ready = False
+        self._results: dict[str, CommandResult] = {}
+        self._pending: CommandResult | None = None
         self._last_alive = float("-inf")     # mốc alive() cuối; -inf = chưa gọi lần nào
         self._last_tx = float("-inf")        # mốc frame bằng chứng sống cuối đã ghi ra serial
         self._stopping = threading.Event()
@@ -233,7 +273,18 @@ class UartProtocol:
     def heartbeat_ack_age_ms(self) -> int | None:
         return self._heartbeat_state.heartbeat_ack_age_ms()
 
+    def bench_motion_ready(self) -> bool:
+        with self._seq_lock:
+            return self._bench_ready
+
     def _on_ack(self, msg: StatusMsg) -> None:
+        with self._seq_lock:
+            tagged = any(result.seq == msg.seq and result.tag == msg.data
+                         for result in self._results.values())
+        if tagged:
+            log.info("%s %s (tag=%u) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id],
+                     msg.data, _seq_str(msg.seq))
+            return
         log.info("%s %s (%u us) seq=%s", status_to_str(msg.id), _ACK_TEXT[msg.id],
                  msg.data, _seq_str(msg.seq))
 
@@ -254,76 +305,144 @@ class UartProtocol:
             if not _put(self._tx_q, frame):
                 return SEQ_NONE
             self._next_seq = seq % 255 + 1
-            self._used_sequences.add(seq)
             self._tx_ready.set()
             return seq
+
+    def _queue_command(self, command: Command, tag: int | None = None) -> str:
+        if self._stopping.is_set() or not getattr(self._ser, "is_open", True):
+            raise RuntimeError("uart_unavailable")
+        if tag is None:
+            tag = self._next_tag
+            self._next_tag = tag % 65535 + 1
+        seq = self._next_seq
+        self._next_seq = seq % 255 + 1
+        queued_at = time.monotonic()
+        result = CommandResult(uuid4().hex, seq, queued_at + COMMAND_TIMEOUT_S,
+                               command, tag, queued_at)
+        if len(self._results) >= 256:
+            del self._results[next(iter(self._results))]
+        self._results[result.command_id] = result
+        self._pending = result
+        log.info("UART queued command=%s opcode=0x%02X seq=%d tag=%d command_id=%s",
+                 command.name, command, seq, tag, result.command_id)
+        self._tx_ready.set()
+        return result.command_id
 
     def request_stop(self) -> str:
         with self._seq_lock:
             self._motion_inhibited = True
-            # The single writer may finish a frame already selected for TX.
-            # No queued command can pass the priority STOP after this point.
+            self._bench_ready = False
+            self._confirmed_stop_tag = 0
             while True:
                 try:
                     self._tx_q.get_nowait()
                 except queue.Empty:
                     break
-            self._expire_stop()
-            if self._stopping.is_set():
-                raise RuntimeError("uart_unavailable")
-            if self._pending_stop is not None:
-                return self._pending_stop.command_id
+            self._expire_command()
+            if self._pending is not None:
+                if self._pending.command == Command.STOP:
+                    return self._pending.command_id
+                self._finish(self._pending, "unconfirmed", "superseded_by_stop")
+            return self._queue_command(Command.STOP)
 
-            seq = self._next_seq
-            self._next_seq = seq % 255 + 1
-            result = StopResult(uuid4().hex, seq, time.monotonic() + STOP_TIMEOUT_S,
-                                seq not in self._used_sequences)
-            self._used_sequences.add(seq)
-            if len(self._stop_results) >= 256:
-                del self._stop_results[next(iter(self._stop_results))]
-            self._stop_results[result.command_id] = result
-            self._pending_stop = result
-            self._tx_ready.set()
-            return result.command_id
-
-    def stop_result(self, command_id: str) -> dict | None:
+    def request_bench_command(self, command: Command) -> str:
         with self._seq_lock:
-            self._expire_stop()
-            result = self._stop_results.get(command_id)
+            self._expire_command()
+            if self._pending is not None:
+                raise RuntimeError("command_pending")
+            if command == Command.SYNC and self._confirmed_stop_tag:
+                return self._queue_command(command, self._confirmed_stop_tag)
+            if command in (Command.START, Command.START_FRONT_LEFT) and self._bench_ready:
+                return self._queue_command(command)
+            raise RuntimeError("confirmed_stop_and_sync_required")
+
+    def command_result(self, command_id: str) -> dict | None:
+        with self._seq_lock:
+            self._expire_command()
+            result = self._results.get(command_id)
             if result is None:
                 return None
             return {
-                "command_id": command_id, "command": "STOP", "seq": result.seq,
+                "command_id": command_id, "command": result.command.name, "seq": result.seq,
                 "state": "queued" if result.state == "sending" else result.state,
                 "frame_ack": result.frame_ack, "error": result.error,
             }
 
-    def _expire_stop(self) -> None:
-        result = self._pending_stop
+    def stop_result(self, command_id: str) -> dict | None:
+        result = self.command_result(command_id)
+        return result if result and result["command"] == "STOP" else None
+
+    def _finish(self, result: CommandResult, state: str, error: str | None = None) -> None:
+        log.info("UART result command=%s seq=%d command_id=%s state=%s error=%s elapsed_ms=%.1f",
+                 result.command.name, result.seq, result.command_id, state, error,
+                 (time.monotonic() - result.queued_at) * 1000)
+        result.state, result.error = state, error
+        self._pending = None
+        if state != "executed":
+            self._bench_ready = False
+            self._confirmed_stop_tag = 0
+        elif result.command == Command.STOP:
+            self._confirmed_stop_tag = result.tag
+        elif result.command == Command.SYNC:
+            self._confirmed_stop_tag = 0
+            self._bench_ready = True
+
+    def _expire_command(self) -> None:
+        result = self._pending
         if result is not None and time.monotonic() >= result.deadline:
             if result.state == "queued":
-                result.state, result.error = "failed", "uart_queue_timeout"
+                self._finish(result, "failed", "uart_queue_timeout")
             else:
-                result.state = "unconfirmed"
-                result.error = "ack_timeout" if result.confirmable else "sequence_reused"
-            self._pending_stop = None
+                self._finish(result, "unconfirmed", "ack_timeout")
 
-    def _stop_status(self, msg: StatusMsg) -> None:
+    def _command_status(self, msg: StatusMsg) -> None:
         with self._seq_lock:
-            self._expire_stop()
-            result = self._pending_stop
-            if (result is None or result.seq != msg.seq or not result.confirmable
-                    or result.state not in ("sending", "sent", "frame_received")):
+            self._expire_command()
+            result = self._pending
+            reason = None
+            if result is None:
+                reason = "no_pending_command (late or unsolicited)"
+            elif result.seq != msg.seq:
+                reason = f"wrong_sequence (expected {result.seq})"
+            elif result.tag != msg.data:
+                reason = "wrong_tag"
+            elif result.state == "queued":
+                reason = "command_not_sent"
+            if reason is not None:
+                if self._results and (msg.id in _ACK_TEXT or msg.id in COMMAND_ERRORS):
+                    log.info("UART ignored %s code=0x%02X seq=%d data=%d: %s",
+                             status_to_str(msg.id), msg.id, msg.seq, msg.data, reason)
                 return
+            log.info("UART matched %s code=0x%02X seq=%d tag=%d command_id=%s elapsed_ms=%.1f",
+                     status_to_str(msg.id), msg.id, msg.seq, msg.data, result.command_id,
+                     (time.monotonic() - result.queued_at) * 1000)
             if msg.id == Status.ACK_UART:
                 result.frame_ack = True
                 if result.state == "sent":
                     result.state = "frame_received"
-            if msg.id == Status.ACK_MOTOR:
-                result.motor_ack = True
-                if result.state != "sending":
-                    result.state = "executed"
-                    self._pending_stop = None
+                return
+            expected = {
+                Command.SYNC: Status.ACK_SYNC,
+                Command.START: Status.ACK_LINK_RECOVERED,
+            }.get(result.command, Status.ACK_MOTOR)
+            if msg.id == expected:
+                result.completion = "executed"
+            elif msg.id in COMMAND_ERRORS and (
+                result.command != Command.STOP or msg.id == Status.ERR_MOTOR_STOP_FAILED
+            ):
+                result.completion = status_to_str(msg.id)
+            else:
+                log.info("UART ignored %s seq=%d for %s: expected %s",
+                         status_to_str(msg.id), msg.seq, result.command.name, expected.name)
+                return
+            if result.state != "sending":
+                self._complete_reply(result)
+
+    def _complete_reply(self, result: CommandResult) -> None:
+        if result.completion == "executed":
+            self._finish(result, "executed")
+        else:
+            self._finish(result, "failed", result.completion)
 
     def on_status(self, status_id: int) -> Callable[[StatusHandler], StatusHandler]:
         def register(fn: StatusHandler) -> StatusHandler:
@@ -356,11 +475,11 @@ class UartProtocol:
             self._tx_ready.wait(0.05)
             self._tx_ready.clear()
             with self._seq_lock:
-                self._expire_stop()
-                result = self._pending_stop
+                self._expire_command()
+                result = self._pending
                 if result is not None and result.state == "queued":
                     result.state = "sending"
-                    frame = encode(Command.STOP, 0, result.seq)
+                    frame = encode(result.command, result.tag, result.seq)
                 else:
                     result = None
                     try:
@@ -374,19 +493,20 @@ class UartProtocol:
                 return
             try:
                 written = self._ser.write(frame)
-            except serial.SerialException as exc:
+            except OSError as exc:
                 log.warning("UART write failed: %s", exc)
                 written = 0
             if result is not None:
+                if written == len(frame):
+                    log.info("UART written command=%s opcode=0x%02X seq=%d command_id=%s",
+                             result.command.name, result.command, result.seq, result.command_id)
                 with self._seq_lock:
-                    self._expire_stop()
-                    if self._pending_stop is result:
+                    self._expire_command()
+                    if self._pending is result:
                         if written != len(frame):
-                            result.state, result.error = "failed", "uart_write_failed"
-                            self._pending_stop = None
-                        elif result.motor_ack:
-                            result.state = "executed"
-                            self._pending_stop = None
+                            self._finish(result, "failed", "uart_write_failed")
+                        elif result.completion:
+                            self._complete_reply(result)
                         else:
                             result.state = "frame_received" if result.frame_ack else "sent"
             if written != len(frame):
@@ -401,14 +521,14 @@ class UartProtocol:
         while not self._stopping.is_set():
             try:
                 chunk = self._ser.read(self._ser.in_waiting or 1)
-            except serial.SerialException as exc:
+            except OSError as exc:
                 log.error("UART read failed: %s", exc)
                 return
             for msg in self._parser.feed(chunk):
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
                     self._heartbeat_state.record_ack()
-                elif msg.id in (Status.ACK_UART, Status.ACK_MOTOR):
-                    self._stop_status(msg)
+                elif msg.seq != SEQ_NONE:
+                    self._command_status(msg)
                 if not self.status_post(msg):
                     log.warning("Status queue full. Status dropped")
 

@@ -1,6 +1,6 @@
 #include "system_error.h"
 
-#include "debug_log.h"
+#include "status.h"
 #include "stm32f4xx_hal.h"
 
 static volatile system_error_state_t error_state;
@@ -27,7 +27,7 @@ void system_error_raise(system_error_code_t code)
     error_state.last_timestamp_ms = now_ms;
     error_state.total_count++;
 
-    (void)DEBUG_LOG_ERROR("system error: %s (%u), count=%lu",
+    (void)STATUS_ERROR("system error: %s (%u), count=%lu",
                           system_error_name(code), (unsigned int)code,
                           (unsigned long)error_state.total_count);
 }

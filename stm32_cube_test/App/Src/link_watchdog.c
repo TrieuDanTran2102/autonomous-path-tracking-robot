@@ -1,6 +1,6 @@
 #include "link_watchdog.h"
 #include "cmsis_os2.h"
-#include "debug_log.h"
+#include <stddef.h>
 
 #ifndef __weak
 #define __weak __attribute__((weak))

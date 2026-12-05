@@ -173,14 +173,6 @@ int main(void)
   /* USER CODE BEGIN 2 */
   /* USART1 (PA9/PA10) is the accessible UART header used for bootloader/debug. */
   debug_log_init(&huart1);
-  // debug_log_init(&huart3);
-  (void)DEBUG_LOG_INFO("boot: STM32 motor controller starting");
-  app_init();
-
-  status_init();
-  motor_cmd_init();
-  uart_protocol_init();
-  // HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
 
   /* USER CODE END 2 */
 
@@ -224,7 +216,11 @@ int main(void)
   // taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  status_init();
+  (void)STATUS_INFO("boot: STM32 motor controller starting");
+  app_init();
+  motor_cmd_init();
+  uart_protocol_init();
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */

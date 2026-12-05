@@ -11,7 +11,12 @@
 
 static osMessageQueueId_t motor_cmd_queue;
 static osThreadId_t motor_task_handle;
-static volatile uint8_t stop_request;
+static uint8_t stop_request;
+static uint8_t motion_allowed;
+static uint16_t stop_cookie;
+static uint16_t requested_cookie;
+static motor_cmd_msg_t stop_replies[MOTOR_CMD_QUEUE_LEN];
+static uint8_t stop_reply_count;
 
 static const osThreadAttr_t motor_task_attr = {
     .name = "taskMotor",
@@ -75,57 +80,80 @@ static void execute(const motor_cmd_msg_t *m)
     uint8_t flags = motor_cmd_flags(m->cmd);
     robot_fn_t fn = (m->cmd < CMD_MAX_COMMANDS) ? cmd_table[m->cmd].fn : NULL;
 
-    if (fn == NULL) {
-        (void)status_post_error(SRC_MOTOR, ERR_MOTOR_INVALID_CMD, m->cmd, 0U, m->seq);
-        return;
-    }
-
-    /* Chốt chặn cuối: lệnh có thể đã vào queue trước khi link rơi vào FAILSAFE
-     * (dispatch_command kiểm tra ở uartTask, còn đây là taskMotor). */
+    if (fn == NULL) return;
     if ((flags & MCF_BLOCK_FAILSAFE) != 0U && link_get_state() == LINK_FAILSAFE) {
-        (void)status_post_error(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, m->cmd, 0U, m->seq);
+        status_post_ack(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, m->data, m->seq);
         return;
     }
 
-    robot_result_t rr = fn();
-    if (rr == ROBOT_OK) {
-        uint32_t latency_us = DWT_CyclesToUs(DWT_GetCycles() - m->timestamp);
-        (void)status_post_ack(SRC_MOTOR, ACK_MOTOR, latency_us, m->seq);
-    } else {
-        /* arg0 = mã lệnh, arg1 = |robot_result_t| (1..4) để biết lý do */
-        (void)status_post_error(SRC_MOTOR, ERR_MOTOR_INVALID_CMD, m->cmd,
-                                (uint16_t)(-(int)rr), m->seq);
-    }
+    robot_result_t result = fn();
+    status_id_t code = result == ROBOT_OK ? ACK_MOTOR : ERR_MOTOR_INVALID_CMD;
+    uint32_t value = m->data;
+    if (value == 0U && result == ROBOT_OK)
+        value = DWT_CyclesToUs(DWT_GetCycles() - m->timestamp);
+    status_post_ack(SRC_MOTOR, code, value, m->seq);
 }
 
-/* ---------------- API công khai ---------------- */
+static int cut_motor(void)
+{
+    motion_allowed = 0U;
+    stop_cookie = 0U;
+    requested_cookie = 0U;
+    stop_request = 1U;
+    return motor_control_stop_all() == MOTOR_CONTROL_OK;
+}
+
 void motor_cmd_request_stop(void)
 {
     int32_t lock = osKernelLock();
-    /* Cắt ngay (chỉ ghi vài thanh ghi/GPIO), rồi nhờ taskMotor đồng bộ trạng thái. */
-    (void)motor_control_stop_all();
-    stop_request = 1U;
+    (void)cut_motor();
     if (lock == 0) osKernelRestoreLock(lock);
+}
+
+void motor_cmd_sequence_gap(void)
+{
+    int32_t lock = osKernelLock();
+    if (motion_allowed) (void)cut_motor();
+    if (lock == 0) osKernelRestoreLock(lock);
+}
+
+int motor_cmd_sync(uint16_t cookie)
+{
+    int32_t lock = osKernelLock();
+    int ok = cookie != 0U && cookie == stop_cookie && !stop_request &&
+             !motor_control_is_enabled() && motor_control_is_idle();
+    if (ok) {
+        stop_cookie = 0U;
+        motion_allowed = 1U;
+    }
+    if (lock == 0) osKernelRestoreLock(lock);
+    return ok;
 }
 
 int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles)
 {
     motor_cmd_msg_t msg = { .cmd = cmd, .seq = seq, .data = data, .timestamp = rx_cycles };
-
-    /* Lệnh khẩn cấp không qua queue để không bị mất khi queue đầy. */
-    if ((motor_cmd_flags(cmd) & MCF_EMERGENCY) != 0U) {
-        motor_cmd_request_stop();
-        (void)status_post_ack(SRC_MOTOR, ACK_MOTOR,
-                              DWT_CyclesToUs(DWT_GetCycles() - rx_cycles), seq);
-        return 1;
+    int32_t lock = osKernelLock();
+    status_id_t error = 0;
+    if (cmd == CMD_STOP) {
+        int cut_ok = cut_motor();
+        if (cut_ok && stop_reply_count < MOTOR_CMD_QUEUE_LEN) {
+            requested_cookie = data;
+            stop_replies[stop_reply_count++] = msg;
+        } else {
+            error = ERR_MOTOR_STOP_FAILED;
+        }
+    } else if (stop_request || !motion_allowed) {
+        error = ERR_UART_SYNC_REQUIRED;
+    } else if ((motor_cmd_flags(cmd) & MCF_BLOCK_FAILSAFE) && link_get_state() == LINK_FAILSAFE) {
+        error = EVT_LINK_CMD_BLOCKED;
+    } else if (motor_cmd_queue == NULL ||
+               osMessageQueuePut(motor_cmd_queue, &msg, 0, 0) != osOK) {
+        error = ERR_MOTOR_CMD_QUEUE_FULL;
     }
-
-    if (motor_cmd_queue == NULL ||
-        osMessageQueuePut(motor_cmd_queue, &msg, 0, 0) != osOK) {
-        (void)status_post_error(SRC_MOTOR, ERR_MOTOR_CMD_QUEUE_FULL, cmd, 0U, seq);
-        return 0;
-    }
-    return 1;
+    if (lock == 0) osKernelRestoreLock(lock);
+    if (error) status_post_ack(SRC_MOTOR, error, data, seq);
+    return error == 0;
 }
 
 void motor_cmd_init(void)
@@ -151,18 +179,27 @@ void taskMotor_handle(void *argument)
 
         /* Serialize STOP with the last check and execution of a dequeued command. */
         int32_t lock = osKernelLock();
-        if (stop_request != 0U) {
-            stop_request = 0U;
-            /* Xả hết lệnh cũ để robot không lao đi sau khi đã dừng. */
+        if (stop_request) {
             while (osMessageQueueGet(motor_cmd_queue, &msg, NULL, 0) == osOK) { }
-            (void)robot_stop();     /* reset console_mode, auto route, speed controller */
-            st = osErrorTimeout;    /* bỏ lệnh vừa lấy */
+            robot_result_t result = robot_stop();
+            stop_cookie = result == ROBOT_OK ? requested_cookie : 0U;
+            stop_request = 0U;
+            for (uint8_t i = 0U; i < stop_reply_count; ++i) {
+                const motor_cmd_msg_t *stop = &stop_replies[i];
+                status_id_t code = result == ROBOT_OK ? ACK_MOTOR : ERR_MOTOR_STOP_FAILED;
+                uint32_t value = stop->data;
+                if (value == 0U && result == ROBOT_OK)
+                    value = DWT_CyclesToUs(DWT_GetCycles() - stop->timestamp);
+                status_post_ack(SRC_MOTOR, code, value, stop->seq);
+            }
+            stop_reply_count = 0U;
+        } else {
+            if (st == osOK && motion_allowed) execute(&msg);
+            /* The bounded console step may enable outputs. Serialize it with
+             * emergency cuts as well as queue dispatch. */
+            app_step();
         }
-
-        if (st == osOK) execute(&msg);
         if (lock == 0) osKernelRestoreLock(lock);
-
-        app_step();                 /* motor_control_update + encoder + motor_console_process */
     }
 }
 

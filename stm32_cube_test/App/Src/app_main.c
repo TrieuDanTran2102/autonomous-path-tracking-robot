@@ -3,7 +3,7 @@
 #include "motor_control.h"
 #include "motor_console.h"
 #include "speed_controller.h"
-#include "debug_log.h"
+#include "status.h"
 #include "system_error.h"
 #include "main.h"
 
@@ -53,7 +53,7 @@ void app_init(void)
     speed_controller_start(&speed_controllers, previous_sample_ms);
     motor_console_init(&huart1);
     motor_console_set_speed_controllers(&speed_controllers);
-    (void)DEBUG_LOG_INFO("application initialized; PWM outputs are disabled");
+    (void)STATUS_INFO("application initialized; PWM outputs are disabled");
 }
 
 void app_step(void)
@@ -62,7 +62,7 @@ void app_step(void)
     motor_control_result_t motor_result = motor_control_update(now_ms);
     if (motor_result != MOTOR_CONTROL_OK)
     {
-        (void)DEBUG_LOG_WARNING("motor update failed: %s",
+        (void)STATUS_WARN("motor update failed: %s",
                                 motor_control_result_name(motor_result));
     }
     uint32_t elapsed_ms = (uint32_t)(now_ms - previous_sample_ms);
