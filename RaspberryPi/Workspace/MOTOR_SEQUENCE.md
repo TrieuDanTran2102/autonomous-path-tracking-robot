@@ -1,49 +1,140 @@
 # Kiểm thử một lượt motor và STOP
 
-Từ gốc repo, chạy mô phỏng bằng Python:
+## Chuẩn bị
+
+Các lệnh dưới đây giả định repository trên Pi ở `~/GITHUB/src`. Nếu đặt ở
+vị trí khác, thay đường dẫn trong lệnh `cd`. Chạy từng khối lệnh trong đúng
+terminal được ghi; không chạy hai chế độ `--real-uart` cùng lúc.
+Thời gian giữ hợp lệ là **1–5 giây**, mặc định 1 giây trong chế độ mô phỏng.
+
+## Web bàn thử với UART giả
+
+**Terminal 1 trên Pi** — khởi động web, không mở `/dev/serial0`:
 
 ```bash
+cd ~/GITHUB/src
+python3 RaspberryPi/Workspace/motor_web.py
+```
+
+**Terminal 2 trên PC** — thay `IP_CUA_PI` bằng IP thực tế của Pi và giữ
+terminal này mở:
+
+```bash
+ssh -N -L 8765:127.0.0.1:8765 pi@IP_CUA_PI
+```
+
+**Trình duyệt trên PC** — mở `http://127.0.0.1:8765`. Chọn lệnh, nhập thời gian
+giữ 1–5 giây rồi bấm **Chạy một lượt**. Bấm **STOP ưu tiên** để hủy lượt đang
+chạy. Nếu cổng 8765 trên PC bận, thay lệnh SSH ở Terminal 2 bằng:
+
+```bash
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18765:127.0.0.1:8765 pi@IP_CUA_PI
+```
+
+Khi đó mở `http://127.0.0.1:18765` trên PC. Dừng web bằng Ctrl+C trong
+Terminal 1; dừng đường hầm bằng Ctrl+C trong Terminal 2.
+
+## CLI bàn thử với UART giả
+
+**Terminal trên Pi** — mỗi lệnh sau là một lượt
+mô phỏng độc lập. Chạy một trong hai lệnh, không cần `main.py`:
+
+```bash
+cd ~/GITHUB/src
 python3 RaspberryPi/Workspace/motor_sequence_test.py
-python3 RaspberryPi/Workspace/motor_sequence_test.py --command front-left --hold 0.25 --log-dir /tmp/motor-logs
 ```
 
-Mô phỏng bắt đầu với một phiên giả đã đồng bộ. Trình thử xác nhận heartbeat,
-gửi một lệnh bánh trước trái, giữ theo thời gian đã chọn rồi yêu cầu STOP.
-Thời gian giữ mặc định là 0,25 giây và giới hạn là 1 giây. Simulator dùng
-parser UART thật với serial trong bộ nhớ.
-
-Đường dẫn log được in khi bắt đầu. Mặc định mỗi lượt tạo một file
-`RaspberryPi/Workspace/logs/motor_sequence_<timestamp>_<id>.log`. Đối chiếu
-`UART queued`, `UART written`, `UART matched` hoặc `UART ignored` theo
-sequence, tag và command ID. Độ trễ ghi trong các dòng ACK và kết quả tính
-từ lúc xếp hàng. Hai lệnh đều cần `ACK_MOTOR` đúng sequence và tag.
-`ACK_UART` chỉ xác nhận frame hợp lệ. Ctrl+C yêu cầu kết thúc lượt và,
-nếu lệnh motor đã được xếp hàng, chờ kết quả của đúng một STOP ưu tiên.
-`Summary outcome=complete` tương ứng mã thoát 0. Xác nhận STOP của
-firmware chỉ là kết quả xử lý lệnh. Bài thử không đo bánh đứng yên.
-
-## Kiểm tra điều kiện trên Pi
-
-Trước khi thử, nâng bánh hoặc tách tải động cơ và dừng `main.py` cùng
-các tiến trình đang dùng `/dev/serial0` bằng tay. Trên Linux, `main.py` và
-trình thử lấy cùng khóa độc quyền qua `UartProtocol`. Tiến trình ngoài repo
-cũng cần được dừng nếu truy cập UART mà không dùng khóa đó.
+Hoặc chọn rõ lệnh, thời gian giữ và nơi lưu log:
 
 ```bash
-python3 RaspberryPi/Workspace/motor_sequence_test.py --real-uart --prepare --command front-left --hold 0.25
+cd ~/GITHUB/src
+python3 RaspberryPi/Workspace/motor_sequence_test.py --command front-left --hold 1 --log-dir /tmp/motor-logs
 ```
 
-Chế độ này dùng pyserial và firmware hiện tại có lệnh bánh trước trái
-`0x43`. Firmware khóa chuyển động cho đến khi xác nhận STOP và SYNC hợp lệ.
-`--prepare` yêu cầu ba bước tường minh trong cùng phiên UART. Script đợi
-ACK_MOTOR cho STOP, ACK_SYNC cho SYNC và ACK_LINK_RECOVERED cho CMD_START.
-CMD_START chỉ phục hồi watchdog. Nếu một bước lỗi hoặc hết hạn, script
-dừng trước khi gửi lệnh chạy. Khi bỏ `--prepare`, phiên UART thật mới
-dừng sau khi kiểm tra heartbeat vì chưa có xác nhận quyền chạy.
+Chế độ này dùng serial trong bộ nhớ, không điều khiển phần cứng. Mỗi lượt xác
+nhận heartbeat giả, gửi lệnh `START_FRONT_LEFT`, giữ trong thời gian đã chọn
+rồi gửi STOP. Đường dẫn file log được in ở đầu lượt; nếu không dùng `--log-dir`,
+file nằm trong `RaspberryPi/Workspace/logs/`.
 
-## Chạy bộ kiểm thử UART giả
+## Web bàn thử với STM32 thật
+
+Trước khi chạy, nâng bánh hoặc tách tải động cơ. Nếu `main.py` đang chạy ở
+terminal khác, nhấn Ctrl+C tại terminal đó. Dừng mọi tiến trình khác đang dùng
+`/dev/serial0`; `motor_web.py --real-uart` phải sở hữu
+UART một mình. Đảm bảo các file `motor_web.py`, `motor_web.html`,
+`motor_sequence_test.py`, `uart_protocol.py` và `heartbeat_state.py` trên Pi
+đã được cập nhật cùng phiên bản.
+
+**Terminal 1 trên Pi**:
 
 ```bash
-cd RaspberryPi/Workspace
+cd ~/GITHUB/src
+python3 RaspberryPi/Workspace/motor_web.py --real-uart
+```
+
+**Terminal 2 trên PC** — dùng lại lệnh SSH của mục web UART giả:
+
+```bash
+ssh -N -L 8765:127.0.0.1:8765 pi@IP_CUA_PI
+```
+
+**Trình duyệt trên PC** — mở `http://127.0.0.1:8765` và thao tác như mục web
+UART giả. Dừng cả hai terminal bằng Ctrl+C sau khi thử.
+
+## CLI bàn thử với STM32 thật
+
+Trước khi chạy, nâng bánh hoặc tách tải động cơ. Nếu `main.py` đang chạy ở
+terminal khác, nhấn Ctrl+C tại terminal đó; dừng mọi tiến trình khác đang
+dùng `/dev/serial0`. **Terminal trên Pi**:
+
+```bash
+cd ~/GITHUB/src
+python3 RaspberryPi/Workspace/motor_sequence_test.py --real-uart --prepare --command front-left --hold 1
+```
+
+`--real-uart` dùng `/dev/serial0`; `--prepare` yêu cầu và chờ xác nhận STOP →
+SYNC → CMD_START trước lệnh bánh trước trái `0x43`. CMD_START chỉ phục hồi
+watchdog, không phải START mission. Nếu thiếu xác nhận hoặc heartbeat mất,
+script không gửi lệnh chạy. Khi bỏ `--prepare`, một phiên UART thật mới sẽ
+dừng sau bước kiểm tra heartbeat vì chưa xác minh quyền chạy. Nếu lệnh motor
+đã được xếp hàng, Ctrl+C yêu cầu STOP ưu tiên; xác nhận STOP không phải phép
+đo bánh đứng yên.
+
+## Chạy test phần mềm
+
+**Terminal trên Pi**:
+
+```bash
+cd ~/GITHUB/src/RaspberryPi/Workspace
 python3 -m unittest test_motor_sequence -v
 ```
+
+Test dùng UART giả; không mở cổng serial thật. Đối chiếu log `UART queued`,
+`UART written`, `UART matched` hoặc `UART ignored` theo sequence, tag và
+command ID. `ACK_UART` chỉ xác nhận frame hợp lệ; lệnh motor và STOP cần
+`ACK_MOTOR` khớp. `Summary outcome=complete` tương ứng mã thoát 0.
+
+## Mục tiêu tốc độ hai bánh sau qua USART3
+
+Opcode `0x70` dùng đúng frame 8 byte hiện có. `data_lo` là phần trăm bánh sau
+trái, `data_hi` là phần trăm bánh sau phải; mỗi byte là số nguyên có dấu
+two's complement trong khoảng `-100..100`. Ví dụ `(-30, 100)` đóng thành
+`data=0x64E2`; `(0, 0)` giữ nguyên `data=0`, không đổi thành thời gian xử lý.
+Pi dùng `pack_rear_speed_percent()` và `UartProtocol.request_rear_speed_percent()`.
+Trong `taskMotor`, firmware đổi từng phần trăm sang RPM theo
+`SPEED_CONTROLLER_MAX_TARGET_RPM` (hiện là 500 RPM) rồi gọi
+`robot_set_rear_speed_targets()`. `0x71` bật bộ điều tốc qua
+`request_rear_speed_control(True)`; `0x72` tắt qua `False`.
+
+Phiên UART thật phải hoàn tất STOP → SYNC → CMD_START và xác nhận từng bước
+trước khi đặt mục tiêu rồi bật điều tốc. Sau STOP hoặc tắt điều tốc, phải đặt
+mục tiêu mới trước lần bật tiếp theo. `ACK_UART` chỉ xác nhận frame hợp lệ;
+chỉ `ACK_MOTOR` đúng sequence và đúng data mới xác nhận API firmware trả OK.
+`ERR_MOTOR_SPEED_RANGE` báo phần trăm ngoài khoảng.
+`ERR_MOTOR_SPEED_NOT_READY` báo chưa có mục tiêu mới hoặc bộ điều tốc chưa sẵn sàng.
+Payload của `0x70` dùng cả hai byte nên không có nonce độc lập; Pi ghép ACK
+bằng sequence và payload,
+không được coi ACK đến muộn sau khi sequence quay vòng là bằng chứng tuyệt đối.
+Chức năng này chưa được thử trên robot thật và chưa được mở trên dashboard.
+Các lệnh CLI và web ở trên hiện chỉ chạy lệnh motor cố định; chưa có ô hoặc
+lệnh dòng lệnh để đặt phần trăm tốc độ qua opcode `0x70`.

@@ -52,7 +52,34 @@ class Command(IntEnum):
     SET_DIRECTION                       = 0x04
     HEARTBEAT                           = 0x05
     SYNC                                = 0x06
+    START_REAR_PAIR                     = 0x40
+    START_REAR_LEFT                     = 0x41
+    START_REAR_RIGHT                    = 0x42
     START_FRONT_LEFT                    = 0x43
+    START_FRONT_RIGHT                   = 0x44
+    START_LEFT_GROUP                    = 0x45
+    START_RIGHT_GROUP                   = 0x46
+    FORWARD                             = 0x50
+    REVERSE                             = 0x51
+    TURN_LEFT                           = 0x52
+    TURN_RIGHT                          = 0x53
+    ROTATE_LEFT                         = 0x54
+    ROTATE_RIGHT                        = 0x55
+    RAMP_STOP                           = 0x60
+    COAST                               = 0x61
+    BRAKE                               = 0x62
+    SET_REAR_SPEED_PERCENT              = 0x70
+    ENABLE_REAR_SPEED                   = 0x71
+    DISABLE_REAR_SPEED                  = 0x72
+
+
+MOTOR_COMMANDS = frozenset({
+    Command.START_REAR_PAIR, Command.START_REAR_LEFT, Command.START_REAR_RIGHT,
+    Command.START_FRONT_LEFT, Command.START_FRONT_RIGHT, Command.START_LEFT_GROUP,
+    Command.START_RIGHT_GROUP, Command.FORWARD, Command.REVERSE, Command.TURN_LEFT,
+    Command.TURN_RIGHT, Command.ROTATE_LEFT, Command.ROTATE_RIGHT,
+    Command.RAMP_STOP, Command.COAST, Command.BRAKE,
+})
 
 
 class Status(IntEnum):
@@ -74,8 +101,11 @@ class Status(IntEnum):
     ERR_MOTOR_CMD_QUEUE_FULL            = 0x24
     ERR_MOTOR_SPEED_RANGE               = 0x25
     ERR_MOTOR_STOP_FAILED               = 0x26
+    ERR_MOTOR_SPEED_NOT_READY           = 0x27
     ACK_HEARTBEAT                       = 0x30
     ERR_LINK_CMD_BLOCKED                = 0x33
+    TELEMETRY_REAR_LEFT_RPM             = 0x40
+    TELEMETRY_REAR_RIGHT_RPM            = 0x41
 
 
 class StatusMsg(NamedTuple):
@@ -85,7 +115,8 @@ class StatusMsg(NamedTuple):
 
 
 # Chỉ các lệnh này (khi alive() còn mới) mới tính là "Pi còn sống", thay được heartbeat
-LIVENESS_COMMANDS = frozenset({Command.START, Command.SET_SPEED, Command.SET_DIRECTION})
+LIVENESS_COMMANDS = frozenset({Command.START, Command.SET_SPEED, Command.SET_DIRECTION,
+                              Command.SET_REAR_SPEED_PERCENT})
 
 
 def status_to_str(s: int) -> str:
@@ -125,6 +156,13 @@ def crc8(data: bytes) -> int:
 def encode(command: int, data: int, seq: int) -> bytes:
     crc = crc8(_BODY.pack(command, DATA_LEN, data, seq))
     return _PACKET.pack(HEADER, command, DATA_LEN, data, seq, crc, FOOTER)
+
+
+def pack_rear_speed_percent(left: int, right: int) -> int:
+    """Pack signed percent targets into the existing little-endian data field."""
+    if type(left) is not int or type(right) is not int or not (-100 <= left <= 100) or not (-100 <= right <= 100):
+        raise ValueError("rear speed percent must be integers from -100 to 100")
+    return (left & 0xFF) | ((right & 0xFF) << 8)
 
 
 def _decode_frame(buf: bytearray) -> StatusMsg | None:
@@ -189,10 +227,13 @@ def _put(q: queue.Queue, item) -> bool:
 
 
 COMMAND_TIMEOUT_S = 0.75
+TELEMETRY_PAIR_TIMEOUT_S = 0.15
+TELEMETRY_MAX_AGE_S = 1.0
 COMMAND_ERRORS = frozenset({
     Status.ERR_UART_SEQ_GAP, Status.ERR_UART_SEQ_DUP, Status.ERR_UART_SEQ_BACK,
     Status.ERR_UART_SYNC_REQUIRED, Status.ERR_MOTOR_INVALID_CMD,
     Status.ERR_MOTOR_CMD_QUEUE_FULL, Status.ERR_MOTOR_STOP_FAILED,
+    Status.ERR_MOTOR_SPEED_RANGE, Status.ERR_MOTOR_SPEED_NOT_READY,
     Status.ERR_LINK_CMD_BLOCKED,
 })
 
@@ -243,6 +284,13 @@ class UartProtocol:
         self._last_tx = float("-inf")        # mốc frame bằng chứng sống cuối đã ghi ra serial
         self._stopping = threading.Event()
         self._heartbeat_state = HeartbeatState()
+        self._telemetry_lock = threading.Lock()
+        self._telemetry_partial_seq: int | None = None
+        self._telemetry_partial_at = 0.0
+        self._telemetry_partial: dict[int, float] = {}
+        self._telemetry_last_seq: int | None = None
+        self._telemetry_sample_id = 0
+        self._telemetry_latest: tuple[int, float, float, float] | None = None
         self._handlers: dict[int, StatusHandler] = {
             **dict.fromkeys(_ACK_TEXT, self._on_ack),
             **dict.fromkeys((s for s in Status if s.name.startswith("ERR_")), _on_error),
@@ -272,6 +320,48 @@ class UartProtocol:
 
     def heartbeat_ack_age_ms(self) -> int | None:
         return self._heartbeat_state.heartbeat_ack_age_ms()
+
+    def _record_rear_rpm(self, msg: StatusMsg) -> None:
+        if msg.seq == SEQ_NONE:
+            return
+        now = time.monotonic()
+        rpm = (msg.data - 65536 if msg.data >= 32768 else msg.data) / 10.0
+        with self._telemetry_lock:
+            if msg.seq == self._telemetry_last_seq:
+                return
+            if (msg.seq != self._telemetry_partial_seq or
+                    now - self._telemetry_partial_at > TELEMETRY_PAIR_TIMEOUT_S):
+                self._telemetry_partial_seq = msg.seq
+                self._telemetry_partial_at = now
+                self._telemetry_partial = {}
+            self._telemetry_partial[msg.id] = rpm
+            left = self._telemetry_partial.get(Status.TELEMETRY_REAR_LEFT_RPM)
+            right = self._telemetry_partial.get(Status.TELEMETRY_REAR_RIGHT_RPM)
+            if left is not None and right is not None:
+                self._telemetry_sample_id += 1
+                self._telemetry_latest = (self._telemetry_sample_id, now, left, right)
+                self._telemetry_last_seq = msg.seq
+                self._telemetry_partial_seq = None
+                self._telemetry_partial = {}
+
+    def read_motor_telemetry(self) -> dict | None:
+        with self._telemetry_lock:
+            sample = self._telemetry_latest
+        if sample is None:
+            return None
+        sample_id, sampled_at, left, right = sample
+        age_ms = max(0, int((time.monotonic() - sampled_at) * 1000))
+        if age_ms >= int(TELEMETRY_MAX_AGE_S * 1000):
+            return None
+        return {"sample_id": sample_id, "age_ms": age_ms,
+                "wheel_rpm": {"FL": None, "FR": None, "RL": left, "RR": right}}
+
+    def clear_motor_telemetry(self) -> None:
+        with self._telemetry_lock:
+            self._telemetry_latest = None
+            self._telemetry_partial_seq = None
+            self._telemetry_partial = {}
+            self._telemetry_last_seq = None
 
     def bench_motion_ready(self) -> bool:
         with self._seq_lock:
@@ -352,9 +442,32 @@ class UartProtocol:
                 raise RuntimeError("command_pending")
             if command == Command.SYNC and self._confirmed_stop_tag:
                 return self._queue_command(command, self._confirmed_stop_tag)
-            if command in (Command.START, Command.START_FRONT_LEFT) and self._bench_ready:
+            if (command == Command.START or command in MOTOR_COMMANDS) and self._bench_ready:
                 return self._queue_command(command)
             raise RuntimeError("confirmed_stop_and_sync_required")
+
+    def request_rear_speed_percent(self, left: int, right: int) -> str:
+        payload = pack_rear_speed_percent(left, right)
+        with self._seq_lock:
+            self._expire_command()
+            if self._pending is not None:
+                raise RuntimeError("command_pending")
+            if not self._bench_ready:
+                raise RuntimeError("confirmed_stop_and_sync_required")
+            # For this opcode the echoed data is the packed target, not a nonce.
+            return self._queue_command(Command.SET_REAR_SPEED_PERCENT, payload)
+
+    def request_rear_speed_control(self, enabled: bool) -> str:
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be bool")
+        with self._seq_lock:
+            self._expire_command()
+            if self._pending is not None:
+                raise RuntimeError("command_pending")
+            if not self._bench_ready:
+                raise RuntimeError("confirmed_stop_and_sync_required")
+            command = Command.ENABLE_REAR_SPEED if enabled else Command.DISABLE_REAR_SPEED
+            return self._queue_command(command)
 
     def command_result(self, command_id: str) -> dict | None:
         with self._seq_lock:
@@ -525,6 +638,9 @@ class UartProtocol:
                 log.error("UART read failed: %s", exc)
                 return
             for msg in self._parser.feed(chunk):
+                if msg.id in (Status.TELEMETRY_REAR_LEFT_RPM, Status.TELEMETRY_REAR_RIGHT_RPM):
+                    self._record_rear_rpm(msg)
+                    continue
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
                     self._heartbeat_state.record_ack()
                 elif msg.seq != SEQ_NONE:

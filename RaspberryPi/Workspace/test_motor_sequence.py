@@ -6,9 +6,136 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
-from motor_sequence_test import FakeSerial, SimulatedUart, run_sequence
-from uart_protocol import Command, Status, UartProtocol, encode
+from motor_sequence_test import FakeSerial, SimulatedUart, run_sequence, wait_command
+from uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent
+
+
+class RearTelemetryTest(unittest.TestCase):
+    def test_two_wire_frames_with_same_sample_sequence(self):
+        uart = UartProtocol(serial_factory=FakeSerial)
+        parser = PacketParser()
+        try:
+            left = encode(Status.TELEMETRY_REAR_LEFT_RPM, (-1234) & 0xFFFF, 255)
+            right = encode(Status.TELEMETRY_REAR_RIGHT_RPM, 1234, 255)
+            for message in parser.feed(left[:3]):
+                uart._record_rear_rpm(message)
+            self.assertIsNone(uart.read_motor_telemetry())
+            for message in parser.feed(left[3:] + right):
+                uart._record_rear_rpm(message)
+            self.assertEqual(uart.read_motor_telemetry()["wheel_rpm"]["RL"], -123.4)
+            self.assertEqual(uart.read_motor_telemetry()["wheel_rpm"]["RR"], 123.4)
+            for message in parser.feed(encode(Status.TELEMETRY_REAR_LEFT_RPM, 10, 1) +
+                                       encode(Status.TELEMETRY_REAR_RIGHT_RPM, 20, 1)):
+                uart._record_rear_rpm(message)
+            self.assertEqual(uart.read_motor_telemetry()["sample_id"], 2)
+        finally:
+            uart._ser.close()
+
+    def test_pairing_signed_rpm_and_freshness(self):
+        uart = UartProtocol(serial_factory=FakeSerial)
+        try:
+            with patch("uart_protocol.time.monotonic", return_value=10.0):
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 0xFB2E, 7))
+                self.assertIsNone(uart.read_motor_telemetry())
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 1234, 8))
+                self.assertIsNone(uart.read_motor_telemetry())
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 0xFB2E, 8))
+                sample = uart.read_motor_telemetry()
+                self.assertEqual(sample["wheel_rpm"],
+                                 {"FL": None, "FR": None, "RL": -123.4, "RR": 123.4})
+                self.assertEqual(sample["sample_id"], 1)
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 999, 8))
+                self.assertEqual(uart.read_motor_telemetry()["sample_id"], 1)
+            with patch("uart_protocol.time.monotonic", return_value=11.1):
+                self.assertIsNone(uart.read_motor_telemetry())
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 200, 9))
+            with patch("uart_protocol.time.monotonic", return_value=11.3):
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 300, 9))
+                self.assertIsNone(uart.read_motor_telemetry())
+            with patch("uart_protocol.time.monotonic", return_value=11.4):
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 400, 10))
+                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 500, 10))
+                self.assertEqual(uart.read_motor_telemetry()["sample_id"], 2)
+                uart.clear_motor_telemetry()
+                self.assertIsNone(uart.read_motor_telemetry())
+        finally:
+            uart._ser.close()
+
+
+class RearSpeedPercentTest(unittest.TestCase):
+    def test_pack_and_tracked_command_replies(self):
+        class SpeedSerial(FakeSerial):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.commands = []
+
+            def responses(self, message):
+                if message.id != Command.HEARTBEAT:
+                    self.commands.append(message)
+                if message.id in (Command.SET_REAR_SPEED_PERCENT,
+                                  Command.ENABLE_REAR_SPEED, Command.DISABLE_REAR_SPEED):
+                    yield encode(Status.ACK_UART, message.data, message.seq)
+                    yield encode(Status.ACK_MOTOR, message.data, message.seq)
+                else:
+                    yield from super().responses(message)
+
+        self.assertEqual(pack_rear_speed_percent(-30, 100), 0x64E2)
+        for invalid in ((-101, 0), (0, 101), (1.0, 0), (True, 0)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                pack_rear_speed_percent(*invalid)
+
+        with SimulatedUart(SpeedSerial) as uart:
+            result = wait_command(uart, uart.request_rear_speed_percent(-30, 100))
+            self.assertEqual(result["state"], "executed")
+            self.assertTrue(result["frame_ack"])
+            self.assertEqual(wait_command(uart, uart.request_rear_speed_control(True))["state"], "executed")
+            result = wait_command(uart, uart.request_rear_speed_percent(0, 0))
+            self.assertEqual(result["state"], "executed")
+            self.assertTrue(result["frame_ack"])
+            self.assertEqual(wait_command(uart, uart.request_rear_speed_control(False))["state"], "executed")
+            self.assertEqual(wait_command(uart, uart.request_stop())["state"], "executed")
+            with self.assertRaisesRegex(RuntimeError, "confirmed_stop_and_sync_required"):
+                uart.request_rear_speed_percent(10, 10)
+            with self.assertRaisesRegex(RuntimeError, "confirmed_stop_and_sync_required"):
+                uart.request_rear_speed_control(True)
+        self.assertEqual([msg.id for msg in uart._ser.commands], [
+            Command.SET_REAR_SPEED_PERCENT, Command.ENABLE_REAR_SPEED,
+            Command.SET_REAR_SPEED_PERCENT, Command.DISABLE_REAR_SPEED, Command.STOP,
+        ])
+        self.assertEqual([uart._ser.commands[0].data, uart._ser.commands[2].data], [0x64E2, 0])
+
+    def test_wrong_payload_reply_cannot_confirm_speed(self):
+        class WrongPayloadSerial(FakeSerial):
+            def responses(self, message):
+                if message.id == Command.SET_REAR_SPEED_PERCENT:
+                    wrong = message.data ^ 1
+                    yield encode(Status.ACK_UART, wrong, message.seq)
+                    yield encode(Status.ACK_MOTOR, wrong, message.seq)
+                else:
+                    yield from super().responses(message)
+
+        with SimulatedUart(WrongPayloadSerial) as uart:
+            result = wait_command(uart, uart.request_rear_speed_percent(20, -20))
+        self.assertEqual(result["state"], "unconfirmed")
+        self.assertFalse(result["frame_ack"])
+        self.assertEqual(result["error"], "ack_timeout")
+
+    def test_firmware_rejection_is_reported(self):
+        class RejectedSerial(FakeSerial):
+            def responses(self, message):
+                if message.id == Command.ENABLE_REAR_SPEED:
+                    yield encode(Status.ACK_UART, message.data, message.seq)
+                    yield encode(Status.ERR_MOTOR_SPEED_NOT_READY, message.data, message.seq)
+                else:
+                    yield from super().responses(message)
+
+        with SimulatedUart(RejectedSerial) as uart:
+            result = wait_command(uart, uart.request_rear_speed_control(True))
+        self.assertEqual(result["state"], "failed")
+        self.assertTrue(result["frame_ack"])
+        self.assertEqual(result["error"], "ERR_MOTOR_SPEED_NOT_READY")
 
 
 class SequenceTest(unittest.TestCase):
@@ -111,11 +238,11 @@ class SequenceTest(unittest.TestCase):
             log, = Path(directory).glob("motor_sequence_*.log")
             contents = log.read_text(encoding="utf-8")
             for phrase in (
-                str(log), "simulation", "Checking heartbeat ACK", "ACK_HEARTBEAT",
+                str(log), "simulation", "hold_s=1.000", "Checking heartbeat ACK", "ACK_HEARTBEAT",
                 "UART queued command=START_FRONT_LEFT opcode=0x43 seq=1",
                 "UART written command=START_FRONT_LEFT opcode=0x43 seq=1",
                 "UART matched ACK_UART code=0x10 seq=1", "UART matched ACK_MOTOR code=0x20 seq=1",
-                "Hold started", "Hold ended", "Tracking STOP command_id=",
+                "Hold started duration_s=1.000", "Hold ended", "Tracking STOP command_id=",
                 "UART written command=STOP opcode=0x02 seq=2", "UART matched ACK_MOTOR code=0x20 seq=2",
                 "Summary outcome=complete",
             ):
@@ -123,6 +250,18 @@ class SequenceTest(unittest.TestCase):
                 self.assertIn(phrase, process.stderr)
             self.assertEqual(contents.count("UART written command=START_FRONT_LEFT"), 1)
             self.assertEqual(contents.count("UART written command=STOP"), 1)
+
+    def test_cli_rejects_hold_outside_one_to_five_seconds(self):
+        workspace = Path(__file__).resolve().parent
+        for seconds in ("0.99", "5.01"):
+            with self.subTest(seconds=seconds):
+                process = subprocess.run(
+                    [sys.executable, str(workspace / "motor_sequence_test.py"),
+                     "--hold", seconds],
+                    capture_output=True, text=True, encoding="utf-8", timeout=5,
+                )
+                self.assertEqual(process.returncode, 2)
+                self.assertIn("--hold must be between 1 and 5 seconds", process.stderr)
 
     def test_cli_sigint_sends_one_stop_and_exits_nonzero(self):
         workspace = Path(__file__).resolve().parent
@@ -146,7 +285,7 @@ raise SystemExit(test.main())
 """
         with tempfile.TemporaryDirectory() as directory:
             process = subprocess.run(
-                [sys.executable, "-X", "utf8", "-c", driver, "--hold", "0.5",
+                [sys.executable, "-X", "utf8", "-c", driver, "--hold", "1",
                  "--log-dir", directory],
                 cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=5,
             )

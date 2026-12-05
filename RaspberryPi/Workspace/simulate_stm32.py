@@ -12,11 +12,11 @@ from http_server import PORT, PiHttpServer, heartbeat_online
 from mission_store import MissionStore, default_mission_directory
 
 RPM_PROFILES = {
-    "normal": (18, -24, 36.5, -35.2),
-    "zero": (0, -24, 36.5, -35.2),
-    "missing": (None, -24, 36.5, -35.2),
+    "normal": (36.5, -35.2),
+    "zero": (0, -35.2),
+    "missing": (None, -35.2),
 }
-WHEELS = ("FL", "FR", "RL", "RR")
+WHEELS = ("RL", "RR")
 RANDOM_RPM_LIMIT = 50
 TERMINAL_HELP = "Commands: on, off, rpm normal|zero|missing|random|off, quit."
 

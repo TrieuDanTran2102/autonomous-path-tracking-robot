@@ -87,6 +87,10 @@ def main(stop: threading.Event, *, bench=False) -> None:
                 server.command_backend = lambda command: robot_command(uart, command)
                 if uart is not None:
                     server.read_command_result = uart.stop_result
+                    server.read_motor_telemetry = (
+                        lambda: uart.read_motor_telemetry()
+                        if heartbeat_online(uart.heartbeat_ack_age_ms()) else None
+                    )
                     if bench:
                         threading.Thread(target=bench_console, args=(uart, stop),
                                          name="Motor bench", daemon=True).start()
@@ -101,6 +105,8 @@ def main(stop: threading.Event, *, bench=False) -> None:
                             raise RuntimeError("Pi HTTP server stopped")
                         if uart is not None:
                             uart.alive()
+                            if not heartbeat_online(uart.heartbeat_ack_age_ms()):
+                                uart.clear_motor_telemetry()
                         stop.wait(ALIVE_STEP)
                 finally:
                     server.shutdown()

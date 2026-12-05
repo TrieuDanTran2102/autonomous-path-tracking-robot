@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STM32 Motor Bench</title>
+<style>
+  body { margin: 2rem auto; padding: 0 1rem; max-width: 48rem; background: #101820; color: #eef2f6;
+    font: 16px system-ui, sans-serif; }
+  form { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+  label { display: grid; gap: .3rem; }
+  input, select, button { font: inherit; border-radius: .35rem; padding: .45rem .65rem; }
+  button { background: #275b86; color: white; border: 1px solid #6da4ce; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #stop { background: #931d32; border-color: #e5788b; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8rem; max-height: 24rem;
+    overflow: auto; background: #1b2834; padding: 1rem; border-radius: .4rem; }
+</style>
+<h1>STM32 Motor Bench</h1>
+<p id="link" aria-live="polite">Đang kết nối…</p>
+<form id="run">
+  <label>Lệnh motor <select id="command" required></select></label>
+  <label>Giữ (giây) <input id="hold" type="number" value="1" min="1" max="5" step="0.01" required></label>
+  <button id="start" disabled>Chạy một lượt</button>
+  <button id="stop" type="button" disabled>STOP ưu tiên</button>
+</form>
+<p>Mỗi lượt chuẩn bị bằng STOP → SYNC → Recover, chạy lệnh đã chọn rồi STOP.</p>
+<p id="status" aria-live="polite"></p>
+<h2>Nhật ký UART</h2>
+<pre id="events"></pre>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const token = "BENCH_TOKEN";
+  let submitting = false;
+  async function refresh() {
+    try {
+      const response = await fetch("/state", {cache: "no-store"});
+      if (!response.ok) throw new Error(response.status);
+      const state = await response.json();
+      if (!$("command").options.length) {
+        for (const name of state.commands) $("command").add(new Option(name, name));
+        $("command").value = "START_FRONT_LEFT";
+      }
+      const online = state.heartbeat_age_ms !== null && state.heartbeat_age_ms < 300;
+      $("link").textContent = state.mode + " · Heartbeat " +
+        (online ? "OK (" + state.heartbeat_age_ms + " ms)" : "OFFLINE");
+      $("start").disabled = !online || state.busy || submitting;
+      $("stop").disabled = false;
+      $("events").textContent = state.events.join("\n");
+      $("events").scrollTop = $("events").scrollHeight;
+      if (state.busy) $("status").textContent = "Đang xử lý…";
+      else if (state.result) $("status").textContent = state.result.command +
+        (state.result.confirmed ? ": đã xác nhận" : ": lượt chưa hoàn tất, xem nhật ký");
+    } catch {
+      $("link").textContent = "Mất kết nối với Pi";
+      $("start").disabled = $("stop").disabled = true;
+    }
+  }
+  async function post(path, data) {
+    if (path === "/run" && submitting) return;
+    if (path === "/run") {
+      submitting = true;
+      $("start").disabled = true;
+    }
+    try {
+      const reply = await fetch(path, {method: "POST",
+        headers: {"X-Bench-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify(data)});
+      const result = await reply.json();
+      $("status").textContent = reply.ok ? "Pi đã nhận yêu cầu" : "Pi từ chối: " + result.error;
+    } catch {
+      $("status").textContent = "Chưa xác nhận được yêu cầu";
+    } finally {
+      if (path === "/run") submitting = false;
+      await refresh();
+    }
+  }
+  $("run").addEventListener("submit", (event) => {
+    event.preventDefault();
+    post("/run", {command: $("command").value, hold: Number($("hold").value)});
+  });
+  $("stop").addEventListener("click", () => post("/stop", {}));
+  (async function poll() {
+    await refresh();
+    setTimeout(poll, 350);
+  })();
+</script>
+</html>

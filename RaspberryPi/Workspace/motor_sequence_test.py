@@ -13,12 +13,16 @@ from pathlib import Path
 from secrets import randbelow
 from uuid import uuid4
 
-from uart_protocol import COMMAND_TIMEOUT_S, Command, PacketParser, Status, UartProtocol, encode
+from uart_protocol import (
+    COMMAND_TIMEOUT_S, MOTOR_COMMANDS as UART_MOTOR_COMMANDS, Command, PacketParser, Status,
+    UartProtocol, encode,
+)
 
 PORT = "/dev/serial0"
 HEARTBEAT_FRESH_MS = 300
 HEARTBEAT_WAIT_S = 2
-MAX_HOLD_S = 1.0
+MIN_HOLD_S = 1.0
+MAX_HOLD_S = 5.0
 POLL_S = 0.01
 EVT_LINK_FAILSAFE = 0x32
 MOTOR_COMMANDS = {"front-left": Command.START_FRONT_LEFT}
@@ -46,7 +50,7 @@ class FakeSerial:
     def responses(self, message):
         if message.id == Command.HEARTBEAT:
             yield encode(Status.ACK_HEARTBEAT, 0, message.seq)
-        elif message.id in (Command.START_FRONT_LEFT, Command.STOP):
+        elif message.id == Command.STOP or message.id in UART_MOTOR_COMMANDS:
             yield encode(Status.ACK_UART, message.data, message.seq)
             yield encode(Status.ACK_MOTOR, message.data, message.seq)
         elif message.id in (Command.SYNC, Command.START):
@@ -195,9 +199,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.real_uart and (args.command is None or args.hold is None):
         parser.error("--real-uart requires --command and --hold")
-    hold = args.hold if args.hold is not None else 0.25
-    if not 0 < hold <= MAX_HOLD_S:
-        parser.error(f"--hold must be greater than 0 and at most {MAX_HOLD_S} second")
+    hold = args.hold if args.hold is not None else MIN_HOLD_S
+    if not MIN_HOLD_S <= hold <= MAX_HOLD_S:
+        parser.error(f"--hold must be between {MIN_HOLD_S:g} and {MAX_HOLD_S:g} seconds")
     command = MOTOR_COMMANDS[args.command or "front-left"]
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = (args.log_dir / f"motor_sequence_{stamp}_{uuid4().hex[:8]}.log").resolve()
