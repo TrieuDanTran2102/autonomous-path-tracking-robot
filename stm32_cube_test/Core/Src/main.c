@@ -217,6 +217,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_THREADS */
   status_init();
+  (void)STATUS_INFO("boot: STM32 motor controller starting");
   app_init();
   motor_cmd_init();
   uart_protocol_init();

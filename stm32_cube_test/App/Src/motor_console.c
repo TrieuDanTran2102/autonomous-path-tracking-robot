@@ -10,7 +10,8 @@
 #include <string.h>
 
 #define MOTOR_CONSOLE_LINE_SIZE       32U
-#define MOTOR_CONSOLE_RX_PER_STEP     16U
+#define MOTOR_CONSOLE_RX_RING_SIZE    2048U
+#define MOTOR_CONSOLE_RX_PER_STEP     64U
 #define MOTOR_CONSOLE_REPORT_PERIOD_MS 100U
 #define MOTOR_CONSOLE_TURN_INNER_SCALE  0.80F
 
@@ -66,6 +67,9 @@ typedef enum
 } auto_route_step_t;
 
 static UART_HandleTypeDef *console_uart;
+static uint8_t console_rx_ring[MOTOR_CONSOLE_RX_RING_SIZE];
+static volatile uint32_t console_rx_laps;
+static uint32_t console_rx_consumed;
 static speed_controller_pair_t *console_speed_controllers;
 static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
@@ -796,13 +800,43 @@ static void execute_command(uint32_t now_ms)
     }
 }
 
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
+{
+    if (uart == console_uart) ++console_rx_laps;
+}
+
 static void read_commands(uint32_t now_ms)
 {
-    uint8_t character;
+    uint32_t laps;
+    uint32_t produced;
+    uint16_t remaining;
+    uint16_t position;
 
-    for (uint32_t count = 0U; count < MOTOR_CONSOLE_RX_PER_STEP; ++count)
+    if (console_uart->hdmarx == NULL) return;
+    /* The full-transfer IRQ counts laps. A reload can precede its callback;
+     * defer that short interval rather than reading a byte twice. */
+    laps = console_rx_laps;
+    remaining = (uint16_t)__HAL_DMA_GET_COUNTER(console_uart->hdmarx);
+    if (laps != console_rx_laps) return;
+    position = (remaining <= MOTOR_CONSOLE_RX_RING_SIZE)
+        ? (uint16_t)((MOTOR_CONSOLE_RX_RING_SIZE - remaining) % MOTOR_CONSOLE_RX_RING_SIZE)
+        : 0U;
+    produced = laps * MOTOR_CONSOLE_RX_RING_SIZE + position;
+    if ((int32_t)(produced - console_rx_consumed) < 0) return;
+    if (produced - console_rx_consumed > MOTOR_CONSOLE_RX_RING_SIZE)
     {
-        if (HAL_UART_Receive(console_uart, &character, 1U, 0U) != HAL_OK) return;
+        console_rx_consumed = produced;
+        console_line_length = 0U;
+        (void)STATUS_WARN("USART1 console RX overrun; discarded partial command");
+        return;
+    }
+
+    for (uint32_t count = 0U;
+         console_rx_consumed != produced && count < MOTOR_CONSOLE_RX_PER_STEP;
+         ++count)
+    {
+        uint8_t character = console_rx_ring[console_rx_consumed % MOTOR_CONSOLE_RX_RING_SIZE];
+        ++console_rx_consumed;
 
         if ((character == '\r') || (character == '\n'))
         {
@@ -1012,11 +1046,18 @@ void motor_console_init(UART_HandleTypeDef *uart)
     duty_rear_left = MOTOR_CONSOLE_DUTY_REAR_LEFT;
     duty_rear_right = MOTOR_CONSOLE_DUTY_REAR_RIGHT;
     console_line_length = 0U;
+    console_rx_laps = 0U;
+    console_rx_consumed = 0U;
     next_report_ms = 0U;
     previous_report_ms = 0U;
     auto_route_step = AUTO_ROUTE_IDLE;
     auto_route_deadline_ms = 0U;
     motion_initialized = 1U;
+    if (HAL_UART_Receive_DMA(console_uart, console_rx_ring,
+                             MOTOR_CONSOLE_RX_RING_SIZE) == HAL_OK)
+        __HAL_DMA_DISABLE_IT(console_uart->hdmarx, DMA_IT_HT);
+    else
+        (void)STATUS_WARN("USART1 console RX DMA start failed");
     (void)STATUS_INFO("motor console ready; type help");
 }
 

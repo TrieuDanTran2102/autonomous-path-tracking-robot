@@ -55,7 +55,7 @@ void status_init(void);
 int status_post_debug(debug_log_level_t level, const char *format, ...)
     __attribute__((format(printf, 2, 3)));
 #ifndef STATUS_APP_LOGS
-#define STATUS_APP_LOGS 0
+#define STATUS_APP_LOGS 1
 #endif
 #if STATUS_APP_LOGS
 #define STATUS_INFO(...) status_post_debug(DEBUG_LOG_LEVEL_INFO, __VA_ARGS__)

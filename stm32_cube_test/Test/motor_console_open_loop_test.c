@@ -19,10 +19,13 @@ static uint32_t tick_ms;
 static uint32_t sleep_pin;
 static int64_t encoder_left_total;
 static int64_t encoder_right_total;
-static const char *rx_text;
+static uint8_t *rx_ring;
+static uint16_t rx_ring_size;
+static uint16_t rx_write;
 static char last_log[512];
 static int ramp_completed;
 static UART_HandleTypeDef uart;
+static DMA_HandleTypeDef rx_dma;
 
 uint32_t HAL_GetTick(void) { return tick_ms; }
 int HAL_TIM_PWM_Start(TIM_HandleTypeDef *timer, uint32_t channel)
@@ -35,12 +38,15 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, uint32_t state)
     assert(port == GPIOD && pin == GPIO_PIN_5);
     sleep_pin = state;
 }
-int HAL_UART_Receive(UART_HandleTypeDef *handle, uint8_t *data,
-                     uint16_t length, uint32_t timeout)
+int HAL_UART_Receive_DMA(UART_HandleTypeDef *handle, uint8_t *data,
+                         uint16_t length)
 {
-    (void)handle; (void)timeout;
-    if (length != 1U || rx_text == NULL || *rx_text == '\0') return HAL_ERROR;
-    *data = (uint8_t)*rx_text++;
+    assert(handle == &uart);
+    rx_ring = data;
+    rx_ring_size = length;
+    rx_write = 0U;
+    rx_dma.counter = length;
+    uart.hdmarx = &rx_dma;
     return HAL_OK;
 }
 int64_t encoder_get_total_counts(motor_id_t motor)
@@ -97,13 +103,25 @@ static void step(uint32_t milliseconds)
     motor_console_process(tick_ms);
 }
 
+static void feed(const char *text)
+{
+    for (const char *p = text; *p != '\0'; ++p) {
+        rx_ring[rx_write++] = (uint8_t)*p;
+        rx_dma.counter = (uint16_t)(rx_ring_size - rx_write);
+        if (rx_write == rx_ring_size) {
+            rx_write = 0U;
+            rx_dma.counter = rx_ring_size;
+            HAL_UART_RxCpltCallback(&uart);
+        }
+    }
+}
+
 static void send(const char *command)
 {
     char line[64];
     snprintf(line, sizeof(line), "%s\r\n", command);
-    rx_text = line;
-    while (*rx_text != '\0') step(1U);
-    rx_text = NULL;
+    feed(line);
+    step(1U);
 }
 
 int main(void)
@@ -192,6 +210,28 @@ int main(void)
     assert(sleep_pin == GPIO_PIN_RESET);
     send("limit 100");
     assert(motor_control_get_test_pwm_limit() == 1.0F);
+
+    /* A command may be split across polls or the end of the circular buffer. */
+    feed("limit ");
+    step(1U);
+    assert(motor_control_get_test_pwm_limit() == 1.0F);
+    feed("25\r\n");
+    step(1U);
+    assert(motor_control_get_test_pwm_limit() == 0.25F);
+    while (rx_write != rx_ring_size - 4U) {
+        feed("\n");
+        step(1U);
+    }
+    send("limit 30");
+    assert(motor_control_get_test_pwm_limit() > 0.299F &&
+           motor_control_get_test_pwm_limit() < 0.301F);
+
+    /* Discard an overwritten window, then accept the next complete command. */
+    for (unsigned int i = 0U; i < rx_ring_size + 1U; ++i) feed("x");
+    step(1U);
+    send("limit 20");
+    assert(motor_control_get_test_pwm_limit() > 0.199F &&
+           motor_control_get_test_pwm_limit() < 0.201F);
 
     /* Public robot-motion API uses the same state machine as UART commands. */
     assert(robot_forward() == ROBOT_OK);

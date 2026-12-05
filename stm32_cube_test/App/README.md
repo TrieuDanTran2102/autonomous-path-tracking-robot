@@ -62,6 +62,8 @@ Không bỏ qua kết quả trả về trong code tự hành hoặc code xử l�
 
 UART console phát dòng `encoder rear` cho cả RL và RR mỗi 100 ms ngay cả khi motor đang `stop`, `coast`, `brake` hoặc chưa nhận lệnh chạy. Có thể quay bánh bằng tay để xem `total`, `period`, counts/s, RPM, rad/s và m/s mà không cấp PWM cho motor. Để tránh bật hỗ trợ `printf` số thực trên STM32, UART truyền các giá trị số nguyên đã scale; GUI tự đổi lại đơn vị thực.
 
+Lệnh văn bản từ GUI đi vào USART1 RX bằng DMA circular 2048 byte (cấu hình DMA2 Stream2 do CubeMX quản lý); `taskMotor` đọc tối đa 64 byte mới mỗi lượt và ghép lệnh qua nhiều lượt, kể cả khi vòng DMA quấn. Nếu dữ liệu chưa đọc bị ghi đè, firmware bỏ lệnh dở và ghi cảnh báo trên USART1. Luồng log USART1 TX và giao thức heartbeat/ACK trên USART3 vẫn độc lập.
+
 Để `encoder_get_rpm()` cho số đúng, phải đo **số count của TIM trên một vòng quay trục ra/bánh xe**, không lấy số PPR trên trục motor rồi dùng trực tiếp. Quay bánh đúng một vòng, lấy chênh lệch `encoder_get_total_counts()` trước/sau rồi đặt riêng cho hai bánh:
 
 ```c
@@ -176,8 +178,8 @@ data bằng 0, trường data trả độ trễ như trước.
 `taskWireStatus` gửi frame nhị phân USART3 từ queue riêng 32 mục.
 `taskStatus` là nơi duy nhất định dạng và ghi debug trên USART1. Task khác
 đẩy sự kiện gọn gồm format tĩnh và giá trị đã chụp hoặc cập nhật bộ đếm.
-Build mặc định chỉ in trạng thái heartbeat mỗi 2 giây, sự kiện watchdog
-và ACK/lỗi của lệnh USART3. Log encoder và console tắt theo mặc định.
+Build mặc định in log ứng dụng, encoder và console, cùng trạng thái heartbeat
+mỗi 2 giây, sự kiện watchdog và ACK/lỗi của lệnh USART3.
 Queue debug giữ 16 mục và bỏ sự kiện mới khi đầy. Quan sát `debug_drops`,
 `uart_tx_diag` và `uart_rx_diag` trong debugger. Nếu `heartbeat_received`
 tăng nhưng `heartbeat_ack_sent` không tăng, kiểm tra lỗi khởi tạo queue/task,

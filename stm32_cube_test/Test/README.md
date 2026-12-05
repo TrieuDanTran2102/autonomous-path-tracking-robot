@@ -18,7 +18,7 @@ Hai chương trình C dùng HAL giả để kiểm tra code thật trong `App/Sr
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c Test/motor_control_open_loop_test.c -lm -o motor_control_test.exe
 .\motor_control_test.exe
-gcc -std=c11 -Wall -Wextra -Werror -DSTATUS_APP_LOGS=1 -I Test/mocks -I App/Inc App/Src/motor_control.c App/Src/speed_controller.c App/Src/motor_console.c Test/motor_console_open_loop_test.c -lm -o motor_console_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c App/Src/speed_controller.c App/Src/motor_console.c Test/motor_console_open_loop_test.c -lm -o motor_console_test.exe
 .\motor_console_test.exe
 ```
 
