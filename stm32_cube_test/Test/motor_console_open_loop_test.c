@@ -60,6 +60,16 @@ int32_t encoder_get_delta_counts(motor_id_t motor)
     (void)motor;
     return 0;
 }
+float encoder_get_rpm(motor_id_t motor)
+{
+    (void)motor;
+    return 0.0F;
+}
+float encoder_get_filtered_rpm(motor_id_t motor)
+{
+    (void)motor;
+    return 0.0F;
+}
 float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s)
 {
     (void)motor;
@@ -240,6 +250,21 @@ int main(void)
     assert(robot_rotate_left() == ROBOT_OK);
     step(50U);
     assert(robot_stop() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    /* The new rear-speed API validates the pair before changing either side. */
+    robot_rear_speed_status_t speed_status;
+    assert(robot_set_rear_speed_targets(0.0F, 0.0F) == ROBOT_OK);
+    assert(robot_enable_rear_speed_control() == ROBOT_ERROR_INVALID_STATE);
+    assert(robot_set_rear_speed_targets(120.0F, 501.0F) == ROBOT_ERROR_INVALID_ARGUMENT);
+    assert(robot_get_rear_speed_status(&speed_status) == ROBOT_OK);
+    assert(speed_status.left_target_rpm == 0.0F && speed_status.right_target_rpm == 0.0F);
+    assert(robot_set_rear_speed_targets(120.0F, -80.0F) == ROBOT_OK);
+    assert(robot_enable_rear_speed_control() == ROBOT_OK);
+    assert(robot_get_rear_speed_status(&speed_status) == ROBOT_OK);
+    assert(speed_status.enabled == 1U);
+    assert(speed_status.left_target_rpm == 120.0F && speed_status.right_target_rpm == -80.0F);
+    assert(speed_status.pwm_limit_percent == 20U);
+    assert(robot_disable_rear_speed_control() == ROBOT_OK);
     assert(sleep_pin == GPIO_PIN_RESET);
     puts("motor_console open-loop checks passed");
     return 0;

@@ -26,7 +26,6 @@ typedef struct __attribute__((packed)) // Ensure no padding is added by the comp
     uint8_t data_length;
     uint16_t data;
     uint8_t seq;
-    // uint16_t checksum;
     uint8_t crc;
     uint8_t footer;
 } uart_packet_t; 
@@ -60,6 +59,11 @@ typedef enum
     CMD_RAMP_STOP    = 0x60,
     CMD_COAST        = 0x61,
     CMD_BRAKE        = 0x62,
+
+    /* data: signed percent left (low byte), right (high byte), each -100..100. */
+    CMD_SET_REAR_SPEED_PERCENT = 0x70,
+    CMD_ENABLE_REAR_SPEED      = 0x71,
+    CMD_DISABLE_REAR_SPEED     = 0x72,
 
     CMD_MAX_COMMANDS
 } uart_command_t;

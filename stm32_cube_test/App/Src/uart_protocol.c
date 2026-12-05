@@ -142,7 +142,9 @@ static status_id_t sequence_error(uint8_t seq)
 static void accept_frame(const uart_packet_t *p, uint32_t rx_cycles)
 {
     uint32_t value = p->data;
-    if (value == 0U || p->command == CMD_HEARTBEAT)
+    /* The speed opcode uses both data bytes as payload, including 0/0. */
+    if ((value == 0U && p->command != CMD_SET_REAR_SPEED_PERCENT) ||
+        p->command == CMD_HEARTBEAT)
         value = DWT_CyclesToUs(DWT_GetCycles() - rx_cycles);
     status_id_t ack = p->command == CMD_HEARTBEAT ? ACK_HEARTBEAT : ACK_UART;
     if (p->command == CMD_HEARTBEAT && p->seq == PACKET_SEQ_NONE)

@@ -143,6 +143,7 @@ const char *robot_result_name(robot_result_t result)
         case ROBOT_ERROR_DRIVER_NOT_ENABLED: return "driver not enabled";
         case ROBOT_ERROR_MOTOR_COMMAND: return "motor command rejected";
         case ROBOT_ERROR_INVALID_STATE: return "invalid robot state";
+        case ROBOT_ERROR_INVALID_ARGUMENT: return "invalid argument";
         default: return "unknown robot error";
     }
 }
@@ -418,6 +419,77 @@ robot_result_t robot_stop(void)
     return ROBOT_OK;
 }
 
+robot_result_t robot_set_rear_speed_targets(float left_rpm, float right_rpm)
+{
+    if ((motion_initialized == 0U) || (console_speed_controllers == 0))
+        return ROBOT_ERROR_NOT_INITIALIZED;
+    if (!isfinite(left_rpm) || !isfinite(right_rpm) ||
+        (fabsf(left_rpm) > SPEED_CONTROLLER_MAX_TARGET_RPM) ||
+        (fabsf(right_rpm) > SPEED_CONTROLLER_MAX_TARGET_RPM))
+        return ROBOT_ERROR_INVALID_ARGUMENT;
+    if ((speed_controller_set_target(console_speed_controllers, SPEED_SIDE_LEFT, left_rpm) != 0) ||
+        (speed_controller_set_target(console_speed_controllers, SPEED_SIDE_RIGHT, right_rpm) != 0))
+        return ROBOT_ERROR_INVALID_ARGUMENT;
+    return ROBOT_OK;
+}
+
+robot_result_t robot_enable_rear_speed_control(void)
+{
+    motor_control_result_t result;
+    const speed_controller_t *left;
+    const speed_controller_t *right;
+    if ((motion_initialized == 0U) || (console_speed_controllers == 0))
+        return ROBOT_ERROR_NOT_INITIALIZED;
+    left = speed_controller_get(console_speed_controllers, SPEED_SIDE_LEFT);
+    right = speed_controller_get(console_speed_controllers, SPEED_SIDE_RIGHT);
+    if (((left->target_rpm == 0.0F) && (right->target_rpm == 0.0F)) ||
+        ((left->kp == 0.0F) && (right->kp == 0.0F)))
+        return ROBOT_ERROR_INVALID_STATE;
+    result = motor_control_enable();
+    if (result != MOTOR_CONTROL_OK) return robot_result_from_motor(result);
+    auto_route_step = AUTO_ROUTE_IDLE;
+    speed_controller_set_enabled(console_speed_controllers, 1);
+    console_mode = MOTOR_CONSOLE_P_CONTROL;
+    reset_report_baseline(HAL_GetTick());
+    return ROBOT_OK;
+}
+
+robot_result_t robot_disable_rear_speed_control(void)
+{
+    motor_control_result_t result;
+    speed_controller_set_enabled(console_speed_controllers, 0);
+    auto_route_step = AUTO_ROUTE_IDLE;
+    result = motor_control_stop_all();
+    console_mode = MOTOR_CONSOLE_STOPPED;
+    if ((motion_initialized == 0U) || (console_speed_controllers == 0))
+        return ROBOT_ERROR_NOT_INITIALIZED;
+    return robot_result_from_motor(result);
+}
+
+robot_result_t robot_get_rear_speed_status(robot_rear_speed_status_t *status)
+{
+    const speed_controller_t *left;
+    const speed_controller_t *right;
+    if (status == 0) return ROBOT_ERROR_INVALID_ARGUMENT;
+    if ((motion_initialized == 0U) || (console_speed_controllers == 0))
+        return ROBOT_ERROR_NOT_INITIALIZED;
+    left = speed_controller_get(console_speed_controllers, SPEED_SIDE_LEFT);
+    right = speed_controller_get(console_speed_controllers, SPEED_SIDE_RIGHT);
+    status->left_target_rpm = left->target_rpm;
+    status->right_target_rpm = right->target_rpm;
+    status->left_rpm = encoder_get_rpm(MOTOR_REAR_LEFT);
+    status->right_rpm = encoder_get_rpm(MOTOR_REAR_RIGHT);
+    status->left_filtered_rpm = encoder_get_filtered_rpm(MOTOR_REAR_LEFT);
+    status->right_filtered_rpm = encoder_get_filtered_rpm(MOTOR_REAR_RIGHT);
+    status->left_kp = left->kp;
+    status->right_kp = right->kp;
+    status->left_pwm = left->pwm_output;
+    status->right_pwm = right->pwm_output;
+    status->enabled = (uint8_t)speed_controller_is_enabled(console_speed_controllers);
+    status->pwm_limit_percent = (uint8_t)duty_percent(motor_control_get_test_pwm_limit());
+    return ROBOT_OK;
+}
+
 robot_result_t robot_ramp_stop(void)
 {
     motor_control_result_t result;
@@ -464,10 +536,15 @@ robot_result_t robot_brake(void)
     return ROBOT_OK;
 }
 
-static void report_robot_error(robot_result_t result)
+/* ===== GUI/USART1 text commands =====
+ * This parser handles human-readable commands only. Pi/USART3 uses the
+ * binary-frame parser in uart_protocol.c and dispatch in motor_cmd.c.
+ */
+static void report_robot_error(const char *action, robot_result_t result)
 {
     if (result != ROBOT_OK)
-        (void)STATUS_WARN("console command rejected: %s", robot_result_name(result));
+        (void)STATUS_WARN("%s rejected: %s", action,
+                                robot_result_name(result));
 }
 
 static int execute_duty_command(const char *command)
@@ -614,11 +691,11 @@ static void print_p_status(void)
         scaled_long(right->measured_rpm, 10.0F), scaled_long(right->pwm_output, 100.0F));
 }
 
-static int execute_p_command(const char *command, uint32_t now_ms)
+static int execute_p_command(const char *command)
 {
     float left;
     float right;
-    motor_control_result_t motor_result;
+    robot_result_t result;
     if ((strcmp(command, "p") == 0) || (strcmp(command, "p status") == 0))
     {
         print_p_status();
@@ -643,35 +720,29 @@ static int execute_p_command(const char *command, uint32_t now_ms)
             (void)STATUS_WARN("set a non-zero P gain before p on");
             return 1;
         }
-        motor_result = motor_control_enable();
-        if (motor_result != MOTOR_CONTROL_OK)
+        result = robot_enable_rear_speed_control();
+        if (result != ROBOT_OK)
         {
             (void)STATUS_WARN("p on rejected: %s",
-                                    motor_control_result_name(motor_result));
+                                    robot_result_name(result));
             return 1;
         }
-        speed_controller_set_enabled(console_speed_controllers, 1);
-        console_mode = MOTOR_CONSOLE_P_CONTROL;
-        reset_report_baseline(now_ms);
         (void)STATUS_INFO("p enabled; PWM starts at zero and is ramp-limited");
         return 1;
     }
     if (strcmp(command, "p off") == 0)
     {
-        speed_controller_set_enabled(console_speed_controllers, 0);
-        (void)motor_control_stop_all();
-        console_mode = MOTOR_CONSOLE_STOPPED;
-        (void)STATUS_INFO("p disabled; motors stopped");
+        result = robot_disable_rear_speed_control();
+        if (result == ROBOT_OK)
+            (void)STATUS_INFO("p disabled; motors stopped");
+        else
+            (void)STATUS_WARN("p off rejected: %s", robot_result_name(result));
         return 1;
     }
     if (strncmp(command, "p target ", 9U) == 0)
     {
-        if ((console_speed_controllers == 0) ||
-            (parse_float_pair(command + 9U, &left, &right) != 0) ||
-            (fabsf(left) > SPEED_CONTROLLER_MAX_TARGET_RPM) ||
-            (fabsf(right) > SPEED_CONTROLLER_MAX_TARGET_RPM) ||
-            (speed_controller_set_target(console_speed_controllers, SPEED_SIDE_LEFT, left) != 0) ||
-            (speed_controller_set_target(console_speed_controllers, SPEED_SIDE_RIGHT, right) != 0))
+        if ((parse_float_pair(command + 9U, &left, &right) != 0) ||
+            (robot_set_rear_speed_targets(left, right) != ROBOT_OK))
         {
             (void)STATUS_WARN("invalid P target; use two RPM values from -500 to 500");
             return 1;
@@ -735,7 +806,7 @@ static void execute_command(uint32_t now_ms)
         stop_auto_route("route cancelled by manual command; all wheels disabled");
     }
 
-    if (execute_p_command(command, now_ms) != 0)
+    if (execute_p_command(command) != 0)
     {
         /* P commands own the closed-loop state and may select P mode. */
     }
@@ -752,45 +823,45 @@ static void execute_command(uint32_t now_ms)
         /* Duty is applied by apply_motor_command() in this same app cycle. */
     }
     else if (strcmp(command, "start") == 0)
-        report_robot_error(robot_start_rear_pair());
+        report_robot_error("start", robot_start_rear_pair());
     else if (strcmp(command, "start left") == 0)
-        report_robot_error(robot_start_rear_left());
+        report_robot_error("start left", robot_start_rear_left());
     else if (strcmp(command, "start right") == 0)
-        report_robot_error(robot_start_rear_right());
+        report_robot_error("start right", robot_start_rear_right());
     else if (strcmp(command, "start front left") == 0)
-        report_robot_error(robot_start_front_left());
+        report_robot_error("start front left", robot_start_front_left());
     else if (strcmp(command, "start front right") == 0)
-        report_robot_error(robot_start_front_right());
+        report_robot_error("start front right", robot_start_front_right());
     else if (strcmp(command, "start group left") == 0)
-        report_robot_error(robot_start_left_group());
+        report_robot_error("start group left", robot_start_left_group());
     else if (strcmp(command, "start group right") == 0)
-        report_robot_error(robot_start_right_group());
+        report_robot_error("start group right", robot_start_right_group());
     else if ((strcmp(command, "forward") == 0) || (strcmp(command, "start all") == 0))
-        report_robot_error(robot_forward());
+        report_robot_error("forward", robot_forward());
     else if (strcmp(command, "reverse") == 0)
-        report_robot_error(robot_reverse());
+        report_robot_error("reverse", robot_reverse());
     else if ((strcmp(command, "turn left") == 0) ||
              (strcmp(command, "turn right") == 0) ||
              (strcmp(command, "rotate left") == 0) ||
              (strcmp(command, "rotate right") == 0))
     {
         if (strcmp(command, "turn left") == 0)
-            report_robot_error(robot_turn_left());
+            report_robot_error("turn left", robot_turn_left());
         else if (strcmp(command, "turn right") == 0)
-            report_robot_error(robot_turn_right());
+            report_robot_error("turn right", robot_turn_right());
         else if (strcmp(command, "rotate left") == 0)
-            report_robot_error(robot_rotate_left());
+            report_robot_error("rotate left", robot_rotate_left());
         else
-            report_robot_error(robot_rotate_right());
+            report_robot_error("rotate right", robot_rotate_right());
     }
     else if (strcmp(command, "stop") == 0)
-        report_robot_error(robot_stop());
+        report_robot_error("stop", robot_stop());
     else if (strcmp(command, "ramp stop") == 0)
-        report_robot_error(robot_ramp_stop());
+        report_robot_error("ramp stop", robot_ramp_stop());
     else if (strcmp(command, "coast") == 0)
-        report_robot_error(robot_coast());
+        report_robot_error("coast", robot_coast());
     else if (strcmp(command, "brake") == 0)
-        report_robot_error(robot_brake());
+        report_robot_error("brake", robot_brake());
     else if ((strcmp(command, "help") == 0) || (strcmp(command, "?") == 0))
         print_help();
     else if (length > 0U)
@@ -800,6 +871,7 @@ static void execute_command(uint32_t now_ms)
     }
 }
 
+/* USART1 GUI receive: DMA circular producer, consumed in taskMotor. */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 {
     if (uart == console_uart) ++console_rx_laps;

@@ -1,3 +1,14 @@
+/*
+ * Output paths:
+ * status_post_ack() -> statusQueueHandle -> taskWireStatus
+ *                   -> frame 8 byte -> USART3 (Pi).
+ * STATUS_INFO/WARN() -> debug_queue -> taskStatus
+ *                    -> text log -> USART1 (console).
+ *
+ * Selected errors are sent on both paths. Producers only enqueue;
+ * UART transmission happens in the respective output tasks.
+ */
+
 #include "status.h"
 #include "uart_protocol.h"
 #include <stdarg.h>
@@ -23,6 +34,10 @@ typedef struct {
 static osMessageQueueId_t debug_queue;
 static osThreadId_t wire_task;
 static volatile uint32_t debug_drops;
+static status_event_t telemetry_pending[2];
+static status_event_t telemetry_active[2]; /* owned by taskWireStatus */
+static uint8_t telemetry_pending_valid;
+static volatile uint32_t telemetry_replaced;
 static volatile struct {
     uint32_t queue_init_failures;
     uint32_t task_init_failures;
@@ -105,8 +120,28 @@ static void taskWireStatus(void *argument)
 {
     (void)argument;
     status_event_t event;
+    uint8_t active_next = 2U;
     for (;;) {
-        if (osMessageQueueGet(statusQueueHandle, &event, NULL, osWaitForever) != osOK) continue;
+        /* ACK/errors have their own queue and always go first. A replaceable
+         * telemetry pair cannot fill that queue or block heartbeat replies. */
+        osStatus_t queued = osMessageQueueGet(statusQueueHandle, &event, NULL, 5U);
+        if (queued != osOK) {
+            if (active_next == 2U) {
+                int32_t lock = osKernelLock();
+                if (telemetry_pending_valid) {
+                    telemetry_active[0] = telemetry_pending[0];
+                    telemetry_active[1] = telemetry_pending[1];
+                    telemetry_pending_valid = 0U;
+                    active_next = 0U;
+                }
+                if (lock == 0) osKernelRestoreLock(lock);
+            }
+            if (active_next < 2U) {
+                event = telemetry_active[active_next++];
+                queued = osOK;
+            }
+        }
+        if (queued != osOK) continue;
         uart_packet_t packet;
         uart_protocol_encode(&packet, event.code, event.arg0, event.seq);
         HAL_StatusTypeDef status = HAL_UART_Transmit(&huart3, (uint8_t *)&packet,
@@ -122,6 +157,19 @@ static void taskWireStatus(void *argument)
                               (unsigned)event.code, (unsigned)event.seq,
                               (unsigned)event.arg0);
     }
+}
+
+void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq)
+{
+    if (wire_task == NULL || sample_seq == 0U) return;
+    int32_t lock = osKernelLock();
+    if (telemetry_pending_valid) ++telemetry_replaced;
+    telemetry_pending[0] = (status_event_t){ .src = SRC_MOTOR,
+        .code = TELEMETRY_REAR_LEFT_RPM, .arg0 = (uint16_t)left_x10, .seq = sample_seq };
+    telemetry_pending[1] = (status_event_t){ .src = SRC_MOTOR,
+        .code = TELEMETRY_REAR_RIGHT_RPM, .arg0 = (uint16_t)right_x10, .seq = sample_seq };
+    telemetry_pending_valid = 1U;
+    if (lock == 0) osKernelRestoreLock(lock);
 }
 
 void status_init(void)
@@ -156,6 +204,7 @@ int status_post_ack(status_src_t src, status_id_t code, uint32_t value, uint8_t 
     if ((code >= ERR_UART_SEQ_GAP && code <= ERR_UART_SEQ_BACK) ||
         code == ERR_UART_SYNC_REQUIRED || code == ERR_MOTOR_STOP_FAILED ||
         code == ERR_MOTOR_INVALID_CMD || code == ERR_MOTOR_CMD_QUEUE_FULL ||
+        code == ERR_MOTOR_SPEED_RANGE || code == ERR_MOTOR_SPEED_NOT_READY ||
         code == EVT_LINK_CMD_BLOCKED)
         status_post_debug(DEBUG_LOG_LEVEL_WARNING, "status=%u src=%u data=%u seq=%u", (unsigned)code,
                     (unsigned)src, (unsigned)(uint16_t)value, (unsigned)seq);
@@ -191,7 +240,7 @@ void taskStatus_handle(void *argument)
             debug_log_printf(DEBUG_LOG_LEVEL_INFO,
                              "HEARTBEAT rx=%lu ack_tx=%lu rx_bytes=%lu malformed=%lu "
                              "rx_err=%lu rx_hal=%lu restart_fail=%lu rx_task_fail=%lu "
-                             "overrun=%lu tx_err=%lu drops=%lu tx_hal=%u",
+                             "overrun=%lu tx_err=%lu drops=%lu tx_hal=%u tel_replaced=%lu",
                              (unsigned long)rx.heartbeat_received,
                              (unsigned long)uart_tx_diag.heartbeat_ack_sent,
                              (unsigned long)rx.bytes_received, (unsigned long)rx.malformed,
@@ -200,7 +249,8 @@ void taskStatus_handle(void *argument)
                              (unsigned long)rx.task_start_failures,
                              (unsigned long)rx.overrun_windows,
                              (unsigned long)uart_tx_diag.errors, (unsigned long)uart_tx_diag.drops,
-                             (unsigned)uart_tx_diag.last_tx_status);
+                             (unsigned)uart_tx_diag.last_tx_status,
+                             (unsigned long)telemetry_replaced);
         }
     }
 }
