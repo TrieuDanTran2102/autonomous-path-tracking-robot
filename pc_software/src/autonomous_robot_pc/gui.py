@@ -563,7 +563,10 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.motor_pose)
 
         cards = QtWidgets.QGridLayout()
-        wheel_codes: tuple[WheelCode, ...] = ("FL", "FR", "RL", "RR")
+        rear_speed_title = QtWidgets.QLabel("REAR ENCODER RPM")
+        rear_speed_title.setObjectName("sectionTitle")
+        layout.addWidget(rear_speed_title)
+        wheel_codes: tuple[WheelCode, ...] = ("RL", "RR")
         self.motor_value_labels: dict[WheelCode, QtWidgets.QLabel] = {}
         self.motor_note_labels: dict[WheelCode, QtWidgets.QLabel] = {}
         for index, code in enumerate(wheel_codes):
@@ -769,8 +772,7 @@ class RobotApp(QtWidgets.QMainWindow):
     ) -> None:
         # Future Pi receivers emit motor_telemetry_received(sample, generation) from
         # their own worker, separate from ping, mission and command requests.
-        # The queued slot receives internal signed RPM keyed by physical wheel
-        # (FL/FR front, RL/RR rear). Omit the key or use None for a missing reading.
+        # Only the rear wheels have encoders. Omit a key or use None for a missing reading.
         if not self._pi_connected or not self._motor_connected:
             return
         if link_generation is not None and link_generation != self._pi_link_generation:

@@ -476,7 +476,7 @@ def test_normal_dashboard_over_simulator_http(qapp, dashboard, monkeypatch, tmp_
             _wait_idle(qapp, dashboard.pi_link)
             _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
             _wait_for(qapp, lambda: dashboard._motor_connected)
-            _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() != "—")
+            _wait_for(qapp, lambda: dashboard.motor_value_labels["RL"].text() != "—")
             assert dashboard._command_busy
             release.set()
             _wait_for(qapp, lambda: dashboard.command_status.text().startswith("Simulated"))
@@ -596,26 +596,25 @@ def test_demo_motor_telemetry_clears_until_new_sample(qapp, demo_dashboard, lost
     dashboard = demo_dashboard
     values = dashboard.motor_value_labels
     notes = dashboard.motor_note_labels
+    assert set(values) == set(notes) == {"RL", "RR"}
 
     def readings():
         return {wheel: label.text() for wheel, label in values.items()}
 
-    empty = dict.fromkeys(("FL", "FR", "RL", "RR"), "—")
+    empty = dict.fromkeys(("RL", "RR"), "—")
     assert readings() == empty
     dashboard.frame_timer.stop()
     header = (dashboard.pi_state.text(), dashboard.motor_state.text(), dashboard.camera_state.text())
     assert dashboard.telemetry_timer.isActive()
     _wait_for(qapp, lambda: readings()["RR"] == "-35.2 rpm")
-    assert readings() == {"FL": "18 rpm", "FR": "-24 rpm", "RL": "36.5 rpm", "RR": "-35.2 rpm"}
+    assert readings() == {"RL": "36.5 rpm", "RR": "-35.2 rpm"}
     selector = dashboard.demo_telemetry_scenario
     selector.setCurrentIndex(selector.findData("zero"))
     _wait_for(qapp, lambda: readings()["RR"] == "0 rpm")
-    assert readings() == {"FL": "19 rpm", "FR": "-25 rpm", "RL": "37.5 rpm", "RR": "0 rpm"}
-    assert notes["FL"].text() == notes["FR"].text() == ""
+    assert readings() == {"RL": "37.5 rpm", "RR": "0 rpm"}
     selector.setCurrentIndex(selector.findData("rear_only"))
-    _wait_for(qapp, lambda: readings()["FL"] == "—")
-    assert readings() == {**empty, "RL": "38.5 rpm", "RR": "-37.2 rpm"}
-    assert notes["FL"].text() == notes["FR"].text() == "No telemetry"
+    _wait_for(qapp, lambda: readings()["RL"] == "38.5 rpm")
+    assert readings() == {"RL": "38.5 rpm", "RR": "-37.2 rpm"}
     assert notes["RR"].text() == ""
     assert (dashboard.pi_state.text(), dashboard.motor_state.text(),
             dashboard.camera_state.text()) == header
@@ -664,9 +663,8 @@ def test_motor_telemetry_signal_is_queued_and_invalid_readings_clear(dashboard, 
     )
     worker.start()
     worker.join()
-    assert values["FL"].text() == "—"
-    _wait_for(qapp, lambda: values["FL"].text() == "12 rpm")
-    assert values["FR"].text() == "-2 rpm"
+    assert values["RL"].text() == "—"
+    _wait_for(qapp, lambda: values["RL"].text() == "35 rpm")
     assert values["RR"].text() == "0 rpm"
     dashboard._on_motor_telemetry_received(
         {"FR": True, "RL": float("nan"), "RR": "invalid"}, generation
@@ -676,7 +674,7 @@ def test_motor_telemetry_signal_is_queued_and_invalid_readings_clear(dashboard, 
     assert values["RR"].text() == "—"
 
 
-def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
+def test_real_mode_motor_telemetry_displays_rear_wheels(
     qapp, dashboard, mock_http, monkeypatch,
 ):
     import requests
@@ -713,9 +711,9 @@ def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
     values = dashboard.motor_value_labels
     notes = dashboard.motor_note_labels
     for expected in (
-        {"FL": "0 rpm", "FR": "-2 rpm", "RL": "12 rpm", "RR": "-4.5 rpm"},
-        {"FL": "1 rpm", "FR": "—", "RL": "0 rpm", "RR": "8 rpm"},
-        {"FL": "—", "FR": "—", "RL": "3 rpm", "RR": "-9 rpm"},
+        {"RL": "12 rpm", "RR": "-4.5 rpm"},
+        {"RL": "0 rpm", "RR": "8 rpm"},
+        {"RL": "3 rpm", "RR": "-9 rpm"},
     ):
         _wait_for(qapp, lambda: values["RR"].text() == expected["RR"])
         assert {wheel: label.text() for wheel, label in values.items()} == expected
@@ -729,7 +727,7 @@ def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
     ] * 3
 
 
-def test_demo_timer_polls_and_updates_all_four_wheels(qapp, demo_dashboard):
+def test_demo_timer_polls_and_updates_rear_wheels(qapp, demo_dashboard):
     dashboard = demo_dashboard
     dashboard.frame_timer.stop()
     service = dashboard.telemetry_service
@@ -757,9 +755,9 @@ def test_demo_timer_polls_and_updates_all_four_wheels(qapp, demo_dashboard):
     times = [started for started, _, _ in requests]
     assert all(0.30 <= second - first <= 0.85 for first, second in zip(times, times[1:]))
     assert displayed == [
-        ("18 rpm", "-24 rpm", "36.5 rpm", "-35.2 rpm"),
-        ("19 rpm", "-25 rpm", "37.5 rpm", "-36.2 rpm"),
-        ("20 rpm", "-26 rpm", "38.5 rpm", "-37.2 rpm"),
+        ("36.5 rpm", "-35.2 rpm"),
+        ("37.5 rpm", "-36.2 rpm"),
+        ("38.5 rpm", "-37.2 rpm"),
     ]
 
 
@@ -979,7 +977,7 @@ def test_periodic_ping_busy_is_independent_and_stale_on_demo_exit(qapp, demo_das
         dashboard.robot_command_buttons["ARM"].click()
         _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
         _wait_for(qapp, lambda: "HTTP 202" in dashboard.command_status.text())
-        _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() == "18 rpm")
+        _wait_for(qapp, lambda: dashboard.motor_value_labels["RL"].text() == "36.5 rpm")
         _wait_for(qapp, lambda: time.monotonic() >= held_until)
         assert len(calls) == 1
         assert panel._failures == 0
