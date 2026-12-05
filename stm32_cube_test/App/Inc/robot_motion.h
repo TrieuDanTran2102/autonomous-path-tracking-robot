@@ -1,12 +1,15 @@
 #ifndef ROBOT_MOTION_H
 #define ROBOT_MOTION_H
 
+#include <stdint.h>
+
 /*
  * Public high-level motion API.
  *
- * These functions use the calibrated per-wheel duty values owned by the motor
- * console. The application must keep calling motor_console_process() so the
- * selected motion is refreshed and the normal PWM ramp remains active.
+ * Open-loop motion uses the calibrated per-wheel duty values owned by the
+ * motor console. The rear-speed API below uses rear encoders and P control.
+ * The application must keep calling motor_console_process() so the selected
+ * motion is refreshed and the normal PWM ramp remains active.
  */
 
 typedef enum
@@ -15,7 +18,8 @@ typedef enum
     ROBOT_ERROR_NOT_INITIALIZED = -1,
     ROBOT_ERROR_DRIVER_NOT_ENABLED = -2,
     ROBOT_ERROR_MOTOR_COMMAND = -3,
-    ROBOT_ERROR_INVALID_STATE = -4
+    ROBOT_ERROR_INVALID_STATE = -4,
+    ROBOT_ERROR_INVALID_ARGUMENT = -5
 } robot_result_t;
 
 const char *robot_result_name(robot_result_t result);
@@ -42,5 +46,33 @@ robot_result_t robot_stop(void);
 robot_result_t robot_ramp_stop(void);
 robot_result_t robot_coast(void);
 robot_result_t robot_brake(void);
+
+/* Rear-encoder P speed control. Each rear encoder supplies feedback for its
+ * entire side: the left output drives FL/RL and the right output drives FR/RR.
+ * These are in-firmware C functions. The planned USART3 handlers for the
+ * Raspberry Pi will call the target, enable/disable, and status functions.
+ */
+typedef struct
+{
+    float left_target_rpm;
+    float right_target_rpm;
+    float left_rpm;           /* latest raw RL encoder RPM */
+    float right_rpm;          /* latest raw RR encoder RPM */
+    float left_filtered_rpm;  /* filtered RPM used by the P controller */
+    float right_filtered_rpm;
+    float left_kp;
+    float right_kp;
+    float left_pwm;
+    float right_pwm;
+    uint8_t enabled;
+    uint8_t pwm_limit_percent;
+} robot_rear_speed_status_t;
+
+/* Setting targets does not start the motors. Both values must be within
+ * -500..500 RPM and are validated before either side is changed. */
+robot_result_t robot_set_rear_speed_targets(float left_rpm, float right_rpm);
+robot_result_t robot_enable_rear_speed_control(void);
+robot_result_t robot_disable_rear_speed_control(void);
+robot_result_t robot_get_rear_speed_status(robot_rear_speed_status_t *status);
 
 #endif
