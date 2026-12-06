@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STM32 Motor Bench</title>
+<style>
+  body { margin: 2rem auto; padding: 0 1rem; max-width: 56rem; background: #101820; color: #eef2f6;
+    font: 16px system-ui, sans-serif; }
+  h2 { margin-top: 1.7rem; }
+  .controls { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .65rem; }
+  label { display: grid; gap: .3rem; }
+  input, button { font: inherit; border-radius: .35rem; padding: .55rem .7rem; }
+  input { width: 8rem; box-sizing: border-box; }
+  button { background: #275b86; color: white; border: 1px solid #6da4ce; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #stop { background: #931d32; border-color: #e5788b; }
+  .note { color: #b7c5d2; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8rem; max-height: 24rem;
+    overflow: auto; background: #1b2834; padding: 1rem; border-radius: .4rem; }
+</style>
+<h1>STM32 Motor Bench</h1>
+<p id="link" aria-live="polite">Đang kết nối…</p>
+<div class="controls">
+  <label>Thời gian giữ lệnh (giây)
+    <input id="hold" type="number" value="1" min="1" max="5" step="0.01" required>
+  </label>
+  <button id="stop" type="button">STOP ưu tiên</button>
+</div>
+<p class="note">Lệnh chạy dùng thời gian đã nhập tại lúc bấm. Mỗi lượt chuẩn bị STOP → SYNC → START, rồi tự STOP khi hết hạn.</p>
+<h2>Bánh và nhóm bánh</h2>
+<div id="wheels" class="grid"></div>
+<h2>Di chuyển</h2>
+<div id="drive" class="grid"></div>
+<h2>Kiểu dừng</h2>
+<div id="halt" class="grid"></div>
+<h2>Điều tốc bánh sau</h2>
+<div class="controls">
+  <label>RL (%) <input id="rl" type="number" value="0" min="-100" max="100" step="1" required></label>
+  <label>RR (%) <input id="rr" type="number" value="0" min="-100" max="100" step="1" required></label>
+  <button id="set-speed" type="button">Đặt tốc độ</button>
+  <button id="enable-speed" type="button">Bật điều tốc</button>
+  <button id="disable-speed" type="button">Tắt điều tốc</button>
+</div>
+<p class="note">Đặt tốc độ giữ mục tiêu tối đa 5 giây để bạn bấm Bật điều tốc. Thời gian giữ bắt đầu sau khi firmware xác nhận lệnh bật. Tắt điều tốc hoặc hết hạn sẽ gửi STOP.</p>
+<p id="speed-state" aria-live="polite"></p>
+<p id="status" aria-live="polite"></p>
+<h2>Nhật ký UART</h2>
+<pre id="events"></pre>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const token = "BENCH_TOKEN";
+  const labels = {
+    START_REAR_PAIR: "Hai bánh sau", START_REAR_LEFT: "Bánh sau trái (RL)",
+    START_REAR_RIGHT: "Bánh sau phải (RR)", START_FRONT_LEFT: "Bánh trước trái (FL)",
+    START_FRONT_RIGHT: "Bánh trước phải (FR)", START_LEFT_GROUP: "Nhóm bánh trái",
+    START_RIGHT_GROUP: "Nhóm bánh phải", FORWARD: "Tiến", REVERSE: "Lùi",
+    TURN_LEFT: "Rẽ trái", TURN_RIGHT: "Rẽ phải", ROTATE_LEFT: "Xoay trái",
+    ROTATE_RIGHT: "Xoay phải", RAMP_STOP: "Dừng giảm tốc", COAST: "Thả trôi",
+    BRAKE: "Phanh"
+  };
+  let submitting = false;
+  let latest = null;
+
+  function hold() {
+    const input = $("hold");
+    if (!input.reportValidity()) return null;
+    const value = Number(input.value);
+    return Number.isFinite(value) && value >= 1 && value <= 5 ? value : null;
+  }
+
+  function percent(id) {
+    const input = $(id);
+    if (!input.reportValidity()) return null;
+    const value = Number(input.value);
+    return Number.isInteger(value) && value >= -100 && value <= 100 ? value : null;
+  }
+
+  function addButtons(groups) {
+    for (const [group, commands] of Object.entries(groups)) {
+      const container = $(group);
+      if (container.children.length) continue;
+      for (const command of commands) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "motor-command";
+        button.dataset.command = command;
+        button.textContent = labels[command] || command;
+        button.addEventListener("click", () => {
+          if (group === "halt") return post("/run", {command});
+          const seconds = hold();
+          if (seconds !== null) post("/run", {command, hold: seconds});
+        });
+        container.append(button);
+      }
+    }
+  }
+
+  function render(state) {
+    latest = state;
+    addButtons(state.command_groups);
+    const online = state.heartbeat_age_ms !== null && state.heartbeat_age_ms < 300;
+    $("link").textContent = state.mode + " · Heartbeat " +
+      (online ? "OK (" + state.heartbeat_age_ms + " ms)" : "OFFLINE");
+    const ready = online && !state.busy && !submitting;
+    for (const button of document.querySelectorAll(".motor-command")) {
+      button.disabled = !ready || state.phase !== "idle";
+    }
+    $("set-speed").disabled = !ready;
+    $("enable-speed").disabled = !ready || state.phase !== "target_set" ||
+      !state.target || (state.target.RL === 0 && state.target.RR === 0);
+    $("disable-speed").disabled = !ready || state.phase === "idle";
+    $("stop").disabled = false;
+    const target = state.target ? ` · Mục tiêu RL=${state.target.RL}% RR=${state.target.RR}%` : "";
+    const remaining = state.remaining_ms === null ? "" :
+      ` · Còn ${(state.remaining_ms / 1000).toFixed(1)} giây`;
+    $("speed-state").textContent = `Điều tốc: ${state.phase}${target}${remaining}`;
+    $("events").textContent = state.events.join("\n");
+    $("events").scrollTop = $("events").scrollHeight;
+    if (state.busy) $("status").textContent = "Đang xử lý…";
+    else if (state.result) $("status").textContent = state.result.command +
+      (state.result.confirmed ? ": đã được firmware xác nhận" :
+        ": chưa hoàn tất, xem nhật ký UART");
+  }
+
+  async function refresh() {
+    try {
+      const reply = await fetch("/state", {cache: "no-store"});
+      if (!reply.ok) throw new Error(reply.status);
+      render(await reply.json());
+    } catch {
+      latest = null;
+      $("link").textContent = "Mất kết nối với Pi";
+      for (const button of document.querySelectorAll("button")) button.disabled = true;
+    }
+  }
+
+  async function post(path, data) {
+    const ordinary = path !== "/stop";
+    if (ordinary && submitting) return;
+    if (ordinary) submitting = true;
+    try {
+      const reply = await fetch(path, {method: "POST", cache: "no-store",
+        headers: {"X-Bench-Token": token, "Content-Type": "application/json"},
+        body: JSON.stringify(data)});
+      const result = await reply.json();
+      $("status").textContent = reply.ok ? "Pi đã xếp yêu cầu" : "Pi từ chối: " + result.error;
+    } catch {
+      $("status").textContent = "Chưa xác nhận được yêu cầu; kiểm tra trạng thái trước khi bấm lại";
+    } finally {
+      if (ordinary) submitting = false;
+      await refresh();
+    }
+  }
+
+  $("set-speed").addEventListener("click", () => {
+    const left = percent("rl"), right = percent("rr");
+    if (left !== null && right !== null) post("/rear-speed", {left, right});
+  });
+  $("enable-speed").addEventListener("click", () => {
+    const seconds = hold();
+    if (seconds !== null) post("/rear-control", {enabled: true, hold: seconds});
+  });
+  $("disable-speed").addEventListener("click", () => post("/rear-control", {enabled: false}));
+  $("stop").addEventListener("click", () => post("/stop", {}));
+  (async function poll() {
+    await refresh();
+    setTimeout(poll, 350);
+  })();
+</script>
+</html>
