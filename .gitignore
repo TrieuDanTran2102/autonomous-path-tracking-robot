@@ -50,7 +50,15 @@ test_data/runs/*
 # Project test directories
 /pc_software/tests/
 /RaspberryPi/tests/
-/RaspberryPi/Workspace/test/
+/RaspberryPi/Workspace/test/*
+!/RaspberryPi/Workspace/test/test_pi_lifecycle.py
+!/RaspberryPi/Workspace/test/test_stop_priority.py
+!/RaspberryPi/Workspace/test/test_motor_sequence.py
+!/RaspberryPi/Workspace/test/motor_sequence_test.py
+!/RaspberryPi/Workspace/test/motor_bench.py
+!/RaspberryPi/Workspace/test/motor_web.py
+!/RaspberryPi/Workspace/test/motor_web.html
+!/RaspberryPi/Workspace/test/test_motor_web.py
 /stm32_cube_test/Test/
 
 # Local secrets and overrides

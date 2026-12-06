@@ -18,7 +18,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-import simulate_stm32
+import RaspberryPi.Workspace.test.simulate_stm32 as simulate_stm32
 from http_server import MOTOR_LINK_MAX_ACK_AGE_MS, PiHttpServer
 from mission_store import MAX_MISSION_BODY
 

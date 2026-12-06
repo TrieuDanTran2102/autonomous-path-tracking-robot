@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from motor_sequence_test import FakeSerial, SimulatedUart, run_sequence, wait_command
+from RaspberryPi.Workspace.test.motor_sequence_test import FakeSerial, SimulatedUart, run_sequence, wait_command
 from uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent
 
 
@@ -267,7 +267,10 @@ class SequenceTest(unittest.TestCase):
         workspace = Path(__file__).resolve().parent
         driver = """
 import signal
+import sys
 import threading
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd().parent))
 import motor_sequence_test as test
 
 class InterruptedSerial(test.FakeSerial):
