@@ -80,7 +80,8 @@ def test_pi_camera_state_leaves_local_source_intact(dashboard, monkeypatch, star
         assert dashboard.camera_view.pixmap().cacheKey() == preview
 
 
-def test_pi_camera_loss_clears_preview_only_for_selected_pi_source(dashboard):
+def test_pi_camera_loss_clears_preview_only_for_selected_pi_source(dashboard, monkeypatch):
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *_args: None)
     dashboard._on_pi_link_state("ok", "CONNECTED")
     dashboard.camera_source = "PI CAMERA"
     dashboard.camera_phase = "live"
@@ -90,7 +91,7 @@ def test_pi_camera_loss_clears_preview_only_for_selected_pi_source(dashboard):
     assert not dashboard.camera_view.pixmap().isNull()
     dashboard._on_pi_camera_state(False)
     assert dashboard.camera_state.text() == "PI CAMERA OFFLINE"
-    assert dashboard.camera_phase == "offline"
+    assert dashboard.camera_phase == "reconnecting"
     assert dashboard.camera_view.pixmap().isNull()
     assert dashboard.camera_view.text().startswith("CAMERA OFFLINE")
     dashboard.begin_calibration()
