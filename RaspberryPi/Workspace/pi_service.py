@@ -12,6 +12,7 @@ from secrets import randbelow
 from typing import Protocol
 
 from bench_console import run_bench_console
+from camera_service import CameraConfig, CameraFeed
 from http_server import PORT, PiHttpServer, heartbeat_online
 from mission_store import MissionStore, default_mission_directory
 from shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
@@ -102,9 +103,48 @@ class UartComponent:
         self._stack.close()
 
 
+class CameraComponent:
+    name = "camera_task"
+    depends_on = ()
+    before = ("http_task",)
+
+    def __init__(self, feed: CameraFeed | None = None):
+        self.feed = feed
+        self._config_error: str | None = None
+
+    def start(self, service: PiService) -> None:
+        if self.feed is None:
+            try:
+                self.feed = CameraFeed(CameraConfig.from_env())
+            except ValueError as exc:
+                self._config_error = str(exc)
+                log.warning("Camera configuration invalid: %s", exc)
+                return
+        self.feed.start()
+
+    def health(self) -> ComponentHealth:
+        failure = self._config_error or (self.feed.failure() if self.feed else None)
+        return ComponentHealth(failure)
+
+    def essential_when(self, service: PiService) -> bool:
+        return False
+
+    def status(self) -> dict:
+        return self.feed.status() if self.feed else {
+            "online": False, "frame_id": None, "frame_age_ms": None,
+        }
+
+    def latest(self):
+        return self.feed.latest() if self.feed else None
+
+    def stop(self) -> None:
+        if self.feed is not None:
+            self.feed.stop()
+
+
 class HttpComponent:
     name = "http_task"
-    depends_on = ("uart_task",)
+    depends_on = ("uart_task", "camera_task")
 
     def __init__(self):
         self._stack = ExitStack()
@@ -119,6 +159,8 @@ class HttpComponent:
         )
         self.server.mission_store = MissionStore(default_mission_directory())
         self.server.command_backend = lambda command: robot_command(uart, command)
+        self.server.camera_status = service.camera.status
+        self.server.read_camera_frame = service.camera.latest
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (
@@ -186,9 +228,10 @@ class PiService:
         self._stopped = False
         self._started = False
         self._uart_component = UartComponent()
+        self._camera_component = CameraComponent()
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
-                                             self._http_component]
+                                             self._camera_component, self._http_component]
         if bench:
             self._components.append(BenchComponent())
         self._components.extend(extra_components)
@@ -229,6 +272,10 @@ class PiService:
     @property
     def uart(self):
         return self._uart_component.uart
+
+    @property
+    def camera(self) -> CameraComponent:
+        return self._camera_component
 
     def start(self) -> None:
         if self._started or self._stopped:

@@ -63,7 +63,27 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"motor_link": {
                 "online": heartbeat_online(age_ms),
                 "heartbeat_ack_age_ms": age_ms,
-            }})
+            }, "camera_link": self.server.camera_status()})
+        elif self.path == "/v1/camera/frame":
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            frame = self.server.read_camera_frame()
+            if frame is None:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(frame.jpeg)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Id", str(frame.frame_id))
+            self.send_header("X-Frame-Age-Ms", str(max(0, int(
+                (time.monotonic() - frame.captured_at) * 1000))))
+            self.send_header("X-Capture-Time-Ms", str(frame.capture_time_ms))
+            self.end_headers()
+            self.wfile.write(frame.jpeg)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -167,7 +187,10 @@ def heartbeat_online(age_ms):
 class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
-                 read_command_result=None, simulated=False):
+                 read_command_result=None, simulated=False,
+                 camera_status=lambda: {"online": False, "frame_id": None,
+                                        "frame_age_ms": None},
+                 read_camera_frame=lambda: None):
         self.token = token
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
@@ -175,6 +198,8 @@ class PiHttpServer(ThreadingHTTPServer):
         self.read_motor_telemetry = read_motor_telemetry
         self.read_command_result = read_command_result
         self.simulated = simulated
+        self.camera_status = camera_status
+        self.read_camera_frame = read_camera_frame
         super().__init__(address, Handler)
 
 
