@@ -12,11 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import main as pi_main
-import pi_service
-from bench_console import run_bench_console
-from shutdown import ShutdownReport, shutdown_uart
-from http_server import PiHttpServer
-from uart_protocol import Command, Status, UartProtocol, encode
+import robot_pi.app.pi_service as pi_service
+from robot_pi.diagnostics.bench_console import run_bench_console
+from robot_pi.app.shutdown import ShutdownReport, shutdown_uart
+from robot_pi.api.http_server import PiHttpServer
+from robot_pi.uart.uart_protocol import Command, Status, UartProtocol, encode
 
 
 class FakeSerial:
@@ -125,7 +125,7 @@ class ShutdownTest(unittest.TestCase):
         stop = threading.Event()
         left, right = socket.socketpair()
         try:
-            with left.makefile("r") as reader, patch("bench_console.sys.stdin", reader):
+            with left.makefile("r") as reader, patch("robot_pi.diagnostics.bench_console.sys.stdin", reader):
                 thread = threading.Thread(target=run_bench_console, args=(object(), stop))
                 thread.start()
                 stop.set()
@@ -151,7 +151,7 @@ class ShutdownTest(unittest.TestCase):
 
     def test_frame_ack_does_not_confirm_stop(self):
         uart, serial = self.make_uart("uart_ack")
-        with patch("uart_protocol.COMMAND_TIMEOUT_S", 0.12):
+        with patch("robot_pi.uart.uart_protocol.COMMAND_TIMEOUT_S", 0.12):
             with uart:
                 report = ShutdownReport()
                 shutdown_uart(uart, report, LiveHttpThread())
@@ -162,7 +162,7 @@ class ShutdownTest(unittest.TestCase):
 
     def test_wrong_sequence_and_original_deadline(self):
         uart, serial = self.make_uart("wrong_seq")
-        with patch("uart_protocol.COMMAND_TIMEOUT_S", 0.16):
+        with patch("robot_pi.uart.uart_protocol.COMMAND_TIMEOUT_S", 0.16):
             with uart:
                 old_id = uart.request_stop()
                 deadline = uart.command_deadline(old_id)
@@ -180,7 +180,7 @@ class ShutdownTest(unittest.TestCase):
 
     def test_dead_http_does_not_refresh_alive_during_stop(self):
         uart, _ = self.make_uart("uart_ack")
-        with patch("uart_protocol.COMMAND_TIMEOUT_S", 0.12):
+        with patch("robot_pi.uart.uart_protocol.COMMAND_TIMEOUT_S", 0.12):
             with uart:
                 before = uart._last_alive
                 report = ShutdownReport()
@@ -214,7 +214,7 @@ class ShutdownTest(unittest.TestCase):
 
     def test_no_ack_is_unconfirmed(self):
         uart, serial = self.make_uart("none")
-        with patch("uart_protocol.COMMAND_TIMEOUT_S", 0.12):
+        with patch("robot_pi.uart.uart_protocol.COMMAND_TIMEOUT_S", 0.12):
             with uart:
                 report = ShutdownReport()
                 shutdown_uart(uart, report, LiveHttpThread())

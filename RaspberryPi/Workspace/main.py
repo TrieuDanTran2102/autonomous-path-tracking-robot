@@ -9,15 +9,22 @@ import sys
 import threading
 from pathlib import Path
 
-from http_server import TOKEN
-from pi_service import PiService
-from shutdown import DEFAULT_LOG, ShutdownReport
+from robot_pi.app.main_config import CONFIG_PATH, load_main_environment
+
+try:
+    load_main_environment()
+except ValueError as exc:
+    raise SystemExit(f"Pi configuration error: {exc}") from exc
+
+from robot_pi.api.http_server import TOKEN
+from robot_pi.app.pi_service import PiService
+from robot_pi.app.shutdown import DEFAULT_LOG, ShutdownReport
 
 
 def main(stop: threading.Event, *, bench: bool = False,
          report: ShutdownReport | None = None, shutdown_log: Path = DEFAULT_LOG) -> None:
     if not TOKEN:
-        raise SystemExit("Hãy đặt biến môi trường PI_API_TOKEN")
+        raise SystemExit(f"Set PI_API_TOKEN in {CONFIG_PATH} or the environment")
     service = PiService(stop, report if report is not None else ShutdownReport(),
                         token=TOKEN, bench=bench, shutdown_log=shutdown_log)
     try:

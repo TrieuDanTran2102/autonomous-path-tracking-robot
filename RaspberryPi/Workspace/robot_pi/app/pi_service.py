@@ -11,14 +11,14 @@ from pathlib import Path
 from secrets import randbelow
 from typing import Protocol
 
-from bench_console import run_bench_console
-from camera_service import CameraConfig, CameraFeed
-from http_server import PORT, PiHttpServer, heartbeat_online
-from mission_store import MissionStore, default_mission_directory
-from shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
+from robot_pi.diagnostics.bench_console import run_bench_console
+from robot_pi.camera.camera_service import CameraConfig, CameraFeed
+from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
+from robot_pi.mission.mission_store import MissionStore, default_mission_directory
+from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
-from status_led import StatusLED
-from uart_protocol import UartProtocol
+from robot_pi.hardware.status_led import StatusLED
+from robot_pi.uart.uart_protocol import UartProtocol
 
 
 log = logging.getLogger(__name__)

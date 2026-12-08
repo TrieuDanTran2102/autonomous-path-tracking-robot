@@ -6,7 +6,7 @@ import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mission_store import MAX_MISSION_BODY, InvalidMission
+from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
 
 TOKEN = os.environ.get("PI_API_TOKEN", "")
 PORT = 8000

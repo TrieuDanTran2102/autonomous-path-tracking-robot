@@ -18,6 +18,20 @@ export PI_CAMERA_PREVIEW_FPS=10
 python3 RaspberryPi/Workspace/main.py
 ```
 
+Để không cần `export` token và thiết bị mỗi lần chạy, tạo file riêng trên Pi:
+
+```bash
+install -m 700 -d ~/.config/robot-pi
+install -m 600 RaspberryPi/Workspace/config/main.env.example ~/.config/robot-pi/main.env
+nano ~/.config/robot-pi/main.env
+python3 RaspberryPi/Workspace/main.py
+```
+
+File `main.env` chỉ nhận `PI_API_TOKEN` và `PI_CAMERA_DEVICE`. Bốn thông số
+`PI_CAMERA_WIDTH`, `PI_CAMERA_HEIGHT`, `PI_CAMERA_FPS`, `PI_CAMERA_PREVIEW_FPS`
+có mặc định lần lượt là 1280, 720, 15, 10; dùng `export` nếu cần đổi cho một
+lần chạy. Biến môi trường đã đặt trong terminal được ưu tiên hơn file.
+
 Cần `cv2` trên Pi. Không chạy đồng thời `camera_probe.py`, service `robot-pi` cũ,
 hoặc ứng dụng khác đang sở hữu cùng USB camera. Đường dẫn `/dev/v4l/by-id/` giúp
 tránh phụ thuộc thứ tự `video0`, `video1` khi cắm lại thiết bị.
@@ -25,11 +39,11 @@ tránh phụ thuộc thứ tự `video0`, `video1` khi cắm lại thiết bị.
 Kiểm tra nhanh camera, không mở UART hoặc dịch vụ robot:
 
 ```bash
-python3 RaspberryPi/Workspace/test/camera_probe.py --device 0 --seconds 3
+PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.camera_probe --device 0 --seconds 3
 ```
 
 Chương trình in số frame, FPS thực nhận và lưu ảnh tại
-`RaspberryPi/Workspace/test/camera_probe.jpg`. Có thể chép ảnh về PC để xem qua SSH;
+`~/.local/state/robot-pi/camera_probe.jpg`. Có thể chép ảnh về PC để xem qua SSH;
 Pi không cần màn hình hoặc Desktop. Nếu file video có nhiều node, dùng đường dẫn
 thiết bị chính xác với `--device`.
 
@@ -47,12 +61,12 @@ thiết bị chính xác với `--device`.
 curl http://PI_IP:8000/v1/ping
 curl -H "Authorization: Bearer $PI_API_TOKEN" http://PI_IP:8000/v1/status
 curl -H "Authorization: Bearer $PI_API_TOKEN" \
-  -o RaspberryPi/Workspace/test/camera_probe.jpg \
+  -o /tmp/pi_camera_frame.jpg \
   http://PI_IP:8000/v1/camera/frame
 ```
 
 Trên dashboard chế độ thường, nhập IP Pi và token, bấm **Test connection**, rồi
-**Open PI CAMERA**. **Open PC USB** là nguồn camera thử nghiệm cũ trên PC. Ảnh Pi
+**Open PI CAMERA**. Dashboard không mở USB camera trực tiếp trên PC. Ảnh Pi
 hiện vẫn đi qua bộ xử lý pose trên PC. Dashboard lưu hiệu chuẩn PI CAMERA riêng
 tại `config/camera_homography_pi.npy` (hoặc `calibration.pi_homography_file`
 trong `config/camera.yaml`); cần hiệu chuẩn lại sau khi đặt camera trên Pi hoặc

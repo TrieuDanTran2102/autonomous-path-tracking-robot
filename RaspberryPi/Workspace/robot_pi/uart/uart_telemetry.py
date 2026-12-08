@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
-from uart_frame import SEQ_NONE, Status, StatusMsg
+from robot_pi.uart.uart_frame import SEQ_NONE, Status, StatusMsg
 
 TELEMETRY_PAIR_TIMEOUT_S = 0.15
 TELEMETRY_MAX_AGE_S = 1.0

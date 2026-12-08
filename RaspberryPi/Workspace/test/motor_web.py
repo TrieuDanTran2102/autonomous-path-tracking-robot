@@ -15,7 +15,7 @@ from RaspberryPi.Workspace.test.motor_bench import (
     Bench, BenchAction, BenchFakeSerial, COMMAND_GROUPS, HALT_COMMANDS,
 )
 from RaspberryPi.Workspace.test.motor_sequence_test import MIN_HOLD_S, MAX_HOLD_S, PORT
-from uart_protocol import UartProtocol
+from robot_pi.uart.uart_protocol import UartProtocol
 
 COMMANDS = {command.name: command for commands in COMMAND_GROUPS.values() for command in commands}
 MAX_BODY = 256

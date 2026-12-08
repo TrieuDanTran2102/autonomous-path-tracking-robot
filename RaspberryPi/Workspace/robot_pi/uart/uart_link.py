@@ -6,8 +6,8 @@ import threading
 import time
 from typing import Callable
 
-from heartbeat_state import HeartbeatState
-from uart_frame import Command
+from robot_pi.uart.heartbeat_state import HeartbeatState
+from robot_pi.uart.uart_frame import Command
 
 LIVENESS_COMMANDS = frozenset({Command.START, Command.SET_REAR_SPEED_PERCENT})
 

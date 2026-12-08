@@ -3,3 +3,4 @@
 /logs/
 /captures/
 /.pytest-tmp/
+/Workspace/tests/*

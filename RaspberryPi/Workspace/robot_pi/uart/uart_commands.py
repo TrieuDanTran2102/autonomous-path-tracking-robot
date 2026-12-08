@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 from uuid import uuid4
 
-from uart_frame import (
+from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, MOTOR_COMMANDS, SEQ_NONE, Command, Status,
     StatusMsg, encode, pack_rear_speed_percent, status_to_str,
 )

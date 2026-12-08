@@ -3,8 +3,8 @@
 import select
 import sys
 
-from http_server import heartbeat_online
-from uart_protocol import Command
+from robot_pi.api.http_server import heartbeat_online
+from robot_pi.uart.uart_protocol import Command
 
 
 def run_bench_console(uart, stop):

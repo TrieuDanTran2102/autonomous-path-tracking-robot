@@ -11,7 +11,7 @@ from unittest.mock import patch
 from RaspberryPi.Workspace.test.motor_bench import Bench, BenchFakeSerial
 from RaspberryPi.Workspace.test.motor_web import COMMANDS, Handler
 from http.server import ThreadingHTTPServer
-from uart_protocol import Command, MOTOR_COMMANDS, UartProtocol
+from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, UartProtocol
 
 
 class RecordingSerial(BenchFakeSerial):
@@ -29,7 +29,7 @@ class RecordingSerial(BenchFakeSerial):
         if message.id == Command.HEARTBEAT and not self.ack_heartbeat:
             return
         if message.id == Command.ENABLE_REAR_SPEED and self.reject_enable:
-            from uart_protocol import Status, encode
+            from robot_pi.uart.uart_protocol import Status, encode
             yield encode(Status.ACK_UART, message.data, message.seq)
             yield encode(Status.ERR_MOTOR_SPEED_NOT_READY, message.data, message.seq)
             return

@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from camera_service import CameraConfig, CameraFeed
-from http_server import PiHttpServer
+from robot_pi.camera.camera_service import CameraConfig, CameraFeed
+from robot_pi.api.http_server import PiHttpServer
 
 
 class FakeCapture:
@@ -40,7 +40,7 @@ class CameraHttpTest(unittest.TestCase):
         feed = CameraFeed(CameraConfig(preview_fps=1000),
                           opener=lambda _config: capture,
                           encoder=lambda image, _quality: image)
-        with patch("camera_service.CAMERA_MAX_FRAME_AGE_MS", 80), \
+        with patch("robot_pi.camera.camera_service.CAMERA_MAX_FRAME_AGE_MS", 80), \
              PiHttpServer(("127.0.0.1", 0), "secret") as server:
             server.camera_status = feed.status
             server.read_camera_frame = feed.latest

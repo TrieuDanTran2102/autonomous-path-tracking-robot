@@ -2,8 +2,8 @@
 # test_heartbeat_sim.py - Kiểm tra cơ chế heartbeat phía Raspberry Pi (uart_protocol.py)
 # bằng STM32 giả lập có watchdog và ACK_HEARTBEAT như firmware trong stm32_cube_test/App.
 #
-# Cách dùng: đặt cùng thư mục với uart_protocol.py và test_uart_sim.py, rồi chạy
-#            python test_heartbeat_sim.py            (thêm --verbose để xem log từng frame)
+# Từ gốc repo: PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.test_heartbeat_sim
+# Thêm --verbose để xem log từng frame.
 # Nhãn log: [PI/uart_protocol] | [FAKE-STM32] | [TEST]; thời gian là giây tương đối từ lúc chạy.
 # Mã thoát: 0 = tất cả PASS, 1 = có FAIL, 2 = uart_protocol.py không khớp mô tả (chưa có heartbeat).
 from __future__ import annotations
@@ -19,7 +19,7 @@ import RaspberryPi.Workspace.test.test_uart_sim as ts  # lưu ý: module này đ
 ts.SIM_BAUD = None  # không mô phỏng trễ truyền: STM32 giả lập trả lời tức thì, tránh sai lệch phép đo
 from RaspberryPi.Workspace.test.test_uart_sim import BytePipe, Capture, FakeSerial, TagFormatter, build_frame, hexs, stm_crc8  # noqa: E402
 
-import uart_protocol as up  # noqa: E402
+import robot_pi.uart.uart_protocol as up  # noqa: E402
 
 check = ts.check  # ghi vào ts.results, dùng chung để tổng kết
 tlog = logging.getLogger("test")
@@ -484,7 +484,7 @@ def main() -> int:
 
     miss = preflight()
     if miss:
-        tlog.error("uart_protocol.py KHÔNG khớp mô tả heartbeat mức 1 (không tự sửa file này):")
+        tlog.error("robot_pi.uart.uart_protocol.py KHÔNG khớp mô tả heartbeat mức 1 (không tự sửa file này):")
         for m in miss:
             tlog.error("  - %s", m)
         tlog.error("Không chạy các ca kiểm tra. Hãy cập nhật uart_protocol.py rồi chạy lại.")

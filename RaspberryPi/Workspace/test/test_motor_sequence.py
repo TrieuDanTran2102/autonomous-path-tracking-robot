@@ -1,5 +1,6 @@
 """One-shot sequence tests using tagged replies through the UART parser."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from RaspberryPi.Workspace.test.motor_sequence_test import FakeSerial, SimulatedUart, run_sequence, wait_command
-from uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent
+from robot_pi.uart.uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent
 
 
 class RearTelemetryTest(unittest.TestCase):
@@ -36,7 +37,7 @@ class RearTelemetryTest(unittest.TestCase):
     def test_pairing_signed_rpm_and_freshness(self):
         uart = UartProtocol(serial_factory=FakeSerial)
         try:
-            with patch("uart_protocol.time.monotonic", return_value=10.0):
+            with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=10.0):
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 0xFB2E, 7))
                 self.assertIsNone(uart.read_motor_telemetry())
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 1234, 8))
@@ -48,13 +49,13 @@ class RearTelemetryTest(unittest.TestCase):
                 self.assertEqual(sample["sample_id"], 1)
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 999, 8))
                 self.assertEqual(uart.read_motor_telemetry()["sample_id"], 1)
-            with patch("uart_protocol.time.monotonic", return_value=11.1):
+            with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.1):
                 self.assertIsNone(uart.read_motor_telemetry())
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 200, 9))
-            with patch("uart_protocol.time.monotonic", return_value=11.3):
+            with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.3):
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 300, 9))
                 self.assertIsNone(uart.read_motor_telemetry())
-            with patch("uart_protocol.time.monotonic", return_value=11.4):
+            with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.4):
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 400, 10))
                 uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 500, 10))
                 self.assertEqual(uart.read_motor_telemetry()["sample_id"], 2)
@@ -230,10 +231,12 @@ class SequenceTest(unittest.TestCase):
 
     def test_cli_success_logs_terminal_and_file(self):
         workspace = Path(__file__).resolve().parent
+        environment = {**os.environ, "PYTHONPATH": str(workspace.parent)}
         with tempfile.TemporaryDirectory() as directory:
             process = subprocess.run(
                 [sys.executable, str(workspace / "motor_sequence_test.py"), "--log-dir", directory],
-                capture_output=True, text=True, encoding="utf-8", timeout=5, check=True,
+                env=environment, capture_output=True, text=True, encoding="utf-8",
+                timeout=5, check=True,
             )
             log, = Path(directory).glob("motor_sequence_*.log")
             contents = log.read_text(encoding="utf-8")
@@ -253,18 +256,20 @@ class SequenceTest(unittest.TestCase):
 
     def test_cli_rejects_hold_outside_one_to_five_seconds(self):
         workspace = Path(__file__).resolve().parent
+        environment = {**os.environ, "PYTHONPATH": str(workspace.parent)}
         for seconds in ("0.99", "5.01"):
             with self.subTest(seconds=seconds):
                 process = subprocess.run(
                     [sys.executable, str(workspace / "motor_sequence_test.py"),
                      "--hold", seconds],
-                    capture_output=True, text=True, encoding="utf-8", timeout=5,
+                    env=environment, capture_output=True, text=True, encoding="utf-8", timeout=5,
                 )
                 self.assertEqual(process.returncode, 2)
                 self.assertIn("--hold must be between 1 and 5 seconds", process.stderr)
 
     def test_cli_sigint_sends_one_stop_and_exits_nonzero(self):
         workspace = Path(__file__).resolve().parent
+        environment = {**os.environ, "PYTHONPATH": str(workspace.parent)}
         driver = """
 import signal
 import sys
@@ -290,7 +295,8 @@ raise SystemExit(test.main())
             process = subprocess.run(
                 [sys.executable, "-X", "utf8", "-c", driver, "--hold", "1",
                  "--log-dir", directory],
-                cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=5,
+                cwd=workspace, env=environment, capture_output=True, text=True,
+                encoding="utf-8", timeout=5,
             )
             self.assertEqual(process.returncode, 1, process.stderr)
             log, = Path(directory).glob("motor_sequence_*.log")

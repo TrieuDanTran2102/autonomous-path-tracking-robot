@@ -15,16 +15,16 @@ try:
 except ImportError:
     serial = None
 
-from heartbeat_state import HEARTBEAT_PERIOD_MS, HeartbeatState
-from uart_commands import COMMAND_TIMEOUT_S, QUEUE_LEN, CommandEngine, CommandResult, put_nowait
-from uart_frame import (
+from robot_pi.uart.heartbeat_state import HEARTBEAT_PERIOD_MS, HeartbeatState
+from robot_pi.uart.uart_commands import COMMAND_TIMEOUT_S, QUEUE_LEN, CommandEngine, CommandResult, put_nowait
+from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, CRC8_INIT, CRC8_POLY, CRC8_XOROUT,
     DATA_LEN, FOOTER, HEADER, MOTOR_COMMANDS, PACKET_SIZE, SEQ_NONE,
     STATUS_ERRORS, STATUS_EVENTS, Command, PacketParser, Status, StatusMsg, crc8, encode,
     pack_rear_speed_percent, seq_str, status_to_str,
 )
-from uart_link import LIVENESS_COMMANDS, UartLink
-from uart_telemetry import TELEMETRY_MAX_AGE_S, TELEMETRY_PAIR_TIMEOUT_S, TelemetryAssembler
+from robot_pi.uart.uart_link import LIVENESS_COMMANDS, UartLink
+from robot_pi.uart.uart_telemetry import TELEMETRY_MAX_AGE_S, TELEMETRY_PAIR_TIMEOUT_S, TelemetryAssembler
 
 log = logging.getLogger("uart")
 BAUD = 115200

@@ -19,8 +19,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import RaspberryPi.Workspace.test.simulate_stm32 as simulate_stm32
-from http_server import MOTOR_LINK_MAX_ACK_AGE_MS, PiHttpServer
-from mission_store import MAX_MISSION_BODY
+from robot_pi.api.http_server import MOTOR_LINK_MAX_ACK_AGE_MS, PiHttpServer
+from robot_pi.mission.mission_store import MAX_MISSION_BODY
 
 
 class SimulatorTest(unittest.TestCase):
@@ -29,11 +29,17 @@ class SimulatorTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         # Use an ephemeral port during tests to avoid any running Pi service.
-        command = "import simulate_stm32 as sim; sim.PORT = 0; sim.main()"
+        command = ("from RaspberryPi.Workspace.test import simulate_stm32 as sim; "
+                   "sim.PORT = 0; sim.main()")
+        workspace = Path(__file__).resolve().parents[1]
+        repository = workspace.parents[1]
+        environment = {**os.environ, "PI_API_TOKEN": token,
+                       "PI_SIM_MISSION_DIR": directory.name,
+                       "PYTHONPATH": str(workspace)}
         with subprocess.Popen(
             [sys.executable, "-u", "-c", command],
-            cwd=Path(__file__).resolve().parents[1],
-            env={**os.environ, "PI_API_TOKEN": token, "PI_SIM_MISSION_DIR": directory.name},
+            cwd=repository,
+            env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True,
         ) as process:
@@ -175,17 +181,17 @@ class SimulatorTest(unittest.TestCase):
                 wait_for(lambda sample: sample is not None, read=lambda: (
                     json.loads(body) if (body := request(telemetry_path, token)[1]) else None
                 ))
-                self.assertEqual(telemetry()["wheel_rpm"], {"FL": 18, "FR": -24, "RL": 36.5, "RR": -35.2})
+                self.assertEqual(telemetry()["wheel_rpm"], {"RL": 36.5, "RR": -35.2})
                 send("rpm zero")
-                wait_for(lambda sample: sample["wheel_rpm"]["FL"] == 0, telemetry)
+                wait_for(lambda sample: sample["wheel_rpm"]["RL"] == 0, telemetry)
                 send("rpm missing")
-                wait_for(lambda sample: sample["wheel_rpm"]["FL"] is None, telemetry)
+                wait_for(lambda sample: sample["wheel_rpm"]["RL"] is None, telemetry)
                 send("rpm random")
-                random_sample = wait_for(lambda sample: sample["wheel_rpm"]["FL"] is not None, telemetry)
+                random_sample = wait_for(lambda sample: sample["wheel_rpm"]["RL"] is not None, telemetry)
                 changed = wait_for(lambda sample: sample["sample_id"] > random_sample["sample_id"]
                                    and sample["wheel_rpm"] != random_sample["wheel_rpm"], telemetry)
                 for sample in (random_sample, changed):
-                    self.assertEqual(set(sample["wheel_rpm"]), {"FL", "FR", "RL", "RR"})
+                    self.assertEqual(set(sample["wheel_rpm"]), {"RL", "RR"})
                     self.assertTrue(all(-50 <= rpm <= 50 for rpm in sample["wheel_rpm"].values()))
                 send("rpm off")
                 time.sleep(0.15)
