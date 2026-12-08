@@ -430,9 +430,9 @@ def test_normal_dashboard_over_simulator_http(qapp, dashboard, monkeypatch, tmp_
 
     workspace = Path(__file__).resolve().parents[2] / "RaspberryPi" / "Workspace"
     monkeypatch.syspath_prepend(str(workspace))
-    from http_server import PiHttpServer
-    from mission_store import MissionStore
-    from simulate_stm32 import SimulatedStm32
+    from robot_pi.api.http_server import PiHttpServer
+    from robot_pi.mission.mission_store import MissionStore
+    from RaspberryPi.Workspace.test.simulate_stm32 import SimulatedStm32
 
     class SimulatedHeartbeat:
         age_ms = None

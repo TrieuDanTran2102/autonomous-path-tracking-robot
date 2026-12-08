@@ -9,9 +9,11 @@ import logging
 from pathlib import Path
 import time
 
+from robot_pi.app.paths import SHUTDOWN_LOG
+
 
 log = logging.getLogger(__name__)
-DEFAULT_LOG = Path(__file__).resolve().parent / "logs" / "pi_uart_shutdown.log"
+DEFAULT_LOG = SHUTDOWN_LOG
 STOP_WAIT_STEP = 0.02
 
 

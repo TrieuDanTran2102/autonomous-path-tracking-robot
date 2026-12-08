@@ -49,8 +49,14 @@ test_data/runs/*
 
 # Project test directories
 /pc_software/tests/
+!/pc_software/tests/
+/pc_software/tests/*
+!/pc_software/tests/test_pi_camera.py
 /RaspberryPi/tests/
 /RaspberryPi/Workspace/test/*
+!/RaspberryPi/Workspace/test/.gitignore
+!/RaspberryPi/Workspace/test/camera_probe.py
+!/RaspberryPi/Workspace/test/test_camera_http.py
 !/RaspberryPi/Workspace/test/test_pi_lifecycle.py
 !/RaspberryPi/Workspace/test/test_stop_priority.py
 !/RaspberryPi/Workspace/test/test_motor_sequence.py

@@ -13,7 +13,7 @@ import time
 from RaspberryPi.Workspace.test.motor_sequence_test import (
     FakeSerial, HEARTBEAT_FRESH_MS, HEARTBEAT_WAIT_S, POLL_S, wait_command,
 )
-from uart_protocol import Command, MOTOR_COMMANDS, Status, UartProtocol, encode
+from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, Status, UartProtocol, encode
 
 
 WHEEL_COMMANDS = (

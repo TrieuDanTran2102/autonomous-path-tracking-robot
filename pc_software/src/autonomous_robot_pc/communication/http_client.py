@@ -26,6 +26,8 @@ from autonomous_robot_pc.models import (
 
 COMMANDS_ROUTE = "/v1/commands"
 MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
+CAMERA_FRAME_ROUTE = "/v1/camera/frame"
+MAX_CAMERA_JPEG_BYTES = 8_000_000
 ROBOT_COMMANDS = ("ARM", "START", "STOP")
 DEMO_PI_TOKEN = "abc123"
 
@@ -58,6 +60,14 @@ class PiReply:
 @dataclass(frozen=True)
 class MotorTelemetryReply(PiReply):
     reading: MotorTelemetryReading | None = None
+
+
+@dataclass(frozen=True)
+class CameraFrameReply:
+    frame_id: int
+    age_ms: int
+    capture_time_ms: int
+    jpeg: bytes
 
 
 def _finite_number(value: object) -> float | None:
@@ -216,6 +226,57 @@ class PiHttpClient:
                 return reply
         raise PiError("bad_response", "Invalid motor link status")
 
+    def read_camera_frame(self) -> CameraFrameReply | None:
+        """Fetch one bounded JPEG; 204 means the Pi has no fresh frame."""
+        try:
+            request = self._session.request if self._request is None else self._request
+            response = request(
+                "GET", self._base + CAMERA_FRAME_ROUTE, headers=self._headers,
+                timeout=(0.35, 0.65), allow_redirects=False, stream=True,
+            )
+        except requests.Timeout as exc:
+            raise PiError("timeout", "Camera frame request timed out") from exc
+        except requests.RequestException as exc:
+            raise PiError("unreachable", "Camera frame request failed") from exc
+        try:
+            if response.status_code == 401:
+                raise PiError("unauthorized", "HTTP 401")
+            if response.status_code == 204:
+                return None
+            if response.status_code != 200:
+                raise PiError("bad_response", f"HTTP {response.status_code}")
+            if response.headers.get("Content-Type", "").split(";", 1)[0] != "image/jpeg":
+                raise PiError("bad_response", "Camera response is not JPEG")
+            try:
+                frame_id = int(response.headers["X-Frame-Id"])
+                age_ms = int(response.headers["X-Frame-Age-Ms"])
+                capture_time_ms = int(response.headers["X-Capture-Time-Ms"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PiError("bad_response", "Invalid camera frame headers") from exc
+            if frame_id < 1 or age_ms < 0 or capture_time_ms < 0:
+                raise PiError("bad_response", "Invalid camera frame metadata")
+            try:
+                length = int(response.headers.get("Content-Length", "0"))
+            except ValueError as exc:
+                raise PiError("bad_response", "Invalid camera frame length") from exc
+            if length > MAX_CAMERA_JPEG_BYTES:
+                raise PiError("bad_response", "Camera frame too large")
+            chunks = []
+            size = 0
+            for chunk in response.iter_content(chunk_size=65536):
+                size += len(chunk)
+                if size > MAX_CAMERA_JPEG_BYTES:
+                    raise PiError("bad_response", "Camera frame too large")
+                chunks.append(chunk)
+            jpeg = b"".join(chunks)
+            if not jpeg or (length and length != len(jpeg)):
+                raise PiError("bad_response", "Incomplete camera frame")
+            return CameraFrameReply(frame_id, age_ms, capture_time_ms, jpeg)
+        except requests.RequestException as exc:
+            raise PiError("unreachable", "Camera frame download failed") from exc
+        finally:
+            response.close()
+
     def send_mission(self, waypoints: list[Waypoint]) -> PiReply:
         body = json.dumps(
             {"waypoints": [asdict(point) for point in waypoints]},
@@ -288,6 +349,7 @@ class DemoPiTransport:
 
     ping_available = True
     motor_online = False
+    camera_online = False
     command_status_code = 202
     telemetry_scenario = "normal"
 
@@ -329,6 +391,10 @@ class DemoPiTransport:
             data = {"motor_link": {
                 "online": self.motor_online,
                 "heartbeat_ack_age_ms": 84 if self.motor_online else None,
+            }, "camera_link": {
+                "online": self.camera_online,
+                "frame_id": 1 if self.camera_online else None,
+                "frame_age_ms": 84 if self.camera_online else None,
             }}
             response.status_code = 200
         elif method == "GET" and url.endswith(MOTOR_TELEMETRY_ROUTE):

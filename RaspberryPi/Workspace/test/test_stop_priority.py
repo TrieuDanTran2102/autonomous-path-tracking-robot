@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from uart_protocol import Command, Status, StatusMsg, UartProtocol, encode
+from robot_pi.uart.uart_protocol import Command, Status, StatusMsg, UartProtocol, encode
 
 
 class FakeSerial:
@@ -27,7 +27,7 @@ class FakeSerial:
         self.is_open = False
 
 
-@patch("uart_protocol.serial.Serial", FakeSerial)
+@patch("robot_pi.uart.uart_protocol.serial.Serial", FakeSerial)
 class BenchCommandTest(unittest.TestCase):
     def request_frame(self, uart, command):
         frame = uart._ser.frames.get(timeout=1)
@@ -93,7 +93,7 @@ class BenchCommandTest(unittest.TestCase):
 
     def test_restart_wrap_and_explicit_sync(self):
         # Reuse the prior Pi process's first sequence with a different tag.
-        with patch("uart_protocol.randbelow", side_effect=[4031, 5004]):
+        with patch("robot_pi.uart.uart_protocol.randbelow", side_effect=[4031, 5004]):
             with UartProtocol(initial_sequence=255) as old:
                 old_id = old.request_stop()
                 stale_tag, stale_seq = self.request_frame(old, Command.STOP)

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtWidgets
 
-from autonomous_robot_pc.camera.camera_stream import CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.pose_stream import PoseSample, PoseStatus
 from autonomous_robot_pc.gui import RobotApp
 from autonomous_robot_pc.models import Pose

@@ -13,10 +13,11 @@ from pathlib import Path
 from secrets import randbelow
 from uuid import uuid4
 
-from uart_protocol import (
+from robot_pi.uart.uart_protocol import (
     COMMAND_TIMEOUT_S, MOTOR_COMMANDS as UART_MOTOR_COMMANDS, Command, PacketParser, Status,
     UartProtocol, encode,
 )
+from robot_pi.app.paths import MOTOR_SEQUENCE_LOG_DIR
 
 PORT = "/dev/serial0"
 HEARTBEAT_FRESH_MS = 300
@@ -195,7 +196,7 @@ def main(argv=None):
                         help="explicitly run confirmed STOP, SYNC and watchdog recovery before motion")
     parser.add_argument("--command", choices=MOTOR_COMMANDS)
     parser.add_argument("--hold", type=float, metavar="SECONDS")
-    parser.add_argument("--log-dir", type=Path, default=Path(__file__).resolve().parent / "logs")
+    parser.add_argument("--log-dir", type=Path, default=MOTOR_SEQUENCE_LOG_DIR)
     args = parser.parse_args(argv)
     if args.real_uart and (args.command is None or args.hold is None):
         parser.error("--real-uart requires --command and --hold")

@@ -19,8 +19,9 @@ from autonomous_robot_pc.camera.calibration import (
     evaluate_calibration,
     save_calibration_report,
 )
-from autonomous_robot_pc.camera.camera_stream import CameraWorker, CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.demo_camera import DemoCamera
+from autonomous_robot_pc.camera.pi_camera import PiCameraWorker
 from autonomous_robot_pc.camera.pose_filter import PoseFilterConfig
 from autonomous_robot_pc.camera.pose_stream import (
     PoseEstimator,
@@ -53,6 +54,7 @@ MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
 MOTOR_STATUS_MAX_AGE_MS = 2000
+PI_CAMERA_MAX_FRAME_AGE_MS = 1500
 
 COLOR_BG = "#0b0d10"
 COLOR_PANEL = "#12161c"
@@ -98,7 +100,7 @@ class CameraView(QtWidgets.QLabel):
     clicked = QtCore.Signal(float, float)
 
     def __init__(self) -> None:
-        super().__init__("CAMERA OFFLINE\nOpen camera to view the arena")
+        super().__init__("CAMERA OFFLINE\nOpen PI CAMERA or start demo")
         self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(460, 340)
         self.setSizePolicy(
@@ -126,7 +128,7 @@ class CameraView(QtWidgets.QLabel):
         self._source = None
         self._display_size = None
         self.setPixmap(QtGui.QPixmap())
-        self.setText("CAMERA OFFLINE\nOpen camera to view the arena")
+        self.setText("CAMERA OFFLINE\nOpen PI CAMERA or start demo")
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -217,16 +219,9 @@ class RobotApp(QtWidgets.QMainWindow):
         self.config_dir = config_dir
         with (config_dir / "camera.yaml").open(encoding="utf-8") as stream:
             camera_config = yaml.safe_load(stream)
-        settings = camera_config["camera"]
         marker = camera_config["aruco"]
-        self.camera_settings = (
-            int(settings["device_index"]),
-            int(settings["width_px"]),
-            int(settings["height_px"]),
-            int(settings.get("fps", 0)),
-        )
-        self.camera_worker: CameraWorker | DemoCamera | None = None
-        self.retiring_workers: list[CameraWorker] = []
+        self.camera_worker: PiCameraWorker | DemoCamera | None = None
+        self.retiring_workers: list[PiCameraWorker] = []
         self.demo_source: DemoCamera | None = None
         self.demo_mode = False
         self._real_pi_token: str | None = None
@@ -243,9 +238,9 @@ class RobotApp(QtWidgets.QMainWindow):
             float(offset_config.get("left_m", 0.0)),
         )
         filter_config = PoseFilterConfig(**(camera_config.get("pose_filter") or {}))
-        calibration_name = camera_config.get("calibration", {}).get("homography_file")
+        calibration_name = camera_config.get("calibration", {}).get("pi_homography_file")
         self.calibration_path = (
-            config_dir / calibration_name if calibration_name else config_dir / "camera_homography.npy"
+            config_dir / calibration_name if calibration_name else config_dir / "camera_homography_pi.npy"
         )
         self.calibration: FloorCalibration | None = None
         self.calibration_error: str | None = None
@@ -379,7 +374,7 @@ class RobotApp(QtWidgets.QMainWindow):
         body.setSizes([315, 850, 315])
         root.addWidget(body, 1)
 
-        self.status_label = QtWidgets.QLabel("Ready. Open camera to begin.")
+        self.status_label = QtWidgets.QLabel("Ready. Connect to Pi or start demo.")
         self.status_label.setObjectName("muted")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
@@ -395,12 +390,13 @@ class RobotApp(QtWidgets.QMainWindow):
         camera_box = QtWidgets.QGroupBox("CAMERA")
         camera_layout = QtWidgets.QVBoxLayout(camera_box)
         camera_row = QtWidgets.QHBoxLayout()
-        self.open_button = QtWidgets.QPushButton("Open camera")
-        self.open_button.setProperty("role", "primary")
-        self.open_button.clicked.connect(self.open_camera)
+        self.open_pi_button = QtWidgets.QPushButton("Open PI CAMERA")
+        self.open_pi_button.setProperty("role", "primary")
+        self.open_pi_button.clicked.connect(self.open_pi_camera)
+        self.open_pi_button.setEnabled(False)
         close_button = QtWidgets.QPushButton("Close")
         close_button.clicked.connect(self.close_camera)
-        camera_row.addWidget(self.open_button)
+        camera_row.addWidget(self.open_pi_button)
         camera_row.addWidget(close_button)
         camera_layout.addLayout(camera_row)
         demo_row = QtWidgets.QHBoxLayout()
@@ -623,7 +619,7 @@ class RobotApp(QtWidgets.QMainWindow):
             checkbox.setToolTip("Select after Test connection reports CONNECTED.")
         self.demo_pi_up.toggled.connect(self._set_demo_ping_available)
         self.demo_motor_up.toggled.connect(self._set_demo_motor_available)
-        self.demo_camera_up.toggled.connect(self._on_pi_camera_state)
+        self.demo_camera_up.toggled.connect(self._set_demo_camera_available)
         for checkbox in (self.demo_pi_up, self.demo_motor_up, self.demo_camera_up):
             demo_links_layout.addWidget(checkbox)
         scenario_label = QtWidgets.QLabel("Kết quả HTTP mô phỏng")
@@ -676,6 +672,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self._update_mission_button()
         if was_connected and not self._pi_connected:
             self._stop_motor_status()
+            if self.camera_source == "PI CAMERA":
+                self.close_camera()
             if self._command_busy:
                 self._command_unconfirmed = True
                 self.command_status.setText("Chưa xác nhận")
@@ -693,6 +691,7 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_status_service.transport.motor_online = False
         if self._pi_connected and not was_connected:
             self.motor_status_timer.start()
+        self.open_pi_button.setEnabled(self._pi_connected and self.camera_phase == "offline")
         self._update_robot_commands()
         self._sync_motor_telemetry_polling()
 
@@ -727,6 +726,7 @@ class RobotApp(QtWidgets.QMainWindow):
     def _expire_motor_status(self) -> None:
         if self._pi_connected and self._motor_connected:
             self._on_motor_link_state(False)
+        self._on_pi_camera_state(False)
 
     @QtCore.Slot(str, str, object, object)
     def _on_motor_status_finished(self, generation, _host, reply, error) -> None:
@@ -743,6 +743,16 @@ class RobotApp(QtWidgets.QMainWindow):
         online = reply.data["motor_link"]["online"]
         if online != self._motor_connected or self.motor_state.text() == "MOTOR LINK: UNAVAILABLE":
             self._on_motor_link_state(online)
+        camera = reply.data.get("camera_link")
+        camera_state = None
+        if isinstance(camera, dict) and type(camera.get("online")) is bool:
+            frame_id, age_ms = camera.get("frame_id"), camera.get("frame_age_ms")
+            if frame_id is None and age_ms is None and not camera["online"]:
+                camera_state = False
+            elif (type(frame_id) is int and frame_id >= 1 and type(age_ms) is int
+                  and age_ms >= 0):
+                camera_state = camera["online"] and age_ms < PI_CAMERA_MAX_FRAME_AGE_MS
+        self._on_pi_camera_state(camera_state)
 
     def _on_motor_link_state(
         self, connected: bool | None, *, link_generation: int | None = None
@@ -924,7 +934,7 @@ class RobotApp(QtWidgets.QMainWindow):
             message = f"Simulated · {message}"
         self.command_status.setText(message)
 
-    def _on_pi_camera_state(self, connected: bool, *, link_generation: int | None = None) -> None:
+    def _on_pi_camera_state(self, connected: bool | None, *, link_generation: int | None = None) -> None:
         # Pi must report camera availability based on fresh frames from its camera.
         if link_generation is not None and link_generation != self._pi_link_generation:
             return
@@ -933,16 +943,28 @@ class RobotApp(QtWidgets.QMainWindow):
         self._pi_camera_connected = connected
         if self.camera_source != "PI CAMERA":
             return
-        if connected:
+        if connected is True:
             self.camera_state.setText("PI CAMERA CONNECTED")
             self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
         else:
-            # Existing image actions require a live phase. The future frame source
-            # must restore that phase when it can actually display a new frame.
-            self.camera_phase = "offline"
+            if self.camera_phase == "live":
+                self.camera_phase = "reconnecting"
+                now_ns = time.monotonic_ns()
+                self._record_pose(PoseSample(time.time_ns() // 1_000_000, now_ns, None,
+                                             PoseStatus.CAMERA_OFFLINE, 0.0), has_frame=False)
+                self.pose_label.setText("POSE  —  Pi camera frame unavailable")
             self.camera_view.clear_frame()
-            self.camera_state.setText("PI CAMERA OFFLINE")
-            self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
+            self.camera_state.setText(
+                "PI CAMERA UNAVAILABLE" if connected is None else "PI CAMERA OFFLINE"
+            )
+            color = "#f5c518" if connected is None else "#e5484d"
+            self.camera_state.setStyleSheet(f"color: {color}; font-weight: 700;")
+
+    def _set_demo_camera_available(self, connected: bool) -> None:
+        transport = self.motor_status_service.transport
+        if isinstance(transport, DemoPiTransport):
+            transport.camera_online = connected
+        self._on_pi_camera_state(connected)
 
     def _set_demo_ping_available(self, checked: bool) -> None:
         transport = self.connection_service.transport
@@ -995,15 +1017,22 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_links.setVisible(enabled)
         self.demo_pi_up.setChecked(enabled)
 
-    def open_camera(self) -> None:
-        if self.camera_phase != "offline":
+    def open_pi_camera(self) -> None:
+        if self.camera_phase != "offline" or not self._pi_connected:
             return
         self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
         if self.retiring_workers:
-            self._set_status("Camera driver is still releasing the previous attempt. Please wait.")
+            self._set_status("Previous camera connection is still closing. Please wait.")
             return
-        self.camera_worker = CameraWorker(*self.camera_settings)
-        self.camera_source = "USB"
+        host, token = self.pi_link.credentials()
+        if not host or not token:
+            self._set_status("Enter the Pi IP and token before opening PI CAMERA.")
+            return
+        self._start_camera_worker(PiCameraWorker(host, token))
+
+    def _start_camera_worker(self, worker: PiCameraWorker) -> None:
+        self.camera_worker = worker
+        self.camera_source = "PI CAMERA"
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
         self.pose_log_label.setText("POSE LOG  /  waiting for camera")
@@ -1011,7 +1040,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("CAMERA CONNECTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
-        self.open_button.setEnabled(False)
+        self.open_pi_button.setEnabled(False)
         self.demo_button.setEnabled(False)
         self._set_status("Opening camera…")
         self.camera_worker.start()
@@ -1037,7 +1066,6 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("DEMO STARTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
-        self.open_button.setEnabled(False)
         self.demo_button.setEnabled(False)
         self.hide_marker_checkbox.setEnabled(True)
         self.jump_button.setEnabled(True)
@@ -1063,7 +1091,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_worker = None
         if worker is not None:
             worker.stop()
-            if isinstance(worker, CameraWorker) and worker.is_alive():
+            if isinstance(worker, PiCameraWorker) and worker.is_alive():
                 self.retiring_workers.append(worker)
         if self.demo_mode:
             self.calibration = self._real_calibration
@@ -1085,7 +1113,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
-        self.open_button.setEnabled(not self.retiring_workers)
+        self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
         if was_active:
             now_ns = time.monotonic_ns()
             self._record_pose(
@@ -1106,7 +1134,7 @@ class RobotApp(QtWidgets.QMainWindow):
     def _poll_camera(self) -> None:
         self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
         if self.camera_phase == "offline":
-            self.open_button.setEnabled(not self.retiring_workers)
+            self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
             self.demo_button.setEnabled(True)
             return
         worker = self.camera_worker
@@ -1118,7 +1146,7 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.camera_last_frame_at = time.monotonic()
                 self.pose_estimator.start_tracking(time.monotonic_ns())
                 self._start_pose_log()
-                self.camera_state.setText("DEMO LIVE" if self.demo_mode else "CAMERA LIVE")
+                self.camera_state.setText("DEMO LIVE" if self.demo_mode else "PI CAMERA LIVE")
                 self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
                 self._set_status(
                     "Demo live. Hide marker or inject a jump to test pose states."
@@ -1134,16 +1162,28 @@ class RobotApp(QtWidgets.QMainWindow):
                 return
         if self.camera_phase == "opening":
             if time.monotonic() - self.camera_opened_at > self.CAMERA_OPEN_TIMEOUT_S:
-                self.close_camera()
-                self._set_status("Camera did not respond within 5 seconds. Check the connection.")
+                if self.camera_source == "PI CAMERA":
+                    self.camera_opened_at = time.monotonic()
+                    self._on_pi_camera_state(False)
+                    self._set_status("PI CAMERA has no fresh frame yet; waiting for the camera.")
+                else:
+                    self.close_camera()
+                    self._set_status("Camera did not respond within 5 seconds. Check the connection.")
             return
         frame = worker.take_frame()
         if frame is not None:
+            if self.camera_source == "PI CAMERA" and self.camera_phase == "reconnecting":
+                self.camera_phase = "live"
+                self.pose_estimator.start_tracking(frame.monotonic_ns)
+                self._on_pi_camera_state(True)
             self.camera_last_frame_at = time.monotonic()
             self._update_frame(frame)
         elif time.monotonic() - self.camera_last_frame_at > self.CAMERA_FRAME_TIMEOUT_S:
-            self.close_camera()
-            self._set_status("Camera stopped sending frames. Check the connection.")
+            if self.camera_source == "PI CAMERA":
+                self._on_pi_camera_state(False)
+            else:
+                self.close_camera()
+                self._set_status("Camera stopped sending frames. Check the connection.")
         if self.camera_phase == "live":
             lost = self.pose_estimator.poll_timeout(
                 time.monotonic_ns(), time.time_ns() // 1_000_000

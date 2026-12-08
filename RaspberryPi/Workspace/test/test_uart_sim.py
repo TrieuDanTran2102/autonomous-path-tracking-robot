@@ -6,8 +6,8 @@
 # CRC-8/AUTOSAR (poly 0x2F, init 0xFF, xorout 0xFF) tính trên: cmd, len, data, seq
 # seq của lệnh gửi đi: 1..255 xoay vòng; seq = 0 ở status nghĩa là "không trả lời lệnh nào".
 #
-# Cách dùng: đặt cùng thư mục với uart_protocol.py rồi chạy   python test_uart_sim.py
-#            python test_uart_sim.py --fast   -> bỏ trễ truyền UART (STM32 giả lập trả lời tức thì)
+# Từ gốc repo: PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.test_uart_sim
+# Thêm --fast để bỏ trễ truyền UART (STM32 giả lập trả lời tức thì).
 # Log được gắn nhãn để không nhầm nguồn:
 #   [PI/uart_protocol]  log do uart_protocol.py in ra (logger "uart")
 #   [FAKE-STM32]        log của STM32 giả lập
@@ -26,7 +26,7 @@ except ImportError:  # laptop chưa cài pyserial: tạo module giả để impo
     serial = types.ModuleType("serial")
     sys.modules["serial"] = serial
 
-import uart_protocol as up
+import robot_pi.uart.uart_protocol as up
 
 # --------------------------------------------------------------------------- #
 # Log: mỗi nguồn một nhãn riêng
@@ -478,7 +478,7 @@ def main() -> int:
     logging.getLogger("uart").addHandler(cap)
 
     if not hasattr(up, "crc8") or getattr(up, "SEQ_NONE", None) != 0:
-        tlog.error("uart_protocol.py chưa phải phiên bản mới (CRC-8 + seq): thiếu crc8() hoặc SEQ_NONE")
+        tlog.error("robot_pi.uart.uart_protocol.py chưa phải phiên bản mới (CRC-8 + seq): thiếu crc8() hoặc SEQ_NONE")
         return 2
 
     up.serial.Serial = FakeSerial  # từ giờ UartProtocol dùng cổng giả
