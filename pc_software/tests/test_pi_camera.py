@@ -82,13 +82,13 @@ def test_pi_worker_receives_frame_without_waiting_on_qt(monkeypatch):
     assert not worker.is_alive()
 
 
-def test_dashboard_keeps_pc_usb_and_offline_pi_status(monkeypatch):
+def test_dashboard_has_pi_camera_only_and_offline_status(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = _get_app()
     window = RobotApp(Path(__file__).resolve().parents[2] / "config")
     try:
-        assert window.open_button.text() == "Open PC USB"
         assert window.open_pi_button.text() == "Open PI CAMERA"
+        assert not hasattr(window, "open_button")
         assert not window.open_pi_button.isEnabled()
         window._on_pi_link_state("ok", "CONNECTED")
         assert window.open_pi_button.isEnabled()
@@ -130,17 +130,13 @@ def test_dashboard_checks_pi_camera_frame_age(monkeypatch):
         app.processEvents()
 
 
-def test_pi_and_pc_camera_use_separate_calibration_files(monkeypatch):
+def test_dashboard_uses_pi_camera_calibration_file(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = _get_app()
     window = RobotApp(Path(__file__).resolve().parents[2] / "config")
     try:
-        pc_path = window.calibration_path
-        window._select_camera_calibration("PI CAMERA")
-        assert window.calibration_path == window.pi_calibration_path
-        assert window.calibration_path != pc_path
-        window._select_camera_calibration("USB")
-        assert window.calibration_path == pc_path
+        assert window.calibration_path == Path(__file__).resolve().parents[2] / "config" / "camera_homography_pi.npy"
+        assert not hasattr(window, "pc_calibration_path")
     finally:
         window.close()
         app.processEvents()

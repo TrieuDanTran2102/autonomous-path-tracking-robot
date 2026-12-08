@@ -17,7 +17,7 @@ from autonomous_robot_pc.camera.aruco_localizer import (
     find_vehicle_marker,
 )
 from autonomous_robot_pc.camera.calibration import FloorCalibration
-from autonomous_robot_pc.camera.camera_stream import CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.pose_filter import PoseFilter, PoseFilterConfig
 from autonomous_robot_pc.models import Pose
 

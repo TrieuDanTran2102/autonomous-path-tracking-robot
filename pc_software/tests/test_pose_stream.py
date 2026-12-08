@@ -1,5 +1,3 @@
-import time
-
 import cv2
 import numpy as np
 import pytest
@@ -7,7 +5,7 @@ import pytest
 from autonomous_robot_pc.camera.aruco_localizer import MarkerObservation
 from autonomous_robot_pc.camera.calibration import FloorCalibration
 from autonomous_robot_pc.camera.aruco_localizer import MarkerOffset
-from autonomous_robot_pc.camera.camera_stream import CameraWorker, CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.pose_stream import (
     PoseEstimator,
     PoseRateTracker,
@@ -152,37 +150,3 @@ def test_pose_stream_is_bounded_and_rate_uses_delivered_samples() -> None:
     assert stream.drain() == []
     assert stream.latest() is not None
     assert rate.metrics(now_ns=7_000_000_000).valid_hz == 0.0
-
-
-def test_camera_worker_stamps_frame_immediately_after_read() -> None:
-    frame = np.zeros((2, 2, 3), np.uint8)
-
-    class StubStream:
-        def __init__(self) -> None:
-            self.read_count = 0
-
-        def start(self) -> None:
-            pass
-
-        def read(self) -> np.ndarray:
-            self.read_count += 1
-            if self.read_count > 1:
-                raise RuntimeError("end of test stream")
-            return frame
-
-        def stop(self) -> None:
-            pass
-
-    worker = CameraWorker(0, 0, 0)
-    worker.stream = StubStream()
-    before_wall = time.time_ns() // 1_000_000
-    before_mono = time.monotonic_ns()
-    worker.start()
-    deadline = time.monotonic() + 1.0
-    while worker.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.001)
-    assert not worker.is_alive()
-    captured = worker.take_frame()
-    assert captured is not None and captured.image is frame
-    assert before_wall <= captured.timestamp_ms <= time.time_ns() // 1_000_000
-    assert before_mono <= captured.monotonic_ns <= time.monotonic_ns()

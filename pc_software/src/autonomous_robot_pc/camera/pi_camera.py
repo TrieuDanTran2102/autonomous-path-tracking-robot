@@ -9,7 +9,7 @@ from queue import Empty, SimpleQueue
 import cv2
 import numpy as np
 
-from autonomous_robot_pc.camera.camera_stream import CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient
 
 

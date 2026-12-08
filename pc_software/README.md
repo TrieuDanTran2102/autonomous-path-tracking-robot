@@ -1,6 +1,6 @@
 # PC software
 
-Ứng dụng Python chạy trên máy tính, hiện xử lý camera USB local và quản lý quỹ đạo. Theo kiến trúc đích mới, camera USB sẽ cắm vào Raspberry Pi 4; pipeline local trên PC là bản thử thuật toán/giao diện và chưa phải client nhận ảnh/pose từ Pi.
+Ứng dụng Python chạy trên máy tính, nhận ảnh camera USB từ Raspberry Pi qua HTTP, xử lý ArUco/pose trên PC và quản lý quỹ đạo. Dashboard không mở camera USB trực tiếp trên PC.
 
 ## Chức năng
 
@@ -21,11 +21,11 @@ pythonw -m autonomous_robot_pc.main --config ./config
 
 Nếu prompt đã có `(.venv)`, chỉ cần chạy hai lệnh cuối. `pyproject.toml` nằm trong `pc_software`, còn thư mục cấu hình nằm tại `config` ở gốc repository.
 
-### Camera USB mở trên web nhưng không mở trong ứng dụng
+### Camera từ Raspberry Pi
 
-Ứng dụng dùng OpenCV, nên chỉ số `Device` có thể khác thứ tự camera trong trình duyệt. Nếu `Device 0` cho hình camera laptop, hãy chọn `Device 1` để thử camera USB. Nếu hình vẫn không đúng, thử `Device 2`, `3`; nhận diện nguồn bằng hình hiển thị trong dashboard. Trên Windows, ứng dụng mặc định dùng backend `dshow` (DirectShow). Hãy đóng tab web hoặc ứng dụng khác đang phát hình camera trước khi bấm **Open camera**. Nếu không mở được với `dshow`, thử `msmf`. Chỉ thử lại sau khi nút **Open camera** bật lên; driver có thể cần vài giây để giải phóng lần mở trước.
+Chạy `RaspberryPi/Workspace/main.py` trên Pi, nhập IP và token vào dashboard rồi bấm **Test connection**. Khi PI LINK lên, bấm **Open PI CAMERA** để xem ảnh. Nếu camera tạm mất frame, dashboard báo CAMERA OFFLINE và chờ ảnh mới; PI LINK vẫn hoạt động nếu ping còn phản hồi. Bấm **Close** để ngừng đọc ảnh.
 
-`Device` ban đầu lấy từ `camera.device_index` trong `config/camera.yaml`; bạn có thể sửa giá trị này để dùng làm mặc định ở lần chạy sau. Nếu đã mở được camera nhưng ứng dụng báo ngừng nhận frame, thử giảm `width_px`, `height_px`, `fps` trong cùng file xuống 640, 480, 15 rồi khởi động lại. Cần hiệu chuẩn lại mặt sàn sau khi thay độ phân giải ảnh.
+Thiết bị, độ phân giải và FPS thu ảnh được cấu hình ở Pi; xem [hướng dẫn camera Pi](../RaspberryPi/Workspace/docs/CAMERA.md). `config/camera.yaml` trên PC chỉ giữ thông số ArUco, lọc pose và đường dẫn hiệu chuẩn ảnh Pi. Sau khi thay độ phân giải hoặc vị trí camera, cần hiệu chuẩn lại mặt sàn.
 
 ## Nếu đang ở trong thư mục `pc_software`
 
@@ -34,7 +34,7 @@ python -m pip install -e .
 python -m autonomous_robot_pc.main --config ../config
 ```
 
-## Thử ngay khi chưa có camera USB
+## Thử khi chưa kết nối camera Pi
 
 Mở ứng dụng rồi bấm **Start demo** trong khung CAMERA, hoặc chạy thẳng từ gốc repository:
 
@@ -48,17 +48,17 @@ Sân và marker ArUco sẽ chuyển động giả lập; ảnh vẫn đi qua cù
 - Bấm **Inject jump** để tạo một frame nhảy vị trí; trạng thái thành `OUTLIER_REJECTED`, rồi trở lại `VALID` ở các frame sau. Dòng `LAST POSE EVENT` giữ lại sự kiện để bạn kịp xem.
 - Bấm **Close** để kết thúc demo. Hiệu chuẩn tạm trong demo không được lưu vào `config` và hiệu chuẩn camera thật được khôi phục.
 
-Demo giúp kiểm tra giao diện và pipeline xử lý; FPS, chất lượng ảnh và sai số tọa độ thực tế vẫn phải đo với camera USB trên sân thật.
+Demo giúp kiểm tra giao diện và pipeline xử lý; FPS, chất lượng ảnh và sai số tọa độ thực tế vẫn phải đo với camera trên Pi tại sân thật.
 
 Giao diện hiện có:
 
 - Dashboard Qt nền tối theo phong cách `stm32_cube_test/software_read_encoder/com_gui.py`, có sơ đồ robot bốn bánh và ô trạng thái FL/FR/RL/RR.
-- Mở camera và nhận diện ArUco theo `config/camera.yaml`.
-- Mở/đọc camera ở luồng riêng; khi không có camera hoặc driver không phản hồi, giao diện vẫn hoạt động và báo lỗi sau thời gian chờ.
+- Nhận ảnh camera từ Pi và nhận diện ArUco theo `config/camera.yaml`.
+- Đọc ảnh Pi ở luồng riêng; khi camera tạm mất frame, giao diện vẫn hoạt động và chờ kết nối phục hồi.
 - Mỗi frame đã xử lý tạo một `PoseSample` trong `RobotApp.pose_stream`: thời điểm nhận frame, pose hoặc trạng thái không hợp lệ, và điểm chất lượng 0–1. Điểm chất lượng là ước lượng từ kích thước/hình dạng marker, không phải xác suất tin cậy đã hiệu chuẩn.
 - Dòng `POSE STREAM` dưới ảnh hiển thị tần số pose hợp lệ (Hz) và tỷ lệ hợp lệ trên số frame đã xử lý trong 5 giây gần nhất. Khi chưa hiệu chuẩn, marker có thể được nhận diện nhưng pose vẫn không hợp lệ.
-- `fps` trong `config/camera.yaml` được gửi tới driver camera như mức mong muốn; số Hz trên giao diện là tần số pose thực tế sau xử lý, có thể thấp hơn FPS camera.
-- Hiệu chuẩn mặt phẳng: nhập chiều rộng/cao sân theo mét, rồi nhấp 4 góc trên ảnh theo thứ tự trái-trên, phải-trên, phải-dưới, trái-dưới. Ma trận được lưu trong `config/camera_homography.npy` và tự nạp ở lần chạy sau.
+- FPS thu ảnh và JPEG preview đặt trên Pi; số Hz trên giao diện là tần số pose thực tế sau xử lý, có thể thấp hơn FPS camera.
+- Hiệu chuẩn mặt phẳng: nhập chiều rộng/cao sân theo mét, rồi nhấp 4 góc trên ảnh theo thứ tự trái-trên, phải-trên, phải-dưới, trái-dưới. Ma trận được lưu trong `config/camera_homography_pi.npy` và tự nạp ở lần chạy sau.
 - Hiển thị pose tâm xe sau khi hiệu chuẩn. Hướng tiến được hiểu là phía cạnh trên của marker ArUco; gắn marker đúng chiều trên xe.
 - Nhấp vào ảnh đã hiệu chuẩn để thêm waypoint; nạp/lưu CSV, xóa điểm hoặc xóa toàn bộ đường.
 
@@ -76,7 +76,7 @@ Có thể tính lại từ file bất kỳ sau buổi chạy:
 python -m autonomous_robot_pc.monitoring.logger .\test_data\runs\pose_real_YYYYMMDD_HHMMSS_xxxxxx_00.csv
 ```
 
-Tên file thực tế hiển thị ở dòng `RUN LOG`. Chưa có camera USB trong môi trường hiện tại nên chưa thể báo Hz hay tỷ lệ hợp lệ của một buổi chạy thật; hai số đó sẽ xuất hiện sau khi bạn chạy và đóng camera thật.
+Tên file thực tế hiển thị ở dòng `RUN LOG`. Hz và tỷ lệ hợp lệ của một buổi chạy được tính từ các frame dashboard nhận từ Pi và xuất hiện sau khi đóng camera.
 
 ## Lọc pose và mất marker
 

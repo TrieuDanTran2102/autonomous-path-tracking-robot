@@ -5,7 +5,6 @@ import pytest
 from PySide6 import QtWidgets
 
 from autonomous_robot_pc.camera.calibration import FloorCalibration
-from autonomous_robot_pc.camera.camera_stream import CameraWorker
 from autonomous_robot_pc.gui import RobotApp
 
 
@@ -60,11 +59,9 @@ def test_motor_link_state_keeps_commands_locked(dashboard):
         assert all(not button.isEnabled() for button in dashboard.robot_command_buttons.values())
 
 
-@pytest.mark.parametrize(("start", "source"), [("open_camera", "USB"), ("start_demo", "DEMO")])
-def test_pi_camera_state_leaves_local_source_intact(dashboard, monkeypatch, start, source):
-    monkeypatch.setattr(CameraWorker, "start", lambda worker: None)
-    getattr(dashboard, start)()
-    assert dashboard.camera_source == source
+def test_pi_camera_state_leaves_demo_source_intact(dashboard):
+    dashboard.start_demo()
+    assert dashboard.camera_source == "DEMO"
     header = dashboard.camera_state.text()
     style = dashboard.camera_state.styleSheet()
     phase = dashboard.camera_phase
