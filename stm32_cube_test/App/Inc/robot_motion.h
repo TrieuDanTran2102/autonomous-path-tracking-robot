@@ -7,7 +7,7 @@
  * Public high-level motion API.
  *
  * Open-loop motion uses the calibrated per-wheel duty values owned by the
- * motor console. The rear-speed API below uses rear encoders and P control.
+ * motor console. The rear-speed API below uses rear encoders and PI control.
  * The application must keep calling motor_console_process() so the selected
  * motion is refreshed and the normal PWM ramp remains active.
  */
@@ -47,7 +47,7 @@ robot_result_t robot_ramp_stop(void);
 robot_result_t robot_coast(void);
 robot_result_t robot_brake(void);
 
-/* Rear-encoder P speed control. Each rear encoder supplies feedback for its
+/* Rear-encoder PI speed control. Each rear encoder supplies feedback for its
  * entire side: the left output drives FL/RL and the right output drives FR/RR.
  * These are in-firmware C functions. The planned USART3 handlers for the
  * Raspberry Pi will call the target, enable/disable, and status functions.
@@ -58,10 +58,12 @@ typedef struct
     float right_target_rpm;
     float left_rpm;           /* latest raw RL encoder RPM */
     float right_rpm;          /* latest raw RR encoder RPM */
-    float left_filtered_rpm;  /* filtered RPM used by the P controller */
+    float left_filtered_rpm;  /* filtered RPM used by the PI controller */
     float right_filtered_rpm;
     float left_kp;
     float right_kp;
+    float left_ki;
+    float right_ki;
     float left_pwm;
     float right_pwm;
     uint8_t enabled;

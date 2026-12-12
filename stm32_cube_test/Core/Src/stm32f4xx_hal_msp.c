@@ -456,6 +456,11 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
 
     /* USER CODE BEGIN USART1_MspInit 1 */
 
+    /* Keep USART1 RX idle high when the CH340 TX wire is unplugged. */
+    GPIO_InitStruct.Pin = GPIO_PIN_10;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
     /* USER CODE END USART1_MspInit 1 */
   }
   else if(huart->Instance==USART3)

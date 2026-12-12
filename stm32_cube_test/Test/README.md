@@ -15,6 +15,13 @@ Mỗi lần chạy phải lưu cấu hình, firmware version và log trong `test
 
 Hai chương trình C dùng HAL giả để kiểm tra code thật trong `App/Src`, gồm ramp, trần PWM, đảo chiều qua 0, coast/brake, watchdog và lệnh UART `limit`/`ramp stop`/`stop`. Từ thư mục `stm32_cube_test`, khi có GCC trên PATH:
 
+Test console giả lập một lệnh UART đến trọn vẹn giữa hai lần chạy task, tương tự
+GUI gửi ở 921600 baud; firmware phải xử lý lệnh qua bộ đệm DMA vòng.
+
+Test console cũng chạy thử route vuông lặp qua đủ bốn cạnh 10 giây, các lần dừng/quay phải,
+lệnh đọc trạng thái, `route stop` và dừng khi driver bị vô hiệu hóa giữa route. Đây là
+kiểm tra state machine, chưa xác nhận góc quay 90° hoặc vị trí xe trên sàn.
+
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_control.c Test/motor_control_open_loop_test.c -lm -o motor_control_test.exe
 .\motor_control_test.exe
@@ -28,10 +35,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_contro
 
 `speed_controller_pair_t` giữ hai trạng thái riêng. Mỗi phía liên kết encoder bánh sau
 với motor trước và sau cùng phía; trạng thái target, feedback, tích phân và ngõ ra
-không dùng chung. Module hiện tính P độc lập (`pwm = clamp(Kp * error, -1, 1)`);
+không dùng chung. Module tính PI độc lập với feedforward 84% tại khoảng 83 RPM,
+giới hạn tích phân ±20% PWM và chặn tăng tích phân khi ngõ ra bão hòa;
 `motor_console` là nơi đưa hai PWM đó đến nhóm motor trái/phải. Chu kỳ cố định mặc định là
 10 ms; có thể xem hoặc đổi trong khoảng 10--100 ms bằng UART `pi period` hoặc `pi period 20`.
-Test host kiểm tra mapping, scheduler, saturation P và lệnh UART P. Đây vẫn không thay thế
+Test host kiểm tra mapping, scheduler, feedforward, giới hạn I, saturation và lệnh UART PI. Đây vẫn không thay thế
 thử nghiệm trên xe thật với nguồn VM ổn định.
 
 ```powershell

@@ -155,7 +155,9 @@ See http://www.FreeRTOS.org/RTOS-Cortex-M3-M4.html. */
 /* Normal assert() semantics without relying on the provision of an assert.h
 header file. */
 /* USER CODE BEGIN 1 */
-#define configASSERT( x ) if ((x) == 0) {taskDISABLE_INTERRUPTS(); for( ;; );}
+void robot_emergency_motor_off(void);
+#define configCHECK_FOR_STACK_OVERFLOW 2
+#define configASSERT( x ) do { if ((x) == 0) { robot_emergency_motor_off(); taskDISABLE_INTERRUPTS(); for( ;; ); } } while (0)
 /* USER CODE END 1 */
 
 /* Definitions that map the FreeRTOS port interrupt handlers to their CMSIS

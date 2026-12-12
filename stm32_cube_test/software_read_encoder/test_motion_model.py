@@ -6,6 +6,22 @@ from motion_model import RobotState, WHEELS, wheel_factors
 
 
 class MotionModelTests(unittest.TestCase):
+    def test_square_route_logs_update_motion_display(self):
+        robot = RobotState()
+        robot.connection(True)
+        robot.ingest("[100] INFO: route square started: forward=10000 ms, turn=1000 ms, pause=500 ms", 1.0)
+        self.assertEqual(robot.mode, "forward")
+        robot.ingest("[101] INFO: route square: side 1/4 complete; stopped", 1.1)
+        self.assertEqual(robot.mode, "stop")
+        robot.ingest("[102] INFO: route square: rotate right, duration=1000 ms", 1.2)
+        self.assertEqual(robot.mode, "rotate right")
+        robot.ingest("[103] INFO: route square: turn complete; stopped", 1.3)
+        self.assertEqual(robot.mode, "stop")
+        robot.ingest("[104] INFO: route status: square forward, side=2/4, turn=1000 ms", 1.4)
+        self.assertEqual(robot.mode, "forward")
+        robot.ingest("[105] INFO: route stopped by command; all wheels disabled", 1.5)
+        self.assertEqual(robot.mode, "stop")
+
     def test_each_firmware_motion_ack(self):
         commands = (
             "start", "start left", "start right", "start front left",
@@ -95,8 +111,12 @@ class MotionModelTests(unittest.TestCase):
         robot.connection(True)
         robot.ingest("[ 100] INFO: p target updated: L_x10=1200,R_x10=-800", 1.0)
         robot.ingest("[ 101] INFO: p gain updated: L_x10000=80,R_x10000=100", 1.1)
+        robot.ingest("[ 101] INFO: pi gain updated: L_x100000=50,R_x100000=75", 1.1)
         self.assertEqual(robot.p_targets_rpm, {"L": 120.0, "R": -80.0})
         self.assertEqual(robot.p_gains, {"L": 0.008, "R": 0.01})
+        self.assertEqual(robot.ki_gains, {"L": 0.0005, "R": 0.00075})
+        robot.ingest("[ 101] INFO: pi gain: L_x100000=10,R_x100000=20", 1.1)
+        self.assertEqual(robot.ki_gains, {"L": 0.0001, "R": 0.0002})
         robot.ingest("[ 102] INFO: p enabled; PWM starts at zero and is ramp-limited", 1.2)
         robot.ingest("[ 200] INFO: encoder rear: RL total=0, period=0, p_enabled=1,p_l_pwm_pct=35,p_r_pwm_pct=-25; RR total=0, period=0", 1.3)
         self.assertTrue(robot.p_enabled)

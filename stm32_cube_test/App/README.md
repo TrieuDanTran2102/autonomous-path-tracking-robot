@@ -23,14 +23,35 @@ Nối **PD5 tới `nSLEEP` của cả hai module** và thêm điện trở kéo 
 
 ## Điều khiển motor vòng hở: giới hạn, ramp và dừng
 
-- Duty khởi động của UART console: FL/RL 96%, FR/RR 100%. Trần PWM thử nghiệm mặc định 100% để giữ cấu hình đã hiệu chỉnh; trước một lần thử mới, gửi `limit 30` (hoặc mức thấp phù hợp). `limit` đọc lại trần hiện tại; `limit 100` bỏ giới hạn thử. Trần áp dụng cho cả bốn bánh, kể cả lệnh rẽ/đảo chiều. Giảm trần khi bánh đang chạy sẽ kẹp PWM đầu ra ngay. Đây là giới hạn **duty**, không thay cho giới hạn dòng điện của driver.
+- Duty vòng hở mặc định của UART console: FL/FR/RL/RR đều 84%, theo lần thử bốn bánh của người dùng (hai encoder sau báo xấp xỉ 83 RPM). Đây chưa phải bù PWM cho bộ P/I. Trần PWM thử nghiệm mặc định 100%; `limit` đọc lại trần hiện tại và `limit 100` cho phép đủ mức duty 84%. Trần áp dụng cho cả bốn bánh, kể cả lệnh rẽ/đảo chiều. Giảm trần khi bánh đang chạy sẽ kẹp PWM đầu ra ngay. Đây là giới hạn **duty**, không thay cho giới hạn dòng điện của driver.
 - Ramp tăng duty ở 2.0 đơn vị chuẩn hóa/giây (0→100% khoảng 0,5 s), giảm ở 3.0/giây (100→0 khoảng 0,33 s). Đảo chiều đi qua 0 và có ít nhất một chu kỳ cập nhật ở 0 trước khi quay chiều mới. `ramp stop` giảm duty về 0 rồi chuyển sang coast; `stop` và watchdog 250 ms bỏ qua ramp để tắt driver ngay.
 - `coast`: `IN1=IN2=0`, `nSLEEP` HIGH, bánh thả trôi. `brake`: `IN1=IN2=1`, `nSLEEP` HIGH, hai đầu motor được nối về mức thấp qua cầu H. `stop`: `IN1=IN2=0`, `nSLEEP` LOW, driver ngủ. `coast` và `brake` có hiệu lực ngay, không đi qua ramp; dùng `stop` cho dừng an toàn/tắt nguồn driver.
-- Lệnh UART kết thúc bằng CRLF. Ví dụ thử khi đã nhấc bánh khỏi mặt đất: `limit 30` → `forward` → `ramp stop` → `brake` → `coast` → `stop`. Theo dõi log `limit updated`, `command accepted`, `ramp stop complete` và đo PWM/nhiệt/dòng trên phần cứng. Giá trị 96%/100% chỉ trở thành PWM thực tế sau ramp nếu trần thử là 100%.
+- Lệnh UART kết thúc bằng CRLF. Ví dụ thử khi đã nhấc bánh khỏi mặt đất: `limit 100` → `forward` → `ramp stop` → `brake` → `coast` → `stop`. Theo dõi log `limit updated`, `command accepted`, `ramp stop complete` và đo PWM/nhiệt/dòng trên phần cứng. Duty 84% chỉ trở thành PWM thực tế sau ramp nếu trần thử ít nhất là 84%.
 
 ## Thử lần lượt 1, 2 rồi 4 bánh
 
-Firmware khởi động ở trạng thái `stop`; không tự chạy. Dùng UART1 ở 921600 baud, 8N1. Nhấc cả bốn bánh khỏi mặt đất trước khi thử và gửi `limit 30` trước lệnh chạy. Dùng `start front left`, `start front right`, `start left`, `start right` để thử riêng từng bánh; sau đó `start group left`, `start group right`, cuối cùng `forward` để thử cả bốn bánh. `stop` tắt driver ngay. Chỉ nâng trần PWM sau khi đã kiểm tra chiều quay, dòng, nhiệt và nguồn trên phần cứng.
+Firmware khởi động ở trạng thái `stop`; không tự chạy. Dùng UART1 ở 921600 baud, 8N1. Nhấc cả bốn bánh khỏi mặt đất trước khi thử và chọn trần PWM phù hợp với mức duty cần kiểm tra. Dùng `start front left`, `start front right`, `start left`, `start right` để thử riêng từng bánh; sau đó `start group left`, `start group right`, cuối cùng `forward` để thử cả bốn bánh. `stop` tắt driver ngay. Kiểm tra chiều quay, dòng, nhiệt và nguồn trên phần cứng.
+
+## Demo vòng vuông liên tục
+
+`route square <turn_ms>` bắt đầu một vòng lặp trong STM32: đi thẳng 10 giây, tắt driver
+và dừng 0,5 giây, quay phải tại chỗ trong `<turn_ms>`, tắt driver và dừng 0,5 giây.
+Trình tự này lặp bốn lần cho bốn cạnh, gồm cả cú quay phải sau cạnh thứ tư để hướng xe
+sẵn sàng cho vòng kế tiếp. Chu kỳ lặp tiếp tục khi đóng cổng UART/PC; `route stop` hoặc
+`stop` dừng ngay, lỗi motor cũng dừng route. `route status` đọc bước đang chạy. Lệnh nhận
+`turn_ms` trong khoảng 100–5000 ms; `route square 1000` chỉ là thời gian thử ban đầu.
+
+USART1 RX/PA10 dùng điện trở kéo lên nội để giữ mức nghỉ khi rút CH340. Firmware bỏ qua
+chuỗi UART lạ trong lúc route chạy; chỉ lệnh điều khiển hợp lệ mới hủy route. Nếu xe vẫn
+dừng sau khi rút CH340, cắm lại và gửi `route status`: khi `idle`, trường `last` cho biết
+lý do dừng gần nhất. Kiểm tra bo vẫn có **3,3 V riêng** và GND STM32–driver vẫn nối chung
+khi rút CH340; không dựa vào VCC/GND của CH340 làm nguồn hay đường mass duy nhất cho xe.
+
+Đây là **điều khiển theo thời gian, không đo góc hay vị trí**. Hai encoder bánh sau đo tốc độ
+bánh, nhưng xe không có phản hồi góc quay/vị trí được dùng trong route này; trượt bánh và
+độ dài thực tế có thể khiến xe không rẽ đúng 90° hoặc không về đúng điểm đầu. Cần hiệu chuẩn
+`turn_ms` trên mặt sàn dùng thật, bắt đầu với bánh nhấc khỏi sàn để kiểm tra trình tự và
+`route stop`, rồi mới thử trên sàn có giám sát và đủ không gian.
 
 ## API chuyển động public
 
@@ -84,9 +105,9 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 
 `speed_mps` là vận tốc tiếp tuyến suy ra ở vành bánh. Nó chỉ gần bằng vận tốc thật của xe khi bánh không trượt và đường kính chịu tải vẫn gần 65 mm.
 
-UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
+UART console để thử motor và vòng tốc độ PI đã hoạt động trong mã nguồn; chưa xác nhận PI trên xe thật. Thành phần D, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
 
-## Bộ điều khiển P và chu kỳ cố định
+## Bộ điều khiển PI và chu kỳ cố định
 
 Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
 đồng bộ việc cập nhật feedback RPM của hai phía và được giữ độc lập với chu kỳ telemetry UART
@@ -98,35 +119,41 @@ từng phía:
 
 ```text
 error = target_rpm - measured_rpm
-pwm_command = clamp(Kp * error, -1.0, +1.0)
+feedforward = sign(target_rpm) * 0.84 * min(abs(target_rpm) / 83, 1)
+integral = clamp(integral + Ki * error * dt, -0.20, +0.20)
+pwm_command = clamp(feedforward + Kp * error + integral, -limit, +limit)
 ```
 
 Lệnh PWM của phía trái được đưa cùng dấu/cùng giá trị vào FL và RL; phía phải vào FR và RR.
-Vì FL/FR không có encoder, chúng được điều khiển theo RL/RR tương ứng. Giá trị P vẫn đi qua
-giới hạn `limit` và ramp của `motor_control`, nên `limit 30` kẹp ngõ ra thực tế ở 30% dù công
-thức P yêu cầu cao hơn.
+Vì FL/FR không có encoder, chúng được điều khiển theo RL/RR tương ứng. Feedforward dùng một
+điểm đo của người dùng: khoảng 83 RPM tại PWM 84% khi chạy tiến. Đoạn dưới 83 RPM chỉ là nội
+suy tuyến tính, chạy lùi và các tốc độ khác chưa được hiệu chuẩn. Tích phân ngừng tăng theo
+hướng bão hòa khi PWM chạm `limit`; `motor_control` còn áp dụng ramp. Vì xe chỉ bắt đầu quay
+ổn định quanh 84%, `limit 30` không đủ để kiểm tra mức 83 RPM.
 
-P **mặc định tắt** sau khi flash. Các lệnh UART:
+PI **mặc định tắt** sau khi flash; Ki mặc định bằng 0. Các lệnh UART:
 
 ```text
-p                                  # đọc trạng thái, target, Kp, feedback và PWM P
+p                                  # đọc trạng thái, target, Kp, feedback và PWM
 p target <left_rpm> <right_rpm>    # -500 .. 500 RPM
 p gain <left_kp> <right_kp>        # 0.0000 .. 0.0500 PWM/RPM
-p on                               # bật P; bắt đầu PWM từ 0 qua ramp
-p off                              # tắt P và stop driver ngay
+pi gain                            # đọc Ki trái/phải
+pi gain <left_ki> <right_ki>       # 0.00000 .. 0.01000 PWM/(RPM·s)
+p on                               # bật PI; bắt đầu PWM từ 0 qua ramp
+p off                              # tắt PI và stop driver ngay
 ```
 
-`Kp` khởi tạo là `0.0080` PWM/RPM nhưng chỉ là giá trị thử an toàn, không phải giá trị đã hiệu
-chuẩn. Ví dụ `p target 100 100`, `p gain 0.008 0.008`, `p on`. Lệnh chạy vòng hở (`forward`,
-`start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt P để không có hai nguồn cùng điều
-khiển PWM.
+`Kp` khởi tạo là `0.0080` PWM/RPM; chưa hiệu chuẩn trên xe. Để thử, nhấc bánh khỏi mặt đất,
+giữ `pi period 10`, đặt `limit 100`, `p target 83 83`, `p gain 0.008 0.008`, giữ
+`pi gain 0 0`, rồi `p on`. Quan sát RPM EMA và PWM hai bên trước khi tăng Ki từng bước nhỏ.
+Nếu dao động hoặc chạm trần kéo dài, gửi `p off` và điều chỉnh Kp/target. Ki là hệ số tính
+theo giây; ví dụ `pi gain 0.00010 0.00010` chỉ là một bước thử, không phải giá trị đã kiểm
+chứng. Tắt/bật PI, đổi target hoặc đặt Ki bằng 0 sẽ xóa tích phân. Lệnh chạy vòng hở (`forward`,
+`start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt PI để tránh hai nguồn điều khiển PWM.
 
-P thuần luôn có **sai số xác lập**: xe cần một PWM khác 0 để giữ tốc độ nên khi ổn định thường
-`measured_rpm` không hoàn toàn bằng `target_rpm`. Kp nhỏ giảm phản ứng/nhiễu nhưng tăng sai số;
-Kp lớn giảm sai số nhưng dễ kẹp ở 100%, rung hoặc dao động. Thành phần I sẽ được thêm sau để
-xử lý sai số xác lập, chỉ sau khi P được kiểm thử ổn định.
-
----
+Feedforward bù phần lớn PWM tại điểm đo; P sửa sai số tức thời và I bù sai số còn lại. Khi
+đánh giá kết quả, đo nhiều giây sau khi ramp kết thúc và so sánh tốc độ EMA hai bên. Việc
+biên dịch thành công không xác nhận độ ổn định PI hay chuyển động thực tế của xe.
 
 # Tổng hợp module UART (STM32 ↔ Raspberry Pi)
 

@@ -1,13 +1,14 @@
 #include "motor_cmd.h"
 
 #include "app_main.h"
+#include "main.h"
 #include "link_watchdog.h"
 #include "motor_control.h"
 #include "robot_motion.h"
 
 #define MOTOR_CMD_QUEUE_LEN     8U
 #define MOTOR_TASK_PERIOD_MS    10U     /* nhịp app_step() khi không có lệnh */
-#define MOTOR_TASK_STACK_BYTES  3072U   /* kiểm tra high-water mark rồi chỉnh */
+#define MOTOR_TASK_STACK_BYTES  4096U   /* kiểm tra high-water mark rồi chỉnh */
 
 static osMessageQueueId_t motor_cmd_queue;
 static osThreadId_t motor_task_handle;
@@ -175,6 +176,10 @@ void taskMotor_handle(void *argument)
     const uint32_t period_ticks = ms_to_ticks(MOTOR_TASK_PERIOD_MS);
 
     for (;;) {
+        if (!robot_motor_task_heartbeat()) {
+            (void)motor_control_stop_all();
+            for (;;) osDelay(period_ticks);
+        }
         osStatus_t st = osMessageQueueGet(motor_cmd_queue, &msg, NULL, period_ticks);
 
         /* Serialize STOP with the last check and execution of a dequeued command. */

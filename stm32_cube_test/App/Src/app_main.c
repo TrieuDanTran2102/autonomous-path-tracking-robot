@@ -10,8 +10,8 @@
 #define CONTROL_PERIOD_MS 10U
 static uint32_t previous_sample_ms;
 static speed_controller_pair_t speed_controllers;
-
 extern UART_HandleTypeDef huart1;
+
 
 void app_init(void)
 {
@@ -46,12 +46,17 @@ void app_init(void)
     /* With the calibrated forward direction, TIM4 counts decrease on REAR_RIGHT. */
     encoder_set_inverted(MOTOR_REAR_RIGHT, 1);
 
-    /* The P speed loop remains disarmed until an explicit UART/GUI command. */
+    /* The PI speed loop remains disarmed until an explicit UART/GUI command. */
     speed_controller_pair_init(&speed_controllers);
 
     previous_sample_ms = HAL_GetTick();
     speed_controller_start(&speed_controllers, previous_sample_ms);
-    motor_console_init(&huart1);
+    if (motor_console_init(&huart1) != 0)
+    {
+        system_error_raise(SYSTEM_ERROR_MOTOR_INIT);
+        (void)DEBUG_LOG_ERROR("USART1 RX DMA init failed; motors disabled");
+        Error_Handler();
+    }
     motor_console_set_speed_controllers(&speed_controllers);
     (void)STATUS_INFO("application initialized; PWM outputs are disabled");
 }
@@ -80,7 +85,15 @@ void app_step(void)
                                             encoder_get_filtered_rpm(MOTOR_REAR_LEFT));
         (void)speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_RIGHT,
                                             encoder_get_filtered_rpm(MOTOR_REAR_RIGHT));
-        (void)speed_controller_update_p(&speed_controllers);
+        if (speed_controller_update_pi(
+            &speed_controllers,
+            (float)speed_controller_get_period_ms(&speed_controllers) * 0.001F,
+            motor_control_get_test_pwm_limit()) != 0)
+        {
+            speed_controller_set_enabled(&speed_controllers, 0);
+            (void)motor_control_stop_all();
+            (void)DEBUG_LOG_ERROR("PI update failed; motors stopped");
+        }
     }
 
     motor_console_process(now_ms);

@@ -5,11 +5,11 @@
 #include "speed_controller.h"
 
 /*
- * Simple human-operated console on the debug UART.
+ * Simple human-operated console on USART1 UART.
  * Commands include individual wheels, left/right groups, all-wheel movement,
  * turn/rotate maneuvers, runtime duty adjustment, stop, and help.
  */
-void motor_console_init(UART_HandleTypeDef *uart);
+int motor_console_init(UART_HandleTypeDef *uart);
 void motor_console_set_speed_controllers(speed_controller_pair_t *controllers);
 void motor_console_process(uint32_t now_ms);
 

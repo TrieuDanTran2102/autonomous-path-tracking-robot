@@ -9,6 +9,11 @@
 #define SPEED_CONTROLLER_MAX_PERIOD_MS    100U
 #define SPEED_CONTROLLER_DEFAULT_KP         0.008F
 #define SPEED_CONTROLLER_MAX_KP             0.050F
+#define SPEED_CONTROLLER_DEFAULT_KI         0.0F
+#define SPEED_CONTROLLER_MAX_KI             0.010F
+#define SPEED_CONTROLLER_MAX_I_PWM          0.20F
+#define SPEED_CONTROLLER_FF_RPM            83.0F
+#define SPEED_CONTROLLER_FF_PWM             0.84F
 #define SPEED_CONTROLLER_MAX_TARGET_RPM   500.0F
 
 typedef enum
@@ -19,7 +24,7 @@ typedef enum
 } speed_side_t;
 
 /* One independent speed-loop state per side. The rear motor supplies the
- * encoder feedback; both motors on the side receive the same P output.
+ * encoder feedback; both motors on the side receive the same PI output.
  */
 typedef struct
 {
@@ -29,7 +34,8 @@ typedef struct
     float target_rpm;
     float measured_rpm;
     float kp;
-    float integral;
+    float ki;
+    float integral; /* bounded PWM contribution, not accumulated RPM seconds */
     float pwm_output;
 } speed_controller_t;
 
@@ -55,22 +61,24 @@ int speed_controller_set_feedback(speed_controller_pair_t *pair, speed_side_t si
  * so a malformed UART command cannot create an unreasonably sharp response.
  */
 int speed_controller_set_kp(speed_controller_pair_t *pair, speed_side_t side, float kp);
+int speed_controller_set_ki(speed_controller_pair_t *pair, speed_side_t side, float ki);
 /* Enable starts from a zero PWM output. Disabling clears outputs but keeps
  * target and gain so they can be inspected or changed before the next test.
  */
 void speed_controller_set_enabled(speed_controller_pair_t *pair, int enabled);
 int speed_controller_is_enabled(const speed_controller_pair_t *pair);
-/* The future PI loop runs at this fixed period. The current open-loop motor
- * commands are intentionally unaffected until PI output is implemented. */
+/* The PI loop runs at this fixed period. Open-loop commands are unaffected. */
 int speed_controller_set_period_ms(speed_controller_pair_t *pair, uint32_t period_ms);
 uint32_t speed_controller_get_period_ms(const speed_controller_pair_t *pair);
 void speed_controller_start(speed_controller_pair_t *pair, uint32_t now_ms);
 /* Returns 1 once per configured PI period, otherwise 0. */
 int speed_controller_update_due(speed_controller_pair_t *pair, uint32_t now_ms);
-/* Calculate pwm_output = clamp(kp * (target_rpm - measured_rpm), -1, 1)
- * for each side. It does not write the motor driver itself.
+/* Calculate bounded feedforward + P + anti-windup I for each side.
+ * dt_s is the control period in seconds; output_limit is the effective PWM
+ * cap from the motor driver. This does not write the motor driver itself.
  */
-int speed_controller_update_p(speed_controller_pair_t *pair);
+int speed_controller_update_pi(speed_controller_pair_t *pair, float dt_s,
+                               float output_limit);
 /* Reset dynamic values on one side, preserving its motor/encoder mapping. */
 int speed_controller_reset(speed_controller_pair_t *pair, speed_side_t side);
 
