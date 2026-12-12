@@ -13,13 +13,13 @@ Ví dụ: `0.5.0-beta.1`, `1.0.0`, `1.0.1`.
 
 ## 2. Một phiên bản hệ thống duy nhất
 
-Repository dùng một phiên bản tích hợp chung trong file `VERSION`. Khi phát hành, ba thành phần STM32, ESP32 và PC phải được kiểm thử với cùng tag Git.
+Repository dùng một phiên bản tích hợp chung trong file `VERSION`. Khi phát hành, ba thành phần STM32, Raspberry Pi 4 và PC phải được kiểm thử với cùng tag Git.
 
 Tên artifact đề xuất:
 
 ```text
 stm32_firmware-0.5.0.hex
-esp32_firmware-0.5.0.bin
+robot_pi-0.5.0-<artifact cần chốt>
 pc_software-0.5.0.zip
 ```
 
@@ -43,7 +43,7 @@ system_version=0.5.0 git_commit=<short_sha> build_date=<UTC timestamp>
 |---|---|
 | `0.1.0` | Điều khiển hở bốn động cơ, chuẩn hóa chiều dương. |
 | `0.2.0` | Encoder và PID tốc độ từng bánh. |
-| `0.3.0` | Giao tiếp PC–ESP32–STM32, protocol và heartbeat. |
+| `0.3.0` | Giao tiếp PC–Raspberry Pi 4–STM32, protocol và heartbeat. |
 | `0.4.0` | Camera, ArUco và pose `(x, y, heading)`. |
 | `0.5.0` | Nạp waypoint và bám quỹ đạo Pure Pursuit. |
 | `0.6.0` | Phát hiện vật cản và dừng an toàn. |

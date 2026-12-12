@@ -1,0 +1,3 @@
+# 05 Visual feedback
+
+Use for ArUco detection, camera calibration, path editor/dashboard or wiring diagrams. Capture the actual input image/UI/diagram and expected output, inspect a representative frame/render, change one variable, compare visible result and quantitative pose/path error, repeat. Preserve sample frames and calibration provenance without secrets. Validate pose geometry numerically as well. Current PC localizer/editor/dashboard are stubs, so do not report screenshots or visual success until a running UI exists. Reference: [Tweag visual feedback](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_VISUAL_FEEDBACK/).

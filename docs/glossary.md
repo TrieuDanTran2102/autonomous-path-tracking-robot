@@ -1,0 +1,3 @@
+# Glossary
+
+Verified 2026-12-10 at `8ee780f` from repository documentation/source. ArUco: visual fiducial used for pose. Pose: `(x, y, heading, timestamp)` in the proposed PC flow. Waypoint: indexed target point/speed along the path. PWM: motor drive duty signal. Encoder: wheel rotation feedback; active Cube source reads rear encoders. P/PID: proportional / proportional-integral-derivative speed control. Pure Pursuit: lookahead path-following method, not yet demonstrated here. ToF: time-of-flight distance sensor. CRC-16/MODBUS: proposed frame integrity check. DFU: USB firmware update mode, distinct from runtime USB CDC. CDC: USB virtual serial interface.

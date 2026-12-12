@@ -1,0 +1,5 @@
+# Copilot repository guidance
+
+Read [AGENTS.md](../AGENTS.md) as the shared repository policy, then its mandatory Memory Bank and documentation startup sequence for each task. The developer-confirmed target path is PC → Raspberry Pi 4 → STM32; ESP32 code remains from the older design. Active STM32 board work is in `stm32_cube_test/`. Check nested `stm32_cube_test/AGENTS.override.md` when working there.
+
+Use the [workflow index](../docs/workflows/README.md) to select a bounded workflow. Follow existing C/Python conventions and generated-code boundaries; inspect relevant interfaces and tests. Preserve safety stops, validate bounds and protocol frames, keep credentials private, and do not present skeleton code as working integration. Run applicable checks and record actual outcomes. Inspect Git status/diff, preserve user edits, and update affected technical documentation and [Memory Bank](../memory-bank/README.md) after substantive verified work. A task is complete only when acceptance criteria, applicable validation and review are satisfied; report missing hardware validation explicitly.

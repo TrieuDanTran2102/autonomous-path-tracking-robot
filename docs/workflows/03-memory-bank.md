@@ -1,0 +1,3 @@
+# 03 Memory Bank
+
+Use on task startup and handoff. Read the [Memory Bank index](../../memory-bank/README.md) in root `AGENTS.md` order; compare branch/revision and current source. During work, record verified decisions, progress and blockers; at completion update only affected files, adding date, branch/revision, evidence and status. `activeContext.md` is for current state; `progress.md` for milestones; `knownIssues.md` for unresolved defects; `decisionLog.md` for decisions; `sessionLog.md` for concise handoff. Avoid raw logs, secrets and speculative claims. Reference: [Tweag Memory Bank](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_MEMORY_BANK/) and [context guidance](https://tweag.github.io/agentic-coding-handbook/CONTEX/).

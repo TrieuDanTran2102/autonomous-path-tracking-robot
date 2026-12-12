@@ -1,0 +1,3 @@
+# Technology context
+
+Updated 2026-12-10, `8ee780f`. Active board: STM32F407VET6, STM32CubeMX `.ioc`, STM32F4 HAL, CMSIS-RTOS v2/FreeRTOS, GNU Arm Makefile (`stm32_cube_test/Makefile`). Target gateway: Raspberry Pi 4. Visible Pi package metadata declares Python >=3.10, NumPy, headless OpenCV contrib, pyserial and PyYAML, but listed source/manifest files are absent in this workspace. `esp32_firmware/` uses ESP-IDF/CMake and belongs to the older plan. PC package requires Python >=3.10, NumPy, OpenCV contrib and PyYAML (`pc_software/pyproject.toml`). Config is YAML and examples are CSV. No verified integrated build or hardware test record. See [dependencies](../docs/dependencies.md) and [build](../docs/build-and-run.md).

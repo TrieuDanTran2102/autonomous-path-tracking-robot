@@ -1,0 +1,5 @@
+# Decision log
+
+2026-12-10 bootstrap documentation decision: use root `AGENTS.md` as the Codex entry point and `.github/copilot-instructions.md` as a short pointer to shared policy. The pre-existing `stm32_cube_test/AGENTS.md` is excluded by local `.git/info/exclude`, so add a persistable `stm32_cube_test/AGENTS.override.md` preserving its rules with two reconciliations: allow mandatory root context loading and point build output at current Makefile `build_usb/`. Codex gives the override precedence. This records documentation structure, not a product architecture decision. New product decisions belong in [ADRs](../docs/decisions/README.md).
+
+2026-12-10 developer correction: Raspberry Pi 4 replaces ESP32-S3 as the target PC-to-STM32 intermediary. Update architecture guidance accordingly; keep the old ESP32 source as historical code. Physical interface/protocol and Pi software behavior still require source and hardware validation. This is an explicitly stated architecture direction, not an observed integrated implementation.

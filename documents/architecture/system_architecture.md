@@ -5,15 +5,15 @@
 | Thành phần | Input chính | Output chính | Quyền quyết định |
 |---|---|---|---|
 | PC | Camera, quỹ đạo người dùng | Pose, waypoint, lệnh cấp cao | Tạo quỹ đạo và ước lượng vị trí |
-| ESP32-S3 | Wi-Fi từ PC, UART từ STM32 | Frame chuyển tiếp hai chiều | Quản lý kết nối, không điều khiển motor |
+| Raspberry Pi 4 | Wi-Fi từ PC, USART3/UART từ STM32 (dự kiến) | Lệnh/telemetry hai chiều | Thành phần trung gian; không trực tiếp tạo PWM motor |
 | STM32F407 | Pose, waypoint, encoder, ToF | PWM/direction, telemetry, fault | Điều khiển chuyển động và dừng an toàn |
 
 ## Vòng dữ liệu chính
 
 1. Người dùng vẽ đường trên ảnh sân đã hiệu chuẩn; PC chuyển đường thành waypoint theo mét.
 2. Camera nhận marker; PC tính pose và kiểm tra timestamp/chất lượng.
-3. PC gửi pose, waypoint và heartbeat tới ESP32 qua TCP.
-4. ESP32 đóng gói/chuyển frame qua UART, giữ sequence và CRC.
+3. PC dự kiến gửi pose, waypoint và heartbeat tới Raspberry Pi 4 qua Wi-Fi; giao thức ứng dụng cần xác nhận.
+4. Raspberry Pi 4 dự kiến trao đổi lệnh/telemetry với STM32 qua USART3/UART; frame, sequence và CRC cần kiểm chứng trên hai đầu.
 5. STM32 chọn điểm lookahead, tính vận tốc Pure Pursuit, chuyển sang tốc độ bánh và chạy PID.
 6. Encoder đóng vòng tốc độ; ToF và safety manager có quyền ghi đè lệnh thành STOP.
 7. Telemetry quay về PC để hiển thị và ghi log.

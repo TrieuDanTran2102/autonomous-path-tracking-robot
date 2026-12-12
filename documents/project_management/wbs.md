@@ -51,17 +51,17 @@
   - Thử nhiều setpoint, tải và điện áp pin.
   - **Output:** bốn bánh bám tốc độ trong sai số mục tiêu đã chốt.
 
-## 4. Giao tiếp STM32–ESP32–PC
+## 4. Giao tiếp STM32–Raspberry Pi 4–PC
 
 - 4.1 Đặc tả protocol
   - Chốt frame, CRC, sequence, message type và timeout.
   - Tạo test vector chung cho C/Python.
   - **Output:** protocol versioned, parser hai đầu cho cùng kết quả.
-- 4.2 UART STM32–ESP32
+- 4.2 UART STM32–Raspberry Pi 4
   - Chốt pin/baud; tạo RX buffer và parser không blocking.
   - Test loopback, CRC sai, mất byte và tải liên tục.
   - **Output:** telemetry/lệnh đi hai chiều không treo vòng điều khiển.
-- 4.3 Wi-Fi ESP32–PC
+- 4.3 Wi-Fi Raspberry Pi 4–PC
   - Thiết lập TCP, reconnect và heartbeat.
   - Đo latency, packet loss và hành vi khi tắt Wi-Fi.
   - **Output:** mất link được phát hiện và xe dừng trong thời gian quy định.
@@ -111,7 +111,7 @@
 ## 8. Fail-safe, tích hợp và nghiệm thu
 
 - 8.1 Fail-safe
-  - Test mất PC, mất ESP32, pose cũ, sensor lỗi, pin yếu và watchdog.
+  - Test mất PC, mất Raspberry Pi 4, pose cũ, sensor lỗi, pin yếu và watchdog.
   - Kiểm tra STOP/E-stop luôn ưu tiên.
   - **Output:** mọi lỗi đưa xe về trạng thái xác định, motor không chạy ngoài ý muốn.
 - 8.2 Kiểm thử hệ thống

@@ -4,7 +4,7 @@
 
 1. Unit: PID, CRC, waypoint validation, geometry.
 2. Module bench test: motor, encoder, ToF, UART, Wi-Fi, camera.
-3. Integration: PC–ESP32–STM32 không gắn bánh hoặc nâng bánh khỏi sàn.
+3. Integration: PC–Raspberry Pi 4–STM32 không gắn bánh hoặc nâng bánh khỏi sàn.
 4. Low-speed field test: sân trống, E-stop trong tầm tay.
 5. Acceptance: đúng cấu hình, kịch bản và biểu mẫu đã chốt.
 

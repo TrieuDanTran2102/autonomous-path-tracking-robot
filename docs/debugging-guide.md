@@ -1,0 +1,3 @@
+# Debugging guide
+
+Updated 2026-12-10 at `8ee780f`. Start with reproduction and Git status. Capture exact firmware revision, board, config, command, logs and observed motor/telemetry state. Trace PC validation (`../pc_software/`), the Raspberry Pi 4 service when its source is available, and Cube motor/encoder tasks (`../stm32_cube_test/Core/Src/main.c`, `App/Src/app_main.c`) according to the failure boundary. Compare any proposed frame contract with actual PC↔Pi and Pi↔STM32 bytes; the older ESP32 protocol document is not proof of the Pi contract. Use `../scripts/analyze_run.py` for telemetry CSV if fields match. Test a minimal hypothesis, then add regression coverage. Never run motors unattended to reproduce a fault; validate stop behavior in a safe bench setup.

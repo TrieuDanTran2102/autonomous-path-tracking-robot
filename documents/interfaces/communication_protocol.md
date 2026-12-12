@@ -1,6 +1,6 @@
-# Giao thức PC–ESP32–STM32
+# Giao thức dự kiến PC–Raspberry Pi 4–STM32
 
-Tài liệu này là đặc tả ban đầu; phải chốt byte order và payload chính xác trước khi tích hợp.
+Tài liệu này là đặc tả ban đầu từ kiến trúc ESP32 trước đây, được giữ làm tham khảo cho kiến trúc Raspberry Pi 4. Phải xác nhận giao thức PC–Pi, byte order, payload và frame Pi–STM32 từ mã nguồn thực tế trước khi tích hợp; chưa được coi là giao thức đã triển khai.
 
 ## Frame đề xuất
 
@@ -33,7 +33,7 @@ Tài liệu này là đặc tả ban đầu; phải chốt byte order và payloa
 - Pose cũ hơn `pose_timeout_ms` không được dùng để tạo lệnh mới.
 - Mất heartbeat quá `communication_timeout_ms` phải dừng motor.
 - `STOP` và `FAULT` được ưu tiên hơn mọi lệnh chạy.
-- ESP32 không được tự tạo lệnh chuyển động khi không có PC.
+- Raspberry Pi 4 không được tự tạo lệnh chuyển động ngoài cơ chế điều khiển đã được duyệt khi mất PC.
 - Parser phải bỏ frame sai length/CRC và không dùng payload chưa kiểm tra.
 
 ## Tương thích

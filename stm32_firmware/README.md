@@ -13,12 +13,12 @@ Firmware cho STM32F407VET6, chịu trách nhiệm điều khiển thời gian th
 | Path tracking | `pure_pursuit.*` | Tính lệnh vận tốc từ pose và waypoint. |
 | Obstacle | `tof_manager.*` | Đọc ba cảm biến ToF và lọc khoảng cách. |
 | Safety | `safety_manager.*` | E-stop, timeout, heartbeat và giới hạn lệnh. |
-| Protocol | `uart_protocol.*` | Frame UART giữa STM32 và ESP32. |
+| Protocol | `uart_protocol.*` | Frame UART dự kiến giữa STM32 và Raspberry Pi 4; đây là module skeleton. |
 
 ## Tích hợp với STM32CubeIDE
 
 1. Tạo project cho đúng part number `STM32F407VET6`.
-2. Cấu hình clock, GPIO motor, PWM timer, encoder timer, I2C ToF, UART với ESP32 và watchdog.
+2. Cấu hình clock, GPIO motor, PWM timer, encoder timer, I2C ToF, USART3/UART với Raspberry Pi 4 và watchdog; xác nhận pin/baud trên phần cứng trước khi chạy.
 3. Giữ code CubeMX trong `Core/`; đặt code tự viết trong `App/`.
 4. Thêm `App/Inc` vào include path và toàn bộ `App/Src/*.c` vào build.
 5. Chỉ gọi `app_init()` sau khi HAL/peripheral đã khởi tạo; gọi `app_step()` theo chu kỳ điều khiển xác định.

@@ -1,0 +1,5 @@
+# System patterns
+
+Updated 2026-12-10, `8ee780f`. Developer-confirmed target boundary: PC vision/path → Wi-Fi → Raspberry Pi 4 → USART3/UART → STM32 controller → motors, with encoder/ToF feedback. Root `README.md` and `documents/architecture/system_architecture.md` now reflect this; the protocol document retains an unverified frame proposal from the former ESP32 design.
+
+Implemented slices: `stm32_cube_test/Core/Src/main.c` starts FreeRTOS and a motor task; `stm32_cube_test/App/Src/app_main.c` initializes motor/encoder, samples at a nominal 10 ms cadence, updates P speed control and services the motor console. `robot_motion.h` exposes open-loop maneuvers and rear-encoder speed API, names Raspberry Pi as the planned USART3 peer, and requires repeated `motor_console_process()`. The visible Pi package metadata identifies a camera/telemetry service, but listed source files are absent. The PC package has path validation and CRC helpers, while its camera and transport remain stubs. See [architecture](../docs/architecture.md).

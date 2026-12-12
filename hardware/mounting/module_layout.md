@@ -2,7 +2,7 @@
 
 ## Nguyên tắc
 
-- STM32 và ESP32 đặt cao, dễ cắm debug nhưng tránh gần dây motor.
+- Dự kiến đặt STM32 và Raspberry Pi 4 ở vị trí dễ cắm debug nhưng tránh gần dây motor; xác nhận nguồn và tản nhiệt cho Pi trước khi cố định.
 - Motor driver đặt gần động cơ để dây dòng lớn ngắn.
 - Buck converter và cầu chì đặt gần đầu vào pin.
 - ToF trái/giữa/phải đặt ở đầu xe, không bị bánh hoặc khung che vùng nhìn.

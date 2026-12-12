@@ -1,0 +1,3 @@
+# Current repository specification status
+
+Verified 2026-12-10 at `8ee780f`. The maintained project requirements live in `../README.md`, `../documents/testing/acceptance_criteria.md`, `../documents/interfaces/communication_protocol.md`, and `../config/`. [Requirements map](requirements.md) ties those plans to observed source. This file is a navigation point; do not treat a planned protocol layout or path-tracking feature as implemented. New feature specifications belong in `tasks/TASK-ID.md` using [feature template](templates/feature-spec.md), with acceptance criteria and hardware safety implications stated explicitly.

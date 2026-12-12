@@ -9,7 +9,9 @@ autonomous-path-tracking-robot/
 │   ├── Core/Src             # CubeMX/CubeIDE generated sources
 │   ├── Drivers              # HAL/CMSIS hoặc driver ngoài
 │   └── tests                # Unit/HIL test cho STM32
-├── esp32_firmware/          # ESP-IDF Wi-Fi/UART gateway
+├── stm32_cube_test/         # Project STM32Cube/HAL đang phát triển trên board
+├── RaspberryPi/             # Thành phần trung gian Pi 4 mục tiêu; mã nguồn cần bổ sung/xác nhận
+├── esp32_firmware/          # Mã gateway của kiến trúc cũ
 │   ├── main
 │   ├── components/robot_protocol
 │   └── tests
@@ -35,6 +37,7 @@ autonomous-path-tracking-robot/
 ## Ranh giới trách nhiệm
 
 - PC không phát PWM và không đóng vòng điều khiển motor.
-- ESP32 không chạy PID/Pure Pursuit; chỉ quản lý mạng, đóng gói và chuyển tiếp dữ liệu.
+- Raspberry Pi 4 là thành phần trung gian PC–STM32; nhiệm vụ xử lý ảnh, đóng gói và chuyển tiếp cần xác nhận khi có mã nguồn. Pi không trực tiếp phát PWM motor.
+- `esp32_firmware/` không còn thuộc luồng kiến trúc mục tiêu.
 - STM32 là nơi duy nhất ra lệnh motor và thực thi dừng khẩn cấp.
 - Tham số dùng khi chạy phải lấy từ `config/` hoặc được ghi lại cùng log thử nghiệm.

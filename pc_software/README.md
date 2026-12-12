@@ -7,7 +7,7 @@
 - Hiệu chuẩn camera và phép biến đổi pixel → tọa độ sân thử.
 - Nhận ArUco gắn trên xe, xuất pose `(x, y, heading, timestamp)`.
 - Vẽ, kiểm tra, lưu và nạp waypoint dạng CSV.
-- Gửi pose/waypoint/lệnh ARM–START–STOP tới ESP32 qua Wi-Fi.
+- Dự kiến gửi pose/waypoint/lệnh ARM–START–STOP tới Raspberry Pi 4 qua Wi-Fi; giao thức và tích hợp chưa được kiểm chứng.
 - Nhận telemetry, hiển thị trạng thái và lưu log định lượng.
 
 ## Cài đặt
