@@ -1,0 +1,3 @@
+# 01 Spec-first
+
+Use for new PC↔Raspberry Pi 4↔STM32 behavior, safety logic, motor API changes or ambiguous features. Start by reading [requirements](../requirements.md), protocol/architecture, active code and tests. Write a bounded [feature spec](../templates/feature-spec.md): inputs/outputs, invariants, timeout/fault cases, acceptance, interfaces, out-of-scope and verification. Resolve material ambiguities with the developer after preparing a concrete proposal. Plan small steps, implement, validate and update memory. For a waypoint command, specify units, max length, sequence/CRC and stop priority before code. Reference: [Tweag spec-first](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_SPEC_FIRST_APPROACH/).

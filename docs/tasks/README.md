@@ -1,0 +1,3 @@
+# Task management
+
+Reviewed 2026-12-10 at `8ee780f`. Use `TASK-NNN` files for substantial scoped work, derived from [task checklist](../templates/task-checklist.md). Record description, dependencies, source paths, outcome, acceptance, validation, status and risk. States: PROPOSED → READY → IN_PROGRESS → IMPLEMENTED → VERIFIED; BLOCKED when a required condition prevents progress. `VERIFIED` requires observed applicable checks; hardware-facing tasks must state whether bench/physical checks occurred. [Open index](../todo.md) lists proposed tasks. Do not create a task file for every read-only question. Updates to a task should link evidence, not copy full logs.

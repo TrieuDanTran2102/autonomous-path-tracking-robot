@@ -1,0 +1,3 @@
+# 07 Automatic validations
+
+Use existing commands proportionate to touched modules: PC `python -m pytest pc_software/tests -q`, ruff per `pyproject.toml`; config `python scripts/validate_config.py config`; Cube `make` from `stm32_cube_test/` when user changes and toolchain permit; ESP-IDF `idf.py build` when installed. Run checks after a meaningful unit of work, capture command/exit/result, and distinguish existing failures. Avoid autoformatting unrelated code, weakening warnings or modifying CI. Physical safety remains a separate validation stage. Reference: [Tweag automatic validations](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_AUTO_VALIDATIONS/).

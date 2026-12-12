@@ -1,0 +1,3 @@
+# 02 Test-driven development
+
+Use when behavior can be observed with an isolated test, such as CRC, path validation, coordinate transforms or control math. Write a meaningful failing test for requirement/boundary/error behavior; run and confirm the failure; make the smallest implementation; rerun; refactor and run broader relevant checks. Existing examples are `../../pc_software/tests/test_protocol.py` and `test_path_validation.py`. C control tests may need mocks for HAL and separate board verification. Do not treat a green host test as proof of PWM timing or emergency stop. Reference: [Tweag TDD](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_TDD/).

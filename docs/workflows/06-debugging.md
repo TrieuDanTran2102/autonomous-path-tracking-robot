@@ -1,0 +1,3 @@
+# 06 Debugging
+
+Use for a reproducible fault or regression. Record expected/actual state, revision, config, logs and safe reproduction conditions. Narrow the failing layer (PC vision/path/CRC, Raspberry Pi 4 service, STM32 UART/control, wiring/power), form testable hypotheses and verify with the smallest safe experiment. Fix root cause, add regression coverage where useful, run relevant checks and review side effects. For motor anomalies, start with wheels off the ground and ensure stop/disable path before attempting motion. Reference: [Tweag debug](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_DEBUG/).

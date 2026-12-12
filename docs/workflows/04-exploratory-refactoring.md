@@ -1,0 +1,3 @@
+# 04 Exploratory and refactoring
+
+Use when a target module is poorly understood or restructuring is requested. Map entry points, call sites, state, timing, HAL boundaries and current tests; document observed versus planned behavior. For `stm32_cube_test/`, respect nested instructions and pre-existing edits. Establish a behavior baseline, make one small structural change, run the relevant test/build, inspect diff, then continue. Refactor motor/safety code only with clear stop invariants and a hardware verification plan. Read-only exploration ends with findings and remaining unknowns. Reference: [Tweag exploratory](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_EXPLORATORY/).

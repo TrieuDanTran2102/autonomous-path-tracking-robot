@@ -1,0 +1,3 @@
+# 08 Code migration
+
+Use for protocol, dependency, toolchain, STM32Cube or board migration. Inventory producers/consumers and compatibility, specify target version and rollback, identify generated/user-owned boundaries, build a migration matrix and stage reversible increments. For protocol changes, compare `../../documents/interfaces/communication_protocol.md` (older proposal), PC code, Raspberry Pi source when available and STM32 UART before edits; test old/new failure modes and end-to-end framing. Hardware mappings require bench approval/verification. Record any unresolved compatibility risk. Reference: [Tweag migration](https://tweag.github.io/agentic-coding-handbook/WORKFLOW_CODE_MIGRATION/).
