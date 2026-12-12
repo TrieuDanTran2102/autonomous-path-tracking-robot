@@ -29,7 +29,7 @@ OPT = -Og
 # paths
 #######################################
 # Build path
-BUILD_DIR = build
+BUILD_DIR = build_usb
 OBJ_DIR = $(BUILD_DIR)/objects
 DEP_DIR = $(BUILD_DIR)/dependencies
 LST_DIR = $(BUILD_DIR)/listings
@@ -52,6 +52,14 @@ App/Src/system_error.c \
 App/Src/uart_protocol.c \
 App/Src/dwt.c \
 App/Src/status.c \
+App/Src/bootloader.c \
+App/Src/usb_cdc.c \
+App/Src/usbd_conf.c \
+App/Src/usbd_desc.c \
+Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_core.c \
+Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ctlreq.c \
+Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ioreq.c \
+Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Src/usbd_cdc.c \
 Core/Src/stm32f4xx_it.c \
 Core/Src/stm32f4xx_hal_msp.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc.c \
@@ -75,6 +83,9 @@ Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c_ex.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c \
+Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd.c \
+Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd_ex.c \
+Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_ll_usb.c \
 Core/Src/freertos.c \
 Middlewares/Third_Party/FreeRTOS/Source/croutine.c \
 Middlewares/Third_Party/FreeRTOS/Source/event_groups.c \
@@ -156,6 +167,9 @@ C_INCLUDES =  \
 -IMiddlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2 \
 -IMiddlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F
 
+C_INCLUDES += -IMiddlewares/ST/STM32_USB_Device_Library/Core/Inc \
+-IMiddlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc
+
 
 # compile gcc flags
 ASFLAGS = $(MCU) $(AS_DEFS) $(AS_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections
@@ -184,6 +198,25 @@ LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBDIR) $(LIBS) -Wl,-Map=$(MA
 
 # default action: build all
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
+
+ifeq ($(OS),Windows_NT)
+PROGRAMMER ?= C:/Program Files/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI.exe
+FLASH_PORT ?= COM13
+else
+PROGRAMMER ?= STM32_Programmer_CLI
+FLASH_PORT ?= /dev/ttyUSB0
+endif
+FLASH_BAUD ?= 57600
+DFU_PORT ?= USB1
+CDC_PORT ?=
+
+flash: all
+	"$(PROGRAMMER)" -c port=$(FLASH_PORT) br=$(FLASH_BAUD) P=EVEN -w $(BUILD_DIR)/$(TARGET).bin 0x08000000 -v
+
+flash-usb: all
+	python software_read_encoder/flash_usb.py --programmer "$(PROGRAMMER)" --firmware $(BUILD_DIR)/$(TARGET).bin --dfu-port $(DFU_PORT) $(if $(CDC_PORT),--port "$(CDC_PORT)",)
+
+.PHONY: all flash flash-usb clean
 
 
 #######################################

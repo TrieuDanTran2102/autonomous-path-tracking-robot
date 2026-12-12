@@ -1,66 +1,40 @@
 # STM32 Cube Test
 
-## Nạp firmware qua UART — STM32 F4VE V2.0
+## UART trên STM32 F4VE V2.0
 
-Phần này dùng USB-to-UART TTL **mức logic 3.3 V** (CH340, CP2102 hoặc FTDI) để nạp
-firmware cho STM32F407VET6 qua bootloader có sẵn trong chip. Không cần ST-Link.
+Console điều khiển và log encoder hiện dùng USART1 (PA9 TX, PA10 RX) qua bộ
+chuyển USB-to-UART 3,3 V TTL như CH340. Cổng USB Mini `J4` của bo đang lỗi
+enumeration; firmware hiện không khởi tạo USB CDC. Nối TX của CH340 tới PA10,
+RX tới PA9 và GND chung. Không nối VCC của CH340 nếu bo đã có nguồn riêng.
+USART1 nhận lệnh bằng DMA vòng để giữ đủ byte khi GUI gửi nhanh ở 921600 baud.
 
-### 1. Đấu dây
+Task motor được cấp stack 4 KiB vì cùng task này xử lý lệnh, tính encoder và
+định dạng log UART. Nếu task không hoàn tất một vòng xử lý trong 500 ms,
+SysTick kéo PD5 (nSLEEP chung của hai DRV8833) xuống thấp và khóa motor cho
+đến khi reset bo. Stack overflow, FreeRTOS assert và các CPU fault cũng kéo
+PD5 xuống thấp. Đây là cơ chế dừng khi firmware lỗi; cần thử trên bo để xác
+nhận và không thay thế ngắt nguồn motor vật lý.
 
-Dùng header serial `J6` trên board F4VE V2.0. Nối chéo TX/RX và bắt buộc nối chung GND:
+### Build và nạp
 
-| USB-to-UART | Board F4VE V2.0 (J6) | Chân STM32 |
-| --- | --- | --- |
-| `GND` | `GND` | GND |
-| `TXD` | `RX` | PA10 / USART1_RX |
-| `RXD` | `TX` | PA9 / USART1_TX |
-| `VCC` | **Không nối** | - |
-
-`VCC` trên J6 là 5 V. Không nối chân này khi board đang được cấp nguồn qua USB hoặc
-nguồn ngoài. Không dùng USB-to-UART chuẩn RS-232 hoặc loại xuất mức logic 5 V.
-
-### 2. Đưa STM32 vào chế độ nạp UART
-
-1. Tắt nguồn board.
-2. Nối tạm chân `BT0` (BOOT0) với một chân `3V3` trên board.
-3. Giữ `BT1` ở trạng thái mặc định/mức 0; không nối `BT1` lên 3V3.
-4. Cấp nguồn lại rồi nhấn nút `RST` một lần. STM32 lúc này chạy bootloader UART,
-   chưa chạy firmware xe.
-
-### 3. Nạp từ Terminal trong VS Code
-
-Mở PowerShell tại thư mục gốc repository. Nếu đây là Terminal mới, thêm công cụ STM32
-CubeProgrammer vào PATH cho Terminal hiện tại:
+Mở terminal tại `stm32_cube_test/`:
 
 ```powershell
-$env:Path += ";C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin"
+make
+make flash
 ```
 
-Kiểm tra STM32 đã vào bootloader (thay `COM13` bằng cổng của USB-to-UART):
+`make` tạo `.elf`, `.hex`, `.bin` trong `build_usb/`. Trước khi chạy
+`make flash` qua CH340, đóng GUI, đặt BOOT0 = 1 và nhấn RST.
 
-```powershell
-STM32_Programmer_CLI -c port=COM13 br=115200 P=EVEN
-```
+`make flash` mặc định dùng COM13, 57600, parity EVEN và verify. Nếu CH340 ở cổng
+khác, dùng `make flash FLASH_PORT=COMx`; có thể đặt `FLASH_BAUD` khi cần.
+`make flash-usb` giữ đường USB DFU cũ nhưng chưa dùng được trên bo đang lỗi USB.
 
-Khi kết nối thành công, ghi và kiểm tra file firmware:
-
-```powershell
-STM32_Programmer_CLI -c port=COM13 br=115200 P=EVEN -w stm32_cube_test\build\stm32_cube_test.bin 0x08000000 -v
-```
-
-Nếu báo `Timeout error occured while waiting for acknowledgement`, kiểm tra theo thứ tự:
-`BT0` đã nối 3V3 trước khi reset, `TXD`/`RXD` đã nối chéo, GND chung, đúng COM, và
-USB-to-UART dùng mức 3.3 V.
-
-### 4. Sau khi nạp thành công
-
-1. Tháo dây `BT0` — `3V3`.
-2. Nhấn `RST` hoặc tắt/bật nguồn board.
-3. STM32 sẽ boot từ Flash tại `0x08000000` và chạy firmware vừa nạp.
-
-Firmware hiện tại để chế độ thử bánh xe trong comment, do đó xe sẽ không tự chạy ngay
-sau lần nạp mặc định. Xem `App/Src/app_main.c` khi muốn bật thử lần lượt một, hai hoặc
-bốn bánh.
+Chỉ sau khi thấy `Download verified successfully`, đặt BOOT0 = 0 và nhấn RST.
+Mở `software_read_encoder/com_gui.py`, chọn COM13 và **921600, 8N1** để nhận
+log/điều khiển. Baud 57600 parity EVEN ở lệnh nạp là cấu hình ROM bootloader;
+baud 921600 8N1 là cấu hình của firmware đang chạy.
 
 ## 1. Tổng quan
 
@@ -71,8 +45,8 @@ bốn bánh.
 - HAL: STM32F4 HAL Driver
 - Toolchain: GCC ARM Embedded
 - Build system: Makefile
-- Clock hiện tại: HSI 16 MHz
-- RTOS: chưa sử dụng
+- Clock hiện tại: HSI 16 MHz, PLL 168 MHz; USB CDC không khởi tạo
+- RTOS: task motor gọi `app_step()` và xử lý console UART
 - Application layer: thư mục `app/`
 - Hardware/CubeMX layer: thư mục `Core/`
 - Thư viện nền tảng: thư mục `Drivers/`

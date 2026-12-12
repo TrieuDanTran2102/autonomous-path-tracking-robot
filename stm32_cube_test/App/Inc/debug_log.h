@@ -14,7 +14,7 @@ typedef enum
 } debug_log_level_t;
 
 /*
- * The selected UART must already have been initialized by CubeMX.
+ * USART1 must already have been initialized.
  * Do not call debug_log_printf() from an interrupt handler.
  */
 void debug_log_init(UART_HandleTypeDef *uart);

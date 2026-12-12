@@ -14,9 +14,21 @@ from com_gui import (
     sample_with_robot_state,
 )
 from motion_model import RobotState
+from usb_port import is_robot_usb_port
 
 
 class EncoderParserTests(unittest.TestCase):
+    def test_native_usb_cdc_port_detection(self):
+        self.assertTrue(is_robot_usb_port(SimpleNamespace(
+            description="STM32 Robot Encoder USB CDC", product=None,
+            vid=0x0483, pid=0x5740)))
+        self.assertTrue(is_robot_usb_port(SimpleNamespace(
+            description="USB Serial Device", product=None,
+            vid=0x0483, pid=0x5740)))
+        self.assertFalse(is_robot_usb_port(SimpleNamespace(
+            description="USB-SERIAL CH340", product=None,
+            vid=0x1A86, pid=0x7523)))
+
     def test_ch340_port_detection(self):
         self.assertTrue(_is_ch340_port(SimpleNamespace(
             description="USB-SERIAL CH340", manufacturer="wch.cn",

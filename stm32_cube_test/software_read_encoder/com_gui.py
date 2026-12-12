@@ -6,9 +6,9 @@ two rear encoders (REAR_LEFT = RL, REAR_RIGHT = RR) in a Saleae-Logic-like
 dark UI.
 
 Run:
-    python3 com_gui.py                 # real UART (default COM13 @ 921600 8N1)
+    python3 com_gui.py                 # UART, auto-select CH340 when available
     python3 com_gui.py --demo          # simulated data, no hardware needed
-    python3 com_gui.py --port /dev/ttyUSB0 --baud 921600
+    python3 com_gui.py --port COM13 --baud 921600
 
 Log line that is parsed (everything else is ignored):
     [ 8781] INFO: encoder rear: RL total=95, period=18, rpm_x100=504,
@@ -22,7 +22,7 @@ Raw/EMA RPM, rad/s and m/s are read from the extended firmware fields. For
 older logs they are derived with 2142 counts/wheel-revolution, a 0.065 m wheel
 diameter and an EMA alpha of 0.20.
 
-Pause behaviour: while paused the UART is still read and every sample is still
+Pause behaviour: while paused UART is still read and every sample is still
 stored (so Export CSV contains everything), but the chart is frozen at the
 moment Pause was pressed. The channel read-outs and counters keep updating.
 Resume jumps the chart back to the live data.
@@ -1115,11 +1115,12 @@ class CommandHistoryLineEdit(QtWidgets.QLineEdit):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, demo: bool, port: str, baud: int) -> None:
+    def __init__(self, demo: bool, port: str | None, baud: int) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE + ("  [DEMO]" if demo else ""))
         self._demo = demo
-        self._initial_port = port
+        self._initial_port = port or DEFAULT_PORT
+        self._port_explicit = port is not None
         self._initial_baud = baud
 
         # data state
@@ -1362,10 +1363,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.duty_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
         self.duty_controls: list[QtWidgets.QWidget] = []
         for code, full_name, default in (
-            ("fl", "FRONT_LEFT", 0.96),
-            ("fr", "FRONT_RIGHT", 1.00),
-            ("rl", "REAR_LEFT", 0.96),
-            ("rr", "REAR_RIGHT", 1.00),
+            ("fl", "FRONT_LEFT", 0.84),
+            ("fr", "FRONT_RIGHT", 0.84),
+            ("rl", "REAR_LEFT", 0.84),
+            ("rr", "REAR_RIGHT", 0.84),
         ):
             label = QtWidgets.QLabel(code.upper())
             label.setObjectName("mono")
@@ -1434,11 +1435,11 @@ class MainWindow(QtWidgets.QMainWindow):
         pi_row.addStretch(1)
         controls_layout.addLayout(pi_row)
 
-        # P is deliberately explicit: setting target/gain does not move the
-        # robot until Enable P is pressed, and Disable P issues a hard stop.
+        # PI is explicit: setting target/gains does not move the robot until
+        # Enable PI is pressed, and Disable PI issues a hard stop.
         p_row = QtWidgets.QHBoxLayout()
         p_row.setSpacing(6)
-        p_caption = QtWidgets.QLabel("P speed")
+        p_caption = QtWidgets.QLabel("PI speed")
         p_caption.setObjectName("muted")
         p_row.addWidget(p_caption)
         self.p_target_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
@@ -1471,19 +1472,36 @@ class MainWindow(QtWidgets.QMainWindow):
             self.p_gain_spins[side] = gain
             p_row.addWidget(caption)
             p_row.addWidget(gain)
-        self.set_p_button = QtWidgets.QPushButton("Set P")
-        self.set_p_button.setToolTip("Send both P targets and gains; remains disarmed")
+        self.set_p_button = QtWidgets.QPushButton("Set PI")
+        self.set_p_button.setToolTip("Send speed targets, Kp and Ki; remains disarmed")
         self.set_p_button.clicked.connect(self._send_p_settings)
-        self.enable_p_button = QtWidgets.QPushButton("Enable P")
-        self.enable_p_button.setToolTip("Enable closed-loop P control")
+        self.enable_p_button = QtWidgets.QPushButton("Enable PI")
+        self.enable_p_button.setToolTip("Enable closed-loop PI control")
         self.enable_p_button.clicked.connect(self._enable_p)
-        self.disable_p_button = QtWidgets.QPushButton("Disable P")
-        self.disable_p_button.setToolTip("Disable P control and stop all motors immediately")
+        self.disable_p_button = QtWidgets.QPushButton("Disable PI")
+        self.disable_p_button.setToolTip("Disable PI control and stop all motors immediately")
         self.disable_p_button.clicked.connect(self._disable_p)
-        self.read_p_button = QtWidgets.QPushButton("Read P")
-        self.read_p_button.clicked.connect(lambda: self._send_command("p"))
+        self.read_p_button = QtWidgets.QPushButton("Read PI")
+        self.read_p_button.clicked.connect(self._read_pi_settings)
+        self.ki_gain_spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        ki_row = QtWidgets.QHBoxLayout()
+        ki_row.setSpacing(6)
+        ki_row.addWidget(QtWidgets.QLabel("Integral gain"))
+        for side in ("L", "R"):
+            gain = QtWidgets.QDoubleSpinBox()
+            gain.setRange(0.0, 0.01)
+            gain.setDecimals(5)
+            gain.setSingleStep(0.0001)
+            gain.setKeyboardTracking(False)
+            gain.setFixedWidth(100)
+            gain.setToolTip("Ki in normalized PWM per (RPM × second); default 0")
+            self.ki_gain_spins[side] = gain
+            ki_row.addWidget(QtWidgets.QLabel(f"Ki {side}"))
+            ki_row.addWidget(gain)
+        ki_row.addStretch(1)
         self.p_controls: list[QtWidgets.QWidget] = [
             *self.p_target_spins.values(), *self.p_gain_spins.values(),
+            *self.ki_gain_spins.values(),
             self.set_p_button, self.enable_p_button, self.disable_p_button, self.read_p_button,
         ]
         for widget in (self.set_p_button, self.enable_p_button,
@@ -1491,6 +1509,7 @@ class MainWindow(QtWidgets.QMainWindow):
             p_row.addWidget(widget)
         p_row.addStretch(1)
         controls_layout.addLayout(p_row)
+        controls_layout.addLayout(ki_row)
         return frame
 
     def _toggle_header_controls(self) -> None:
@@ -1743,6 +1762,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                         Qt.ItemDataRole.ToolTipRole)
         if self._ports_initialized and current in devices:
             self.port_combo.setCurrentIndex(devices.index(current))
+        elif self._port_explicit and self._initial_port in devices:
+            self.port_combo.setCurrentIndex(devices.index(self._initial_port))
         elif ch340_index is not None:
             self.port_combo.setCurrentIndex(ch340_index)
         elif self._initial_port in devices:
@@ -1750,7 +1771,7 @@ class MainWindow(QtWidgets.QMainWindow):
         elif devices:
             self.port_combo.setCurrentIndex(0)
         else:
-            self.port_combo.addItem("No serial ports found", None)
+            self.port_combo.addItem("No serial port found", None)
             self.port_combo.setCurrentIndex(0)
         self._ports_initialized = True
         self._apply_connection_ui()
@@ -1835,6 +1856,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._send_command("limit")
             self._send_command("pi period")
             self._send_command("p")
+            self._send_command("pi gain")
+            self._send_command("route status")
 
     def _on_error(self, message: str, was_open: bool) -> None:
         self._log_system(message)
@@ -1898,7 +1921,15 @@ class MainWindow(QtWidgets.QMainWindow):
         right_gain = self.p_gain_spins["R"].value()
         if not self._send_command(f"p target {left_target:.1f} {right_target:.1f}"):
             return False
-        return self._send_command(f"p gain {left_gain:.4f} {right_gain:.4f}")
+        if not self._send_command(f"p gain {left_gain:.4f} {right_gain:.4f}"):
+            return False
+        return self._send_command(
+            f"pi gain {self.ki_gain_spins['L'].value():.5f} "
+            f"{self.ki_gain_spins['R'].value():.5f}")
+
+    def _read_pi_settings(self) -> None:
+        if self._send_command("p"):
+            self._send_command("pi gain")
 
     def _enable_p(self) -> None:
         if self._send_p_settings():
@@ -2029,6 +2060,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 for side in ("L", "R"):
                     self.p_target_spins[side].setValue(self.robot.p_targets_rpm[side])
                     self.p_gain_spins[side].setValue(self.robot.p_gains[side])
+            if "pi gain:" in line.lower() or "pi gain updated:" in line.lower():
+                for side in ("L", "R"):
+                    self.ki_gain_spins[side].setValue(self.robot.ki_gains[side])
             try:
                 sample = parse_encoder_line(line, self._builder)
             except Exception as exc:  # noqa: BLE001 - never crash on bad data
@@ -2218,7 +2252,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plot.empty_label.setText(
                 "<div style='font-size:20px; color:#8b97a6;'>Waiting for encoder log data...</div>"
                 "<div style='font-size:12px; color:#566170; margin-top:6px;'>"
-                "Connect to the STM32 UART or run with <b>--demo</b></div>"
+                "Connect to the STM32 UART port or run with <b>--demo</b></div>"
             )
             self.plot.empty_label.show()
             self.plot.getPlotItem().vb.setXRange(0, window_s, padding=0)
@@ -2477,7 +2511,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(description=APP_TITLE)
     parser.add_argument("--demo", action="store_true",
                         help="use simulated encoder data instead of a serial port")
-    parser.add_argument("--port", default=DEFAULT_PORT, help=f"default serial port (default: {DEFAULT_PORT})")
+    parser.add_argument("--port", default=None, help=f"default serial port (default: {DEFAULT_PORT})")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD,
                         help=f"default baudrate (default: {DEFAULT_BAUD})")
     return parser.parse_known_args(argv)

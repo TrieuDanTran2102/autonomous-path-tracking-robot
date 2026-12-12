@@ -5,6 +5,7 @@
 #include "motor_control.h"
 #include "robot_motion.h"
 #include "debug_log.h"
+#include "bootloader.h"
 #include "system_error.h"
 
 #include <assert.h>
@@ -19,10 +20,14 @@ static uint32_t tick_ms;
 static uint32_t sleep_pin;
 static int64_t encoder_left_total;
 static int64_t encoder_right_total;
-static const char *rx_text;
+static uint8_t *rx_buffer;
+static uint16_t rx_buffer_size;
+static uint16_t rx_write_pos;
 static char last_log[512];
 static int ramp_completed;
-static UART_HandleTypeDef uart;
+static int saw_default_duties;
+static DMA_HandleTypeDef rx_dma;
+static UART_HandleTypeDef uart = {&rx_dma};
 
 uint32_t HAL_GetTick(void) { return tick_ms; }
 int HAL_TIM_PWM_Start(TIM_HandleTypeDef *timer, uint32_t channel)
@@ -35,12 +40,14 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, uint32_t state)
     assert(port == GPIOD && pin == GPIO_PIN_5);
     sleep_pin = state;
 }
-int HAL_UART_Receive(UART_HandleTypeDef *handle, uint8_t *data,
-                     uint16_t length, uint32_t timeout)
+int HAL_UART_Receive_DMA(UART_HandleTypeDef *handle, uint8_t *data,
+                         uint16_t length)
 {
-    (void)handle; (void)timeout;
-    if (length != 1U || rx_text == NULL || *rx_text == '\0') return HAL_ERROR;
-    *data = (uint8_t)*rx_text++;
+    assert(handle == &uart);
+    rx_buffer = data;
+    rx_buffer_size = length;
+    rx_write_pos = 0U;
+    rx_dma.remaining = length;
     return HAL_OK;
 }
 int64_t encoder_get_total_counts(motor_id_t motor)
@@ -53,6 +60,16 @@ int32_t encoder_get_delta_counts(motor_id_t motor)
 {
     (void)motor;
     return 0;
+}
+float encoder_get_rpm(motor_id_t motor)
+{
+    (void)motor;
+    return 0.0F;
+}
+float encoder_get_filtered_rpm(motor_id_t motor)
+{
+    (void)motor;
+    return 0.0F;
 }
 float encoder_counts_to_rpm(motor_id_t motor, int32_t counts, float dt_s)
 {
@@ -79,6 +96,7 @@ float encoder_rpm_to_speed_mps(float rpm)
     return rpm * (3.14159265F * 0.065F / 60.0F);
 }
 void system_error_raise(system_error_code_t code) { (void)code; }
+void bootloader_request_dfu(void) { assert(0 && "DFU must not run in this test"); for (;;) {} }
 int debug_log_printf(debug_log_level_t level, const char *format, ...)
 {
     va_list args;
@@ -87,6 +105,8 @@ int debug_log_printf(debug_log_level_t level, const char *format, ...)
     vsnprintf(last_log, sizeof(last_log), format, args);
     va_end(args);
     if (strstr(last_log, "ramp stop complete") != NULL) ramp_completed = 1;
+    if (strstr(last_log, "duties: FL=84%, FR=84%, RL=84%, RR=84%") != NULL)
+        saw_default_duties = 1;
     return 0;
 }
 
@@ -101,9 +121,13 @@ static void send(const char *command)
 {
     char line[64];
     snprintf(line, sizeof(line), "%s\r\n", command);
-    rx_text = line;
-    while (*rx_text != '\0') step(1U);
-    rx_text = NULL;
+    for (const char *character = line; *character != '\0'; ++character)
+    {
+        rx_buffer[rx_write_pos] = (uint8_t)*character;
+        rx_write_pos = (uint16_t)((rx_write_pos + 1U) % rx_buffer_size);
+        rx_dma.remaining = (uint16_t)(rx_buffer_size - rx_write_pos);
+    }
+    step(1U); /* Entire 921600-baud command arrives between task iterations. */
 }
 
 int main(void)
@@ -113,7 +137,8 @@ int main(void)
     assert(motor_control_init() == MOTOR_CONTROL_OK);
     assert(robot_forward() == ROBOT_ERROR_NOT_INITIALIZED);
     speed_controller_pair_init(&speed_controllers);
-    motor_console_init(&uart);
+    assert(motor_console_init(NULL) == -1);
+    assert(motor_console_init(&uart) == 0);
     motor_console_set_speed_controllers(&speed_controllers);
     step(1U);
     assert(strstr(last_log, "RL total=0, period=0, rpm_x100=0, rpm_ema_x100=0") != NULL);
@@ -142,15 +167,22 @@ int main(void)
     send("p gain 0.0100 0.0200");
     assert(speed_controllers.left.kp == 0.010F);
     assert(speed_controllers.right.kp == 0.020F);
+    send("pi gain 0.00050 0.00075");
+    assert(speed_controllers.left.ki == 0.00050F);
+    assert(speed_controllers.right.ki == 0.00075F);
+    send("pi gain");
+    assert(strstr(last_log, "pi gain: L_x100000=50,R_x100000=75") != NULL);
+    send("pi gain 0.02000 0.00075");
+    assert(speed_controllers.left.ki == 0.00050F);
     send("p on");
     assert(speed_controller_is_enabled(&speed_controllers) == 1);
     assert(speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_LEFT, 0.0F) == 0);
     assert(speed_controller_set_feedback(&speed_controllers, SPEED_SIDE_RIGHT, 0.0F) == 0);
-    assert(speed_controller_update_p(&speed_controllers) == 0);
-    step(100U);  /* P command becomes the motor target in the console. */
+    assert(speed_controller_update_pi(&speed_controllers, 0.02F, 0.30F) == 0);
+    step(100U);  /* PI command becomes the motor target in the console. */
     step(100U);  /* motor_control then applies the normal ramp and PWM cap. */
-    assert(htim1.compare[TIM_CHANNEL_1] > 0U);  /* FL follows left-side P */
-    assert(htim1.compare[TIM_CHANNEL_3] > 0U);  /* FR follows right-side P */
+    assert(htim1.compare[TIM_CHANNEL_1] > 0U);  /* FL follows left-side PI */
+    assert(htim1.compare[TIM_CHANNEL_3] > 0U);  /* FR follows right-side PI */
     send("p off");
     assert(speed_controller_is_enabled(&speed_controllers) == 0);
     assert(sleep_pin == GPIO_PIN_RESET);
@@ -161,6 +193,9 @@ int main(void)
     send("start right");
     assert(strstr(last_log, "encoder rear: RL total=") != NULL);
     assert(strstr(last_log, "RR total=") != NULL);
+    send("stop");
+    send("start group left");
+    assert(sleep_pin == GPIO_PIN_SET);
     send("stop");
     send("forward");
     assert(sleep_pin == GPIO_PIN_SET);
@@ -200,6 +235,52 @@ int main(void)
     assert(robot_rotate_left() == ROBOT_OK);
     step(50U);
     assert(robot_stop() == ROBOT_OK);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("duty");
+    assert(saw_default_duties);
+
+    /* The square route stops at each corner and repeats after side four. */
+    send("route square 50");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route square 100");
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("limit");
+    send("pi period");
+    send("p");
+    send("pi gain");
+    assert(sleep_pin == GPIO_PIN_SET); /* GUI's read-only queries keep the route running. */
+    send("uart noise");
+    assert(sleep_pin == GPIO_PIN_SET); /* Unknown bytes cannot cancel the route. */
+    send("route status");
+    assert(strstr(last_log, "square forward") != NULL);
+    for (int side = 0; side < 4; ++side)
+    {
+        for (int tick = 0; tick < 100; ++tick) step(100U);
+        assert(sleep_pin == GPIO_PIN_RESET); /* stopped before turn */
+        step(500U);
+        assert(sleep_pin == GPIO_PIN_SET);   /* rotate right */
+        step(100U);
+        assert(sleep_pin == GPIO_PIN_RESET); /* stopped before next side */
+        step(500U);
+        assert(sleep_pin == GPIO_PIN_SET);   /* next forward, even after side 4 */
+    }
+    send("route status");
+    assert(strstr(last_log, "side=1/4") != NULL);
+    send("route stop");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route square 100");
+    assert(sleep_pin == GPIO_PIN_SET);
+    assert(motor_control_stop_all() == MOTOR_CONTROL_OK);
+    motor_console_process(tick_ms);
+    step(100U);
+    send("route status");
+    assert(strstr(last_log, "route status: idle") != NULL);
+    assert(strstr(last_log, "route aborted: motor disabled") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route square 100");
+    send("stop");
+    send("route status");
+    assert(strstr(last_log, "route cancelled by manual command") != NULL);
     assert(sleep_pin == GPIO_PIN_RESET);
     puts("motor_console open-loop checks passed");
     return 0;

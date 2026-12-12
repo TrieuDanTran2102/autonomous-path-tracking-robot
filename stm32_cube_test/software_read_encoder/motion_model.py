@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 
 WHEELS = ("FL", "FR", "RL", "RR")
-DEFAULT_DUTIES = {"FL": 96, "FR": 100, "RL": 96, "RR": 100}
+DEFAULT_DUTIES = {"FL": 84, "FR": 84, "RL": 84, "RR": 84}
 MOTION_COMMANDS = (
     "start front left", "start front right", "start group left",
     "start group right", "start left", "start right", "start all",
@@ -29,6 +29,7 @@ LIMIT_RE = re.compile(r"\blimit(?: updated)?:\s*(\d{1,3})%", re.I)
 PI_PERIOD_RE = re.compile(r"\bpi period(?: updated)?:\s*(\d{1,3})\s*ms", re.I)
 P_TARGET_RE = re.compile(r"\bp target updated:\s*L_x10=(-?\d+),R_x10=(-?\d+)", re.I)
 P_GAIN_RE = re.compile(r"\bp gain updated:\s*L_x10000=(\d+),R_x10000=(\d+)", re.I)
+PI_GAIN_RE = re.compile(r"\bpi gain(?: updated)?:\s*L_x100000=(\d+),R_x100000=(\d+)", re.I)
 P_STATUS_RE = re.compile(
     r"\bp status:\s*enabled=(?P<enabled>[01]);\s*"
     r"L target_x10=(?P<left_target>-?\d+),kp_x10000=(?P<left_kp>\d+),"
@@ -87,6 +88,7 @@ class RobotState:
     p_enabled: bool = False
     p_targets_rpm: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
     p_gains: dict[str, float] = field(default_factory=lambda: {"L": 0.008, "R": 0.008})
+    ki_gains: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
     p_outputs_pct: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
     pending: str | None = None
     pending_since: float = 0.0
@@ -142,6 +144,7 @@ class RobotState:
                 self.p_enabled = False
                 self.p_targets_rpm = {"L": 0.0, "R": 0.0}
                 self.p_gains = {"L": 0.008, "R": 0.008}
+                self.ki_gains = {"L": 0.0, "R": 0.0}
                 self.p_outputs_pct = {"L": 0.0, "R": 0.0}
                 self.ramp_start_effective.clear()
                 self.status = "UNKNOWN / WAITING"
@@ -170,6 +173,10 @@ class RobotState:
         if p_gain:
             self.p_gains = {"L": int(p_gain[1]) / 10000.0,
                             "R": int(p_gain[2]) / 10000.0}
+        pi_gain = PI_GAIN_RE.search(line)
+        if pi_gain:
+            self.ki_gains = {"L": int(pi_gain[1]) / 100000.0,
+                             "R": int(pi_gain[2]) / 100000.0}
         p_status = P_STATUS_RE.search(line)
         if p_status:
             self.p_enabled = p_status["enabled"] == "1"
@@ -210,6 +217,25 @@ class RobotState:
             self.mode = "stop"
             self.pending = None
             self.status = "SAFETY STOP"
+
+        if self.connected:
+            route_line = line.lower()
+            if ("route square started:" in route_line or
+                    "route square: forward side" in route_line or
+                    "route status: square forward" in route_line):
+                self.mode = "forward"
+                self.status = "LIVE"
+            elif ("route square: rotate right" in route_line or
+                  "route status: square rotate right" in route_line):
+                self.mode = "rotate right"
+                self.status = "LIVE"
+            elif ("route square: side" in route_line or
+                  "route square: turn complete" in route_line or
+                  "route status: square stop" in route_line or
+                  "route stopped by command" in route_line or
+                  "route square error;" in route_line):
+                self.mode = "stop"
+                self.status = "LIVE"
 
         ack = ACK_RE.search(line)
         if ack and self.connected:

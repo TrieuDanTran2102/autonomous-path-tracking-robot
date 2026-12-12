@@ -1,9 +1,9 @@
 # STM32 Rear Wheel Encoder Monitor (`com_gui.py`)
 
-Ứng dụng desktop đọc log UART từ STM32, vẽ **tốc độ thời gian thực** của 2 encoder bánh sau
+Ứng dụng desktop đọc log UART qua USB-to-UART (ví dụ CH340) từ STM32, vẽ **tốc độ thời gian thực** của 2 encoder bánh sau
 **RL (REAR_LEFT)** và **RR (REAR_RIGHT)**, và hiển thị mô phỏng chuyển động robot 4 bánh.
 FL/FR không có encoder; chuyển động của chúng chỉ là ước lượng từ duty và lệnh đã được firmware xác nhận.
-Duty mặc định khi khởi động: FL 96%, FR 100%, RL 96%, RR 100%.
+Duty vòng hở mặc định khi khởi động: FL, FR, RL, RR đều 84%, khớp firmware. FL/FR không có encoder để xác nhận RPM riêng. Vòng PI dùng 84% tại khoảng 83 RPM làm một điểm feedforward đo được khi chạy tiến; các tốc độ khác chưa hiệu chuẩn.
 
 ## 1. Cài đặt
 
@@ -18,24 +18,67 @@ Linux: nếu Qt báo lỗi `xcb` khi khởi động, cài thêm `sudo apt instal
 ## 2. Chạy
 
 ```bash
-python3 com_gui.py                      # đọc UART thật (mặc định COM13, 921600, 8N1)
+python3 com_gui.py                      # tự chọn CH340 nếu có, sau đó dùng COM13
 python3 com_gui.py --demo               # stop → forward → turn left → turn right → rotate left → rotate right → reverse → stop
-python3 com_gui.py --port /dev/ttyUSB0 --baud 921600
+python3 com_gui.py --port COM13 --baud 921600  # chọn cổng và tốc độ thủ công
 ```
 
 Tham số: `--demo`, `--port`, `--baud` (đều tùy chọn).
 
+### Khởi động demo vòng vuông trên STM32
+
+Sau khi build và nạp firmware có lệnh `route square`, đóng GUI để nhả COM13. Đặt BOOT0 = 0,
+reset bo, rồi chạy trong `stm32_cube_test/`:
+
+```powershell
+python software_read_encoder/square_route_uart.py --port COM13 --turn-ms 1000
+python software_read_encoder/square_route_uart.py --port COM13 --status
+python software_read_encoder/square_route_uart.py --port COM13 --stop
+```
+
+Script gửi lệnh UART ở **921600, 8N1** và đóng cổng sau khi STM32 xác nhận. STM32 tự lặp
+bốn cạnh, mỗi cạnh đi thẳng 10 giây; dừng 0,5 giây, quay phải tại chỗ theo `--turn-ms`,
+rồi dừng 0,5 giây trước cạnh tiếp. Sau cạnh thứ tư có thêm cú quay phải để bắt đầu vòng mới.
+Route chạy tiếp khi đóng script/GUI, cho tới khi tắt nguồn, gửi `--stop`/`stop`, hoặc có lỗi
+motor. Có thể mở lại GUI sau khi script kết thúc; các lệnh đọc trạng thái không hủy route.
+Để rút CH340 mà route tiếp tục, STM32 và driver phải còn nguồn riêng và GND chung với nhau.
+Firmware mới kéo lên nội chân PA10/RX để tránh nhận byte lạ khi dây TX của CH340 bị rút;
+`route status` sau khi dừng hiển thị `last=` để giúp xác định lý do. Thử với bánh nhấc khỏi
+sàn trước khi chạy trên sàn.
+
+Script kiểm tra `route status` trước khi gửi lệnh chạy. Nếu báo **No bytes received**, COM đã
+mở nhưng không nhận log từ STM32: kiểm tra BOOT0 = 0, reset, firmware đang chạy, baud
+921600/8N1, GND chung và dây **PA9/TX → RX của CH340**. Nếu có log nhưng hiện
+`unknown command: route square ...`, cần nạp lại firmware mới. Không coi việc gửi `route stop`
+là đã dừng an toàn khi không có xác nhận; nếu xe đang chuyển động và mất UART hai chiều,
+hãy ngắt nguồn motor bằng công tắc tại chỗ.
+
+Nếu nhận được log encoder nhưng `route status` lúc trả lời lúc không, chạy phép thử chỉ đọc:
+
+```powershell
+python software_read_encoder/square_route_uart.py --port COM13 --probe
+```
+
+Script hỏi `route status` ba lần và gửi `help`, rồi in số phản hồi. Trong dòng `auto route:`
+của `help` phải có `route square <turn_ms>`; nếu thiếu, bo vẫn chạy firmware cũ. Nếu thiếu
+phản hồi dù log encoder vẫn tới, kiểm tra chiều **TX của CH340 → PA10/RX của STM32** và
+GND chung trước khi thử cho xe chạy tự động.
+
+`--turn-ms 1000` là **giá trị thử, chưa xác nhận 90°**. Route không đo vị trí/góc của xe,
+nên không thể bảo đảm đi đúng hình vuông hoặc trở về chính xác điểm đầu. Thử trình tự với
+bánh nhấc khỏi sàn và kiểm tra `--stop` trước; khi đặt xe xuống sàn, hiệu chuẩn thời gian
+quay trong không gian đủ rộng và luôn giám sát xe.
+
 ## 3. Chọn COM port
 
-1. Cắm board STM32 (hoặc USB-UART) vào máy.
+1. Đặt BOOT0 = 0, nhấn RST và nối CH340 3,3 V TTL với UART1: TX của CH340 tới PA10/RX, RX của CH340 tới PA9/TX, GND chung. Không nối chân VCC của CH340 nếu bo đã có nguồn riêng.
 2. Bấm **Refresh** để quét lại danh sách cổng. Rê chuột lên tên cổng để xem mô tả thiết bị.
 3. Chọn cổng trong ô **Port**. Danh sách này chỉ chứa các cổng đang được hệ điều hành nhận;
-   không nhập tên COM thủ công. Chọn **Baudrate** từ danh sách tốc độ chuẩn (mặc định 921600).
+   không nhập tên COM thủ công. **Baudrate** phải khớp firmware: mặc định **921600, 8N1**, không flow control.
 4. Bấm **Connect**. Muốn dừng thì bấm **Disconnect**.
 
-Cấu hình cố định: 8 data bits, parity None, 1 stop bit, không flow control.
-Khi khởi động, GUI ưu tiên tự chọn thiết bị có mô tả `USB-SERIAL CH340/CH341` hoặc VID
-`1A86` của WCH. Nếu không tìm thấy CH340, GUI dùng COM mặc định nếu có, sau đó mới chọn
+Cấu hình UART của firmware: 921600 baud, 8 data bits, parity None, 1 stop bit, không flow control.
+Khi khởi động, GUI ưu tiên CH340 nếu có, sau đó dùng COM13, cuối cùng chọn
 cổng đầu tiên. Khi người dùng đã chọn một cổng, Refresh giữ nguyên cổng đó nếu nó vẫn tồn tại.
 
 Ô **Command** có hai chế độ:
@@ -47,9 +90,9 @@ cổng đầu tiên. Khi người dùng đã chọn một cổng, Refresh giữ 
 
 | Hệ điều hành | Tên cổng thường gặp |
 |---|---|
-| Windows | `COM13` |
-| Linux | `/dev/ttyUSB0`, `/dev/ttyACM0` (cần thêm user vào nhóm `dialout`: `sudo usermod -aG dialout $USER`, rồi đăng nhập lại) |
-| macOS | `/dev/tty.usbserial-*`, `/dev/tty.usbmodem*` |
+| Windows | `COMx` do hệ điều hành cấp |
+| Linux | `/dev/ttyUSB*` (cần quyền truy cập cổng) |
+| macOS | `/dev/tty.usbserial*` |
 
 Lỗi thường gặp: *Permission denied* hoặc *Access is denied* nghĩa là cổng đang được chương trình khác dùng (Putty, STM32CubeIDE...). Đóng chương trình đó rồi kết nối lại.
 
@@ -69,7 +112,7 @@ Lỗi thường gặp: *Permission denied* hoặc *Access is denied* nghĩa là 
 - Firmware hiện gửi cùng định dạng hai channel khi chạy `start`, `start left`, `start right`
   hoặc một group. GUI vẫn đọc được log firmware cũ dạng `encoder left/right: total=..., delta=...`;
   với dạng cũ, mẫu đầu tiên dùng làm mốc và tốc độ bắt đầu cập nhật từ mẫu kế tiếp.
-- Log `command accepted: ...`, `duty updated: fl=96%` và `duties: FL=96%, FR=100%, RL=96%, RR=100%`
+- Log `command accepted: ...`, `duty updated: fl=84%` và `duties: FL=84%, FR=84%, RL=84%, RR=84%`
   đồng bộ mô hình xe và các ô duty. Dòng bị cắt hoặc ký tự rác được bỏ qua.
 
 ## 5. Ý nghĩa các chỉ số
@@ -102,7 +145,7 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
 ## 6. Đồ thị và điều khiển
 
 - **▲ Thu gọn / ▼ Mở rộng**: ẩn hoặc hiện toàn bộ vùng chọn Port/Baudrate, Command,
-  lệnh nhanh, duty, chu kỳ PI và tham số P. Hàng tiêu đề, số mẫu và trạng thái kết nối vẫn
+  lệnh nhanh, duty, chu kỳ PI và tham số PI. Hàng tiêu đề, số mẫu và trạng thái kết nối vẫn
   luôn hiển thị; các giá trị đang nhập không bị mất khi thu gọn.
 - Toàn bộ dashboard cuộn dọc bằng thanh cuộn ở mép phải hoặc con lăn chuột. Các card
   CHANNELS, đồ thị và ROBOT MOTION giữ đủ chiều cao để chữ không chồng lên nhau; kéo thanh
@@ -119,13 +162,15 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
   GUI, không gửi xuống STM32 và không xóa file CSV đã lưu trên ổ đĩa.
 - **PI period**: chọn và gửi chu kỳ cố định của bộ lập lịch điều khiển tốc độ qua lệnh UART
   `pi period <ms>`; phạm vi 10--100 ms, mặc định/khuyến nghị là **10 ms**. Khi vừa kết nối,
-  GUI tự gửi `pi period` để đồng bộ giá trị hiện có từ firmware. Chu kỳ quyết định nhịp tính P
-  cho hai phía; nó chỉ tác động đến PWM sau khi **Enable P**.
-- **P speed**: đặt target RPM và Kp riêng cho bên trái/phải. **Set P** chỉ gửi cấu hình, chưa
-  chạy xe. **Enable P** gửi cấu hình rồi bật P; **Disable P** gửi `p off`, tắt driver ngay.
-  Kp dùng đơn vị PWM chuẩn hóa/RPM, trong phạm vi 0--0.0500; giá trị khởi tạo 0.0080 chỉ để
-  bắt đầu thử. Khi P đang bật, dòng telemetry cập nhật PWM P thực tế theo từng bên và các cột
-  `*_target_pct` trong CSV phản ánh ngõ ra P sau khi đã xét `limit`.
+  GUI tự gửi `pi period` để đồng bộ giá trị hiện có từ firmware. Chu kỳ quyết định nhịp tính PI
+  cho hai phía; nó chỉ tác động đến PWM sau khi **Enable PI**.
+- **PI speed**: đặt target RPM, Kp và Ki riêng cho bên trái/phải. **Set PI** chỉ gửi cấu hình,
+  chưa chạy xe. **Enable PI** gửi cấu hình rồi bật vòng tốc độ; **Disable PI** gửi `p off`,
+  tắt driver ngay. **Read PI** đọc trạng thái `p` và `pi gain`. Kp trong phạm vi 0--0.0500
+  PWM/RPM, mặc định 0.0080 chưa hiệu chuẩn; Ki trong phạm vi 0--0.01000 PWM/(RPM·s), mặc định
+  0 nên ban đầu chỉ có feedforward và P. Khi PI bật, telemetry cập nhật PWM yêu cầu theo từng
+  bên và các cột `*_target_pct` trong CSV phản ánh ngõ ra sau khi xét `limit`. I được giới hạn
+  ở ±20% PWM và ngừng tăng theo hướng bão hòa khi đạt trần PWM.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng; khung giữ **1000 dòng gần nhất**
   và tự cuộn xuống dữ liệu mới.
 - Màu log: **INFO** xanh dương, **WARN** vàng, **ERROR/FAULT** đỏ, lệnh gửi **TX** xanh
@@ -167,7 +212,7 @@ difference_counts_s, mismatch_percent
 
 ## 8. Xử lý sự cố
 
-- Rút cáp USB khi đang chạy: ứng dụng chuyển sang **Disconnected**, hiện thông báo ở thanh trạng thái và console. Cắm lại, bấm Refresh rồi Connect.
+- Rút CH340 khi đang chạy: ứng dụng chuyển sang **Disconnected**, hiện thông báo ở thanh trạng thái và console. Cắm lại, bấm Refresh rồi Connect.
 - Cổng không tồn tại hoặc không có quyền: hiện hộp thoại báo lỗi, ứng dụng vẫn chạy bình thường.
 - Không thấy dữ liệu dù LIVE xanh ở console: kiểm tra baudrate và xem dòng log có đúng định dạng ở mục 4 không.
 

@@ -25,7 +25,12 @@
 #include "app_main.h"
 #include "debug_log.h"
 #include "system_error.h"
+#include "status.h"
 #include "uart_protocol.h"
+#include "bootloader.h"
+#include "motor_control.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "string.h"
 #include <stdio.h>
@@ -72,7 +77,7 @@ const osThreadAttr_t taskUart_attributes = {
 osThreadId_t taskMotorHandle;
 const osThreadAttr_t taskMotor_attributes = {
   .name = "taskMotor",
-  .stack_size = 128 * 4,
+  .stack_size = 1024 * 4,
   .priority = (osPriority_t) osPriorityBelowNormal,
 };
 /* Definitions for taskStatus */
@@ -100,6 +105,9 @@ const osMessageQueueAttr_t statusQueue_attributes = {
 /* USER CODE BEGIN PV */
 // uint8_t uart_rx_buffer[4];
 // uint8_t uart_tx_buffer[256];
+static volatile uint32_t motor_task_heartbeat_ms;
+static volatile uint8_t motor_task_watchdog_armed;
+static volatile uint8_t motor_task_watchdog_tripped;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -144,6 +152,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  bootloader_enter_if_requested();
 
   /* USER CODE END 1 */
 
@@ -174,13 +183,10 @@ int main(void)
   MX_I2C1_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
-  /* USART1 (PA9/PA10) is the accessible UART header used for bootloader/debug. */
   debug_log_init(&huart1);
-  // debug_log_init(&huart3);
   (void)DEBUG_LOG_INFO("boot: STM32 motor controller starting");
   app_init();
 
-  status_init();
   uart_protocol_init();
   // HAL_UART_Receive_DMA(&huart3, uart_rx_buffer, sizeof(uart_rx_buffer));
 
@@ -188,6 +194,8 @@ int main(void)
 
   /* Init scheduler */
   osKernelInitialize();
+
+  status_init();
 
   /* USER CODE BEGIN RTOS_MUTEX */
   /* add mutexes, ... */
@@ -223,7 +231,7 @@ int main(void)
   taskMotorHandle = osThreadNew(taskMotor_handle, NULL, &taskMotor_attributes);
 
   /* creation of taskStatus */
-  taskStatusHandle = osThreadNew(taskStatus_handle, NULL, &taskStatus_attributes);
+  /* status_init() creates taskStatusHandle and its queue. */
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -274,7 +282,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLM = 16;
   RCC_OscInitStruct.PLL.PLLN = 336;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -720,6 +728,30 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void robot_emergency_motor_off(void)
+{
+  /* PD5 is the shared active-high DRV8833 nSLEEP line. A direct register
+   * write also works from a fault handler without HAL or scheduler services. */
+  GPIOD->BSRR = (uint32_t)GPIO_PIN_5 << 16U;
+}
+
+void robot_motor_watchdog_tick(void)
+{
+  if (motor_task_watchdog_armed == 0U) return;
+  if ((uint32_t)(HAL_GetTick() - motor_task_heartbeat_ms) > 500U)
+    motor_task_watchdog_tripped = 1U;
+  if (motor_task_watchdog_tripped != 0U)
+    robot_emergency_motor_off();
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+  (void)xTask;
+  (void)pcTaskName;
+  robot_emergency_motor_off();
+  taskDISABLE_INTERRUPTS();
+  for (;;) { }
+}
 
 /* USER CODE END 4 */
 
@@ -752,9 +784,18 @@ static void MX_GPIO_Init(void)
 void taskMotor_handle(void *argument)
 {
   /* USER CODE BEGIN taskMotor_handle */
+  motor_task_heartbeat_ms = HAL_GetTick();
+  motor_task_watchdog_armed = 1U;
   /* Infinite loop */
   for(;;)
   {
+    app_step();
+    if (motor_task_watchdog_tripped != 0U)
+    {
+      (void)motor_control_stop_all();
+      for (;;) { osDelay(1000); }
+    }
+    motor_task_heartbeat_ms = HAL_GetTick();
     osDelay(1);
   }
   /* USER CODE END taskMotor_handle */
@@ -786,6 +827,7 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
+  robot_emergency_motor_off();
   system_error_raise(SYSTEM_ERROR_FATAL);
   __disable_irq();
   while (1)
