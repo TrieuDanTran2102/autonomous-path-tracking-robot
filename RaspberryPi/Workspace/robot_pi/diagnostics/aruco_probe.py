@@ -11,6 +11,17 @@ from robot_pi.camera.camera_service import CameraConfig, CameraFeed
 from robot_pi.vision.aruco_scan import ArucoScanner
 
 
+def _open_camera_native(config: CameraConfig):
+    """Match the camera mode used by the working camera_probe command."""
+    import cv2
+
+    capture = cv2.VideoCapture(config.device)
+    if not capture.isOpened():
+        capture.release()
+        raise RuntimeError(f"Cannot open camera {config.device}")
+    return capture
+
+
 def run_probe(feed: CameraFeed, *, seconds: float, max_frames: int | None = None,
               output: TextIO = sys.stdout, error: TextIO = sys.stderr) -> int:
     """Read each fresh preview frame once and write its detection result."""
@@ -27,7 +38,13 @@ def run_probe(feed: CameraFeed, *, seconds: float, max_frames: int | None = None
                 return 2
 
             frame = feed.latest()
-            if frame is None or frame.frame_id == last_frame_id:
+            if frame is None:
+                if frames_seen:
+                    print("CAMERA_NO_FRAME: camera stopped providing fresh frames", file=error)
+                    return 2
+                time.sleep(0.02)
+                continue
+            if frame.frame_id == last_frame_id:
                 time.sleep(0.02)
                 continue
 
@@ -63,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = CameraConfig.from_env()
-        return run_probe(CameraFeed(config), seconds=args.seconds, max_frames=args.frames)
+        feed = CameraFeed(config, opener=_open_camera_native)
+        return run_probe(feed, seconds=args.seconds, max_frames=args.frames)
     except (ImportError, AttributeError, ValueError) as exc:
         print(f"ARUCO_SETUP_ERROR: {exc}", file=sys.stderr)
         return 2
