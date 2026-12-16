@@ -47,6 +47,24 @@ Chương trình in số frame, FPS thực nhận và lưu ảnh tại
 Pi không cần màn hình hoặc Desktop. Nếu file video có nhiều node, dùng đường dẫn
 thiết bị chính xác với `--device`.
 
+## Thử nhận ID ArUco trên Pi (giai đoạn 0)
+
+Kết nối camera với Pi, để `main.py` và các chương trình camera khác dừng, rồi đặt một
+marker thuộc từ điển `DICT_4X4_50` trước camera. Chạy từ gốc repository:
+
+```bash
+export PI_CAMERA_DEVICE=0  # đổi thành đường dẫn /dev/v4l/by-id/... nếu cần
+PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.aruco_probe --seconds 10
+```
+
+Lệnh không cần `PI_API_TOKEN`, UART hay STM32. Mỗi frame mới được đọc tối đa một lần;
+terminal in `MARKER_ID=<số>` khi nhận được marker hoặc `NO_MARKER` khi frame không
+có marker. `CAMERA_ERROR` cho biết camera không mở/đọc được; `CAMERA_NO_FRAME` cho
+biết hết thời gian mà chưa có frame. Có thể dùng `--frames 1` để lấy kết quả một
+frame. Lệnh giải phóng camera khi kết thúc. Cần bản OpenCV có module `cv2.aruco`
+và `ArucoDetector` (ví dụ `opencv-contrib-python-headless`). Phép thử này chỉ
+kiểm tra ID; chưa tính pose xe hoặc đo hiệu năng camera trên Pi.
+
 ## HTTP và dashboard
 
 - `GET /v1/ping` giữ nguyên, không cần token.
