@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Protocol
 
 from robot_pi.diagnostics.bench_console import run_bench_console
 from robot_pi.camera.camera_service import CameraConfig, CameraFeed
+from robot_pi.vision.aruco_observations import ArucoObservationFeed
 from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
 from robot_pi.mission.mission_store import MissionStore, default_mission_directory
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
@@ -110,6 +112,8 @@ class CameraComponent:
 
     def __init__(self, feed: CameraFeed | None = None):
         self.feed = feed
+        self.session_id = uuid.uuid4().hex
+        self.aruco: ArucoObservationFeed | None = None
         self._config_error: str | None = None
 
     def start(self, service: PiService) -> None:
@@ -121,6 +125,8 @@ class CameraComponent:
                 log.warning("Camera configuration invalid: %s", exc)
                 return
         self.feed.start()
+        self.aruco = ArucoObservationFeed(self.feed, session_id=self.session_id)
+        self.aruco.start()
 
     def health(self) -> ComponentHealth:
         failure = self._config_error or (self.feed.failure() if self.feed else None)
@@ -137,7 +143,19 @@ class CameraComponent:
     def latest(self):
         return self.feed.latest() if self.feed else None
 
+    def aruco_latest(self) -> dict:
+        if self.aruco is not None:
+            return self.aruco.latest()
+        return {
+            "status": "WAITING_FOR_SCAN", "camera_session_id": self.session_id,
+            "frame_id": None, "capture_time_ms": None, "age_ms": None,
+            "dictionary": "DICT_4X4_50", "frame_width_px": None,
+            "frame_height_px": None, "observations": [],
+        }
+
     def stop(self) -> None:
+        if self.aruco is not None:
+            self.aruco.stop()
         if self.feed is not None:
             self.feed.stop()
 
@@ -161,6 +179,7 @@ class HttpComponent:
         self.server.command_backend = lambda command: robot_command(uart, command)
         self.server.camera_status = service.camera.status
         self.server.read_camera_frame = service.camera.latest
+        self.server.read_aruco_observations = service.camera.aruco_latest
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (

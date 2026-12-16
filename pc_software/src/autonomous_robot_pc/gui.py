@@ -22,6 +22,7 @@ from autonomous_robot_pc.camera.calibration import (
 from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.demo_camera import DemoCamera
 from autonomous_robot_pc.camera.pi_camera import PiCameraWorker
+from autonomous_robot_pc.camera.pi_aruco import PiArucoWorker
 from autonomous_robot_pc.camera.pose_filter import PoseFilterConfig
 from autonomous_robot_pc.camera.pose_stream import (
     PoseEstimator,
@@ -221,6 +222,7 @@ class RobotApp(QtWidgets.QMainWindow):
             camera_config = yaml.safe_load(stream)
         marker = camera_config["aruco"]
         self.camera_worker: PiCameraWorker | DemoCamera | None = None
+        self.aruco_worker: PiArucoWorker | None = None
         self.retiring_workers: list[PiCameraWorker] = []
         self.demo_source: DemoCamera | None = None
         self.demo_mode = False
@@ -526,6 +528,22 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_view = CameraView()
         self.camera_view.clicked.connect(self._on_preview_click)
         layout.addWidget(self.camera_view, 1)
+        self.aruco_strip = QtWidgets.QFrame()
+        self.aruco_strip.setObjectName("panel")
+        aruco_row = QtWidgets.QHBoxLayout(self.aruco_strip)
+        aruco_text = QtWidgets.QVBoxLayout()
+        self.aruco_status_label = QtWidgets.QLabel("WAITING_FOR_SCAN")
+        self.aruco_detail_label = QtWidgets.QLabel("Chưa có kết quả quét ArUco.")
+        self.aruco_detail_label.setObjectName("muted")
+        self.aruco_detail_label.setWordWrap(True)
+        aruco_text.addWidget(self.aruco_status_label)
+        aruco_text.addWidget(self.aruco_detail_label)
+        aruco_row.addLayout(aruco_text, 1)
+        self.aruco_ids_layout = QtWidgets.QHBoxLayout()
+        self.aruco_id_labels: list[QtWidgets.QLabel] = []
+        aruco_row.addLayout(self.aruco_ids_layout)
+        self.aruco_strip.hide()
+        layout.addWidget(self.aruco_strip)
         self.pose_label = QtWidgets.QLabel("POSE  —  waiting for camera")
         self.pose_label.setObjectName("value")
         self.pose_label.setWordWrap(True)
@@ -541,6 +559,58 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_log_label.setWordWrap(True)
         layout.addWidget(self.pose_log_label)
         return panel
+
+    def _show_aruco_result(self, status: str, ids: tuple[int, ...], detail: str) -> None:
+        colors = {
+            "DETECTED": "#2ecc71", "NO_MARKER": "#f5c518",
+            "WAITING_FOR_SCAN": "#68a9ff", "NO_FRESH_FRAME": "#f5c518",
+            "SCAN_ERROR": "#e5484d", "HTTP_ERROR": "#e5484d",
+        }
+        self.aruco_status_label.setText(status)
+        self.aruco_status_label.setStyleSheet(
+            f"color: {colors.get(status, COLOR_MUTED)}; font-weight: 700;"
+        )
+        self.aruco_detail_label.setText(detail)
+        while self.aruco_ids_layout.count():
+            item = self.aruco_ids_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.aruco_id_labels = []
+        for marker_id in ids:
+            chip = QtWidgets.QLabel(f"{marker_id:02d}")
+            chip.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            chip.setFixedSize(51, 39)
+            chip.setStyleSheet(
+                "background: #103328; border: 1px solid #2ecc71; border-radius: 6px; "
+                "color: #b8f4d0; font: 700 19px Consolas;"
+            )
+            self.aruco_ids_layout.addWidget(chip)
+            self.aruco_id_labels.append(chip)
+
+    def _poll_aruco(self) -> None:
+        if self.camera_source != "PI CAMERA" or self.aruco_worker is None:
+            return
+        update = self.aruco_worker.take_result()
+        if update is None:
+            return
+        result, error = update
+        if error is not None:
+            self._show_aruco_result("HTTP_ERROR", (), error)
+            return
+        if result is None:
+            return
+        messages = {
+            "DETECTED": "Marker trong kết quả quét mới nhất.",
+            "NO_MARKER": "Frame đã quét, không thấy marker.",
+            "WAITING_FOR_SCAN": "Chưa có kết quả quét đầu tiên.",
+            "NO_FRESH_FRAME": "Ảnh hoặc kết quả nhận diện đã hết hạn.",
+            "SCAN_ERROR": "Lỗi quét ArUco; danh sách ID đã được xóa.",
+        }
+        self._show_aruco_result(
+            result.status,
+            tuple(item.marker_id for item in result.observations),
+            messages[result.status],
+        )
 
     def _build_motor_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QFrame()
@@ -949,9 +1019,6 @@ class RobotApp(QtWidgets.QMainWindow):
         else:
             if self.camera_phase == "live":
                 self.camera_phase = "reconnecting"
-                now_ns = time.monotonic_ns()
-                self._record_pose(PoseSample(time.time_ns() // 1_000_000, now_ns, None,
-                                             PoseStatus.CAMERA_OFFLINE, 0.0), has_frame=False)
                 self.pose_label.setText("POSE  —  Pi camera frame unavailable")
             self.camera_view.clear_frame()
             self.camera_state.setText(
@@ -1033,9 +1100,16 @@ class RobotApp(QtWidgets.QMainWindow):
     def _start_camera_worker(self, worker: PiCameraWorker) -> None:
         self.camera_worker = worker
         self.camera_source = "PI CAMERA"
+        self.aruco_worker = PiArucoWorker(worker.host, worker.token, worker.port)
+        self.aruco_strip.show()
+        self._show_aruco_result("WAITING_FOR_SCAN", (), "Chưa có kết quả quét đầu tiên.")
+        self.pose_stream = PoseStream()
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
-        self.pose_log_label.setText("POSE LOG  /  waiting for camera")
+        self.pose_log_label.setText("POSE LOG  /  không có Pose xe từ PI CAMERA")
+        self.pose_label.setText("POSE  —  Chưa có Pose xe từ PI CAMERA")
+        self.pose_rate_label.setText("POSE STREAM  /  không có Pose xe từ PI CAMERA")
+        self.motor_pose.setText("Camera pose: not available from PI CAMERA")
         self.camera_phase = "opening"
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("CAMERA CONNECTING")
@@ -1044,6 +1118,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_button.setEnabled(False)
         self._set_status("Opening camera…")
         self.camera_worker.start()
+        self.aruco_worker.start()
 
     def start_demo(self) -> None:
         if self.camera_phase != "offline":
@@ -1087,8 +1162,15 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pending_check_world = None
         self.corner_clicks.clear()
         was_active = self.camera_phase != "offline"
+        was_demo = self.demo_mode
         worker = self.camera_worker
         self.camera_worker = None
+        aruco_worker = self.aruco_worker
+        self.aruco_worker = None
+        if aruco_worker is not None:
+            aruco_worker.stop()
+        self._show_aruco_result("WAITING_FOR_SCAN", (), "Chưa có kết quả quét ArUco.")
+        self.aruco_strip.hide()
         if worker is not None:
             worker.stop()
             if isinstance(worker, PiCameraWorker) and worker.is_alive():
@@ -1114,7 +1196,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
         self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
-        if was_active:
+        if was_active and was_demo:
             now_ns = time.monotonic_ns()
             self._record_pose(
                 PoseSample(
@@ -1140,17 +1222,19 @@ class RobotApp(QtWidgets.QMainWindow):
         worker = self.camera_worker
         if worker is None:
             return
+        self._poll_aruco()
         for event, detail in worker.take_events():
             if event == "opened":
                 self.camera_phase = "live"
                 self.camera_last_frame_at = time.monotonic()
-                self.pose_estimator.start_tracking(time.monotonic_ns())
-                self._start_pose_log()
+                if self.demo_mode:
+                    self.pose_estimator.start_tracking(time.monotonic_ns())
+                    self._start_pose_log()
                 self.camera_state.setText("DEMO LIVE" if self.demo_mode else "PI CAMERA LIVE")
                 self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
                 self._set_status(
                     "Demo live. Hide marker or inject a jump to test pose states."
-                    if self.demo_mode else "Camera open. Looking for vehicle marker."
+                    if self.demo_mode else "Camera open. Reading ArUco observations from Pi."
                 )
             elif event == "error":
                 self.close_camera()
@@ -1174,7 +1258,6 @@ class RobotApp(QtWidgets.QMainWindow):
         if frame is not None:
             if self.camera_source == "PI CAMERA" and self.camera_phase == "reconnecting":
                 self.camera_phase = "live"
-                self.pose_estimator.start_tracking(frame.monotonic_ns)
                 self._on_pi_camera_state(True)
             self.camera_last_frame_at = time.monotonic()
             self._update_frame(frame)
@@ -1184,7 +1267,7 @@ class RobotApp(QtWidgets.QMainWindow):
             else:
                 self.close_camera()
                 self._set_status("Camera stopped sending frames. Check the connection.")
-        if self.camera_phase == "live":
+        if self.camera_phase == "live" and self.demo_mode:
             lost = self.pose_estimator.poll_timeout(
                 time.monotonic_ns(), time.time_ns() // 1_000_000
             )
@@ -1196,6 +1279,11 @@ class RobotApp(QtWidgets.QMainWindow):
             self._refresh_pose_metrics()
 
     def _update_frame(self, captured: CapturedFrame) -> None:
+        if self.camera_source == "PI CAMERA":
+            frame = captured.image
+            self._draw_waypoints(frame)
+            self.camera_view.set_frame(frame)
+            return
         try:
             estimate = self.pose_estimator.estimate(captured)
         except (ValueError, cv2.error) as exc:

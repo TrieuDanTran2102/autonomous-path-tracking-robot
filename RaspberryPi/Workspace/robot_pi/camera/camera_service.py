@@ -17,9 +17,9 @@ CAMERA_MAX_FRAME_AGE_MS = 1500
 @dataclass(frozen=True)
 class CameraConfig:
     device: int | str = 0
-    width_px: int = 1280
-    height_px: int = 720
-    fps: int = 15
+    width_px: int | None = None
+    height_px: int | None = None
+    fps: int | None = None
     preview_fps: int = 10
     jpeg_quality: int = 75
     retry_seconds: float = 2.0
@@ -30,13 +30,15 @@ class CameraConfig:
         device = int(device_text) if device_text.isdecimal() else device_text
         config = cls(
             device=device,
-            width_px=int(os.environ.get("PI_CAMERA_WIDTH", "1280")),
-            height_px=int(os.environ.get("PI_CAMERA_HEIGHT", "720")),
-            fps=int(os.environ.get("PI_CAMERA_FPS", "15")),
+            width_px=int(os.environ["PI_CAMERA_WIDTH"]) if "PI_CAMERA_WIDTH" in os.environ else None,
+            height_px=int(os.environ["PI_CAMERA_HEIGHT"]) if "PI_CAMERA_HEIGHT" in os.environ else None,
+            fps=int(os.environ["PI_CAMERA_FPS"]) if "PI_CAMERA_FPS" in os.environ else None,
             preview_fps=int(os.environ.get("PI_CAMERA_PREVIEW_FPS", "10")),
         )
-        if (not config.device and config.device != 0 or config.width_px < 1
-                or config.height_px < 1 or config.fps < 1 or config.preview_fps < 1):
+        if (not config.device and config.device != 0
+                or any(value is not None and value < 1 for value in (
+                    config.width_px, config.height_px, config.fps
+                )) or config.preview_fps < 1):
             raise ValueError("Invalid PI_CAMERA_* configuration")
         return config
 
@@ -57,9 +59,12 @@ def _open_camera(config: CameraConfig):
     if not capture.isOpened():
         capture.release()
         raise RuntimeError(f"Cannot open camera {config.device}")
-    capture.set(cv2.CAP_PROP_FRAME_WIDTH, config.width_px)
-    capture.set(cv2.CAP_PROP_FRAME_HEIGHT, config.height_px)
-    capture.set(cv2.CAP_PROP_FPS, config.fps)
+    if config.width_px is not None:
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, config.width_px)
+    if config.height_px is not None:
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, config.height_px)
+    if config.fps is not None:
+        capture.set(cv2.CAP_PROP_FPS, config.fps)
     return capture
 
 

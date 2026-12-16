@@ -11,10 +11,7 @@ Trong terminal của Pi, từ gốc repository:
 ```bash
 export PI_API_TOKEN='your-private-token'
 export PI_CAMERA_DEVICE='0'             # hoặc /dev/v4l/by-id/<tên camera>
-export PI_CAMERA_WIDTH=1280
-export PI_CAMERA_HEIGHT=720
-export PI_CAMERA_FPS=15
-export PI_CAMERA_PREVIEW_FPS=10
+# Chỉ đặt PI_CAMERA_WIDTH/HEIGHT/FPS khi chế độ đó đã chạy được với camera thật.
 python3 RaspberryPi/Workspace/main.py
 ```
 
@@ -27,10 +24,11 @@ nano ~/.config/robot-pi/main.env
 python3 RaspberryPi/Workspace/main.py
 ```
 
-File `main.env` chỉ nhận `PI_API_TOKEN` và `PI_CAMERA_DEVICE`. Bốn thông số
-`PI_CAMERA_WIDTH`, `PI_CAMERA_HEIGHT`, `PI_CAMERA_FPS`, `PI_CAMERA_PREVIEW_FPS`
-có mặc định lần lượt là 1280, 720, 15, 10; dùng `export` nếu cần đổi cho một
-lần chạy. Biến môi trường đã đặt trong terminal được ưu tiên hơn file.
+File `main.env` chỉ nhận `PI_API_TOKEN` và `PI_CAMERA_DEVICE`. Khi không đặt
+`PI_CAMERA_WIDTH`, `PI_CAMERA_HEIGHT` và `PI_CAMERA_FPS`, service dùng chế độ
+native của camera. Có thể `export` từng giá trị đã thử thành công. Nhịp công bố
+JPEG/ArUco `PI_CAMERA_PREVIEW_FPS` mặc định là 10. Biến môi trường đã đặt trong
+terminal được ưu tiên hơn file.
 
 Cần `cv2` trên Pi. Không chạy đồng thời `camera_probe.py`, service `robot-pi` cũ,
 hoặc ứng dụng khác đang sở hữu cùng USB camera. Đường dẫn `/dev/v4l/by-id/` giúp
@@ -77,10 +75,9 @@ frame. Lệnh giải phóng camera khi kết thúc. Cần bản OpenCV có modul
 và `ArucoDetector` (ví dụ `opencv-contrib-python-headless`). Phép thử này chỉ
 kiểm tra ID; chưa tính pose xe hoặc đo hiệu năng camera trên Pi.
 
-Lệnh ArUco giai đoạn 0 mở camera ở chế độ mặc định của thiết bị, giống
-`camera_probe.py`. Nó dùng `PI_CAMERA_DEVICE`, nhưng không áp dụng các yêu cầu
-`PI_CAMERA_WIDTH`, `PI_CAMERA_HEIGHT` và `PI_CAMERA_FPS` của service chính:
-đặt chế độ không phù hợp có thể khiến camera mở được nhưng đọc frame thất bại.
+Lệnh ArUco giai đoạn 0 và service chính đều dùng chế độ mặc định của thiết bị
+khi không có ghi đè. Lệnh probe không áp dụng các biến ghi đè độ phân giải/FPS;
+service chính chỉ áp dụng khi bạn chủ động đặt chúng.
 
 ## HTTP và dashboard
 
@@ -91,6 +88,11 @@ Lệnh ArUco giai đoạn 0 mở camera ở chế độ mặc định của thi�
 - `GET /v1/camera/frame` cần Bearer token; trả JPEG cùng các header
   `X-Frame-Id`, `X-Frame-Age-Ms`, `X-Capture-Time-Ms`. Trả `204` body rỗng khi
   chưa có frame mới. Các route xác thực trả `401` khi token sai.
+- `GET /v1/camera/aruco` cần Bearer token; trả JSON về quan sát marker Pi đã
+  quét, gồm `status`, ID và bốn góc pixel, frame, phiên camera, thời điểm nguồn
+  và `age_ms`. GET chỉ đọc kết quả, Pi vẫn quét khi không có PC kết nối.
+  `NO_MARKER` nghĩa là đã quét frame nhưng không thấy marker; `WAITING_FOR_SCAN`,
+  `NO_FRESH_FRAME`, `SCAN_ERROR` không giữ ID cũ như đang nhìn thấy.
 
 ```bash
 curl http://PI_IP:8000/v1/ping
@@ -98,15 +100,15 @@ curl -H "Authorization: Bearer $PI_API_TOKEN" http://PI_IP:8000/v1/status
 curl -H "Authorization: Bearer $PI_API_TOKEN" \
   -o /tmp/pi_camera_frame.jpg \
   http://PI_IP:8000/v1/camera/frame
+curl -H "Authorization: Bearer $PI_API_TOKEN" http://PI_IP:8000/v1/camera/aruco
 ```
 
-Trên dashboard chế độ thường, nhập IP Pi và token, bấm **Test connection**, rồi
-**Open PI CAMERA**. Dashboard không mở USB camera trực tiếp trên PC. Ảnh Pi
-hiện vẫn đi qua bộ xử lý pose trên PC. Dashboard lưu hiệu chuẩn PI CAMERA riêng
-tại `config/camera_homography_pi.npy` (hoặc `calibration.pi_homography_file`
-trong `config/camera.yaml`); cần hiệu chuẩn lại sau khi đặt camera trên Pi hoặc
-đổi kích thước ảnh. Bước chuyển xử lý pose/AI sang Pi sẽ dùng chính frame
-từ `CameraFeed`, không mở thiết bị thêm một lần.
+Trên dashboard, nhập IP Pi và token, bấm **Test connection**, rồi **Open PI CAMERA**.
+Dashboard không mở USB camera trực tiếp trên PC. Dải gọn dưới preview hiện các
+ID Pi vừa nhận diện, chưa phải pose xe. Pipeline pose từ camera trên cao của PC
+chỉ còn dùng trong demo. Các thao tác hiệu chuẩn và waypoint hiện có chưa được
+chuyển sang mô hình camera gắn trên xe; không dùng waypoint tạo từ ảnh Pi để
+chạy mission trong phép thử giai đoạn 0.
 
 ## Kiểm tra không có phần cứng
 

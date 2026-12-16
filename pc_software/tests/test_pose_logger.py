@@ -41,7 +41,7 @@ def test_pose_csv_contains_invalid_frames_and_summary_excludes_timer_events(tmp_
     assert summary.valid_hz == 0.5
 
 
-def test_gui_logs_real_camera_frames_and_shows_csv_summary(monkeypatch, tmp_path) -> None:
+def test_pi_camera_does_not_log_observations_as_robot_pose(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = RobotApp(Path(__file__).resolve().parents[2] / "config")
@@ -66,11 +66,10 @@ def test_gui_logs_real_camera_frames_and_shows_csv_summary(monkeypatch, tmp_path
 
     try:
         window.camera_worker = FakeCamera()
+        window.camera_source = "PI CAMERA"
         window.camera_phase = "opening"
         window._poll_camera()
-        assert window.pose_logger is not None
-        log_path = window.pose_logger.path
-        assert log_path.name.startswith("pose_real_")
+        assert window.pose_logger is None
 
         now_ns = time.monotonic_ns()
         frame = CapturedFrame(
@@ -79,14 +78,11 @@ def test_gui_logs_real_camera_frames_and_shows_csv_summary(monkeypatch, tmp_path
             now_ns,
         )
         window._update_frame(frame)
-        assert window.pose_stream.latest().status is PoseStatus.MARKER_MISSING
+        assert window.pose_stream.latest() is None
+        window._on_pi_camera_state(False)
+        assert window.pose_stream.latest() is None
         window.close_camera()
-        assert "RUN SUMMARY" in window.pose_log_label.text()
-        assert "0/1 valid" in window.pose_log_label.text()
-        with log_path.open(newline="", encoding="utf-8") as stream:
-            rows = list(csv.DictReader(stream))
-        assert [row["status"] for row in rows] == ["MARKER_MISSING", "CAMERA_OFFLINE"]
-        assert [row["has_frame"] for row in rows] == ["1", "0"]
+        assert list(tmp_path.glob("pose_real_*.csv")) == []
     finally:
         window.close()
         app.processEvents()

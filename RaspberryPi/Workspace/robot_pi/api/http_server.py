@@ -21,11 +21,13 @@ class Handler(BaseHTTPRequestHandler):
         self.request.settimeout(5)
         super().setup()
 
-    def _send(self, code: int, obj: dict) -> None:
+    def _send(self, code: int, obj: dict, *, no_store: bool = False) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -84,6 +86,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Capture-Time-Ms", str(frame.capture_time_ms))
             self.end_headers()
             self.wfile.write(frame.jpeg)
+        elif self.path == "/v1/camera/aruco":
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            self._send(200, self.server.read_aruco_observations(), no_store=True)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -190,7 +196,7 @@ class PiHttpServer(ThreadingHTTPServer):
                  read_command_result=None, simulated=False,
                  camera_status=lambda: {"online": False, "frame_id": None,
                                         "frame_age_ms": None},
-                 read_camera_frame=lambda: None):
+                 read_camera_frame=lambda: None, read_aruco_observations=lambda: {}):
         self.token = token
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
@@ -200,6 +206,7 @@ class PiHttpServer(ThreadingHTTPServer):
         self.simulated = simulated
         self.camera_status = camera_status
         self.read_camera_frame = read_camera_frame
+        self.read_aruco_observations = read_aruco_observations
         super().__init__(address, Handler)
 
 

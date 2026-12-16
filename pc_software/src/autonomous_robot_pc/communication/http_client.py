@@ -27,7 +27,9 @@ from autonomous_robot_pc.models import (
 COMMANDS_ROUTE = "/v1/commands"
 MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
 CAMERA_FRAME_ROUTE = "/v1/camera/frame"
+ARUCO_OBSERVATIONS_ROUTE = "/v1/camera/aruco"
 MAX_CAMERA_JPEG_BYTES = 8_000_000
+MAX_ARUCO_AGE_MS = 1500
 ROBOT_COMMANDS = ("ARM", "START", "STOP")
 DEMO_PI_TOKEN = "abc123"
 
@@ -68,6 +70,24 @@ class CameraFrameReply:
     age_ms: int
     capture_time_ms: int
     jpeg: bytes
+
+
+@dataclass(frozen=True)
+class ArucoObservation:
+    marker_id: int
+    corners_px: tuple[tuple[float, float], ...]
+
+
+@dataclass(frozen=True)
+class ArucoObservationReply:
+    status: str
+    camera_session_id: str
+    frame_id: int | None
+    capture_time_ms: int | None
+    age_ms: int | None
+    frame_width_px: int | None
+    frame_height_px: int | None
+    observations: tuple[ArucoObservation, ...]
 
 
 def _finite_number(value: object) -> float | None:
@@ -276,6 +296,66 @@ class PiHttpClient:
             raise PiError("unreachable", "Camera frame download failed") from exc
         finally:
             response.close()
+
+    def read_aruco_observations(self) -> ArucoObservationReply:
+        """Read Pi's latest completed marker observations, never robot pose."""
+        reply = self._call("GET", ARUCO_OBSERVATIONS_ROUTE, timeout=(0.35, 0.65))
+        data = reply.data
+        status = data.get("status")
+        session_id = data.get("camera_session_id")
+        frame_id = data.get("frame_id")
+        capture_time_ms = data.get("capture_time_ms")
+        age_ms = data.get("age_ms")
+        width = data.get("frame_width_px")
+        height = data.get("frame_height_px")
+        raw_observations = data.get("observations")
+        if (not isinstance(status, str) or status not in {
+                "DETECTED", "NO_MARKER", "WAITING_FOR_SCAN", "NO_FRESH_FRAME", "SCAN_ERROR"
+            }
+                or not isinstance(session_id, str) or not session_id
+                or data.get("dictionary") != "DICT_4X4_50"
+                or type(frame_id) not in (int, type(None))
+                or frame_id is not None and frame_id < 1
+                or type(capture_time_ms) not in (int, type(None))
+                or capture_time_ms is not None and capture_time_ms < 0
+                or type(age_ms) not in (int, type(None))
+                or age_ms is not None and age_ms < 0
+                or type(width) not in (int, type(None))
+                or width is not None and width < 1
+                or type(height) not in (int, type(None))
+                or height is not None and height < 1
+                or not isinstance(raw_observations, list)):
+            raise PiError("bad_response", "Invalid ArUco metadata")
+        observations = []
+        for item in raw_observations:
+            if not isinstance(item, dict) or type(item.get("id")) is not int or not 0 <= item["id"] < 50:
+                raise PiError("bad_response", "Invalid ArUco ID")
+            corners = item.get("corners_px")
+            if not isinstance(corners, list) or len(corners) != 4:
+                raise PiError("bad_response", "Invalid ArUco corners")
+            points = []
+            for corner in corners:
+                if not isinstance(corner, list) or len(corner) != 2:
+                    raise PiError("bad_response", "Invalid ArUco corner")
+                x, y = (_finite_number(value) for value in corner)
+                if x is None or y is None:
+                    raise PiError("bad_response", "Invalid ArUco corner coordinate")
+                points.append((x, y))
+            observations.append(ArucoObservation(item["id"], tuple(points)))
+        if (status == "DETECTED" and not observations or status != "DETECTED" and observations
+                or status in ("DETECTED", "NO_MARKER") and (
+                    frame_id is None or capture_time_ms is None or age_ms is None
+                    or width is None or height is None
+                )):
+            raise PiError("bad_response", "Inconsistent ArUco observation status")
+        effective_age_ms = None if age_ms is None else age_ms + math.ceil(reply.latency_ms)
+        if effective_age_ms is not None and effective_age_ms >= MAX_ARUCO_AGE_MS:
+            status = "NO_FRESH_FRAME"
+            observations = []
+        return ArucoObservationReply(
+            status, session_id, frame_id, capture_time_ms,
+            effective_age_ms, width, height, tuple(observations),
+        )
 
     def send_mission(self, waypoints: list[Waypoint]) -> PiReply:
         body = json.dumps(
