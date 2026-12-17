@@ -81,6 +81,7 @@ def test_pi_camera_does_not_log_observations_as_robot_pose(monkeypatch, tmp_path
         assert window.pose_stream.latest() is None
         window._on_pi_camera_state(False)
         assert window.pose_stream.latest() is None
+        assert "Chưa có Pose xe" in window.pose_label.text()
         window.close_camera()
         assert list(tmp_path.glob("pose_real_*.csv")) == []
     finally:

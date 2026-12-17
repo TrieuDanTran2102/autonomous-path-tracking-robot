@@ -273,6 +273,30 @@ def test_dashboard_shows_pi_ids_in_compact_strip_without_pc_pose(monkeypatch):
                 break
             time.sleep(0.01)
         assert window.aruco_id_labels == []
+        for unavailable in ("NO_FRESH_FRAME", "SCAN_ERROR"):
+            current_result[0] = ArucoObservationReply(
+                "DETECTED", "session-b", 4, 123459, 20, 60, 40,
+                (ArucoObservation(17, corners),),
+            )
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if [item.text() for item in window.aruco_id_labels] == ["17"]:
+                    break
+                time.sleep(0.01)
+            assert [item.text() for item in window.aruco_id_labels] == ["17"]
+            current_result[0] = ArucoObservationReply(
+                unavailable, "session-b", 4, 123459,
+                1600 if unavailable == "NO_FRESH_FRAME" else 20, 60, 40, (),
+            )
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if window.aruco_status_label.text() == unavailable:
+                    break
+                time.sleep(0.01)
+            assert window.aruco_status_label.text() == unavailable
+            assert window.aruco_id_labels == []
         current_result[0] = PiError("bad_response", "HTTP 404")
         deadline = time.monotonic() + 1
         while time.monotonic() < deadline:

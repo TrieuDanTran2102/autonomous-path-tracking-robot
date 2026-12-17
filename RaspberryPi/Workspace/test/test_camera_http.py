@@ -154,6 +154,10 @@ class CameraHttpTest(unittest.TestCase):
                 self.assertEqual((data["frame_width_px"], data["frame_height_px"]), (320, 240))
                 self.assertEqual(data["frame_id"], 1)
                 self.assertIsInstance(data["camera_session_id"], str)
+                _, _, repeated_body = self.request(server.server_port, "/v1/camera/aruco", "secret")
+                repeated = json.loads(repeated_body)
+                self.assertEqual(repeated["frame_id"], 1)
+                self.assertEqual(repeated["observations"], data["observations"])
                 capture.frames.put(np.full((240, 320, 3), 255, dtype=np.uint8))
                 deadline = time.monotonic() + 1
                 while time.monotonic() < deadline:
@@ -165,6 +169,22 @@ class CameraHttpTest(unittest.TestCase):
                 self.assertEqual(data["status"], "NO_MARKER")
                 self.assertEqual(data["observations"], [])
                 self.assertEqual(data["frame_id"], 2)
+                duplicated = np.full((240, 320, 3), 255, dtype=np.uint8)
+                small = cv2.aruco.generateImageMarker(
+                    cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 80
+                )
+                tile = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
+                duplicated[45:125, 35:115] = tile
+                duplicated[45:125, 195:275] = tile
+                capture.frames.put(duplicated)
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    _, _, body = self.request(server.server_port, "/v1/camera/aruco", "secret")
+                    data = json.loads(body)
+                    if data["frame_id"] == 3 and data["status"] == "DETECTED":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(sorted(item["id"] for item in data["observations"]), [7, 7])
             finally:
                 server.shutdown()
                 thread.join(timeout=1)

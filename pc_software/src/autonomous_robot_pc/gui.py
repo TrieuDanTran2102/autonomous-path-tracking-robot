@@ -1019,7 +1019,7 @@ class RobotApp(QtWidgets.QMainWindow):
         else:
             if self.camera_phase == "live":
                 self.camera_phase = "reconnecting"
-                self.pose_label.setText("POSE  —  Pi camera frame unavailable")
+                self.pose_label.setText("POSE  —  Chưa có Pose xe (Pi camera frame unavailable)")
             self.camera_view.clear_frame()
             self.camera_state.setText(
                 "PI CAMERA UNAVAILABLE" if connected is None else "PI CAMERA OFFLINE"
