@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Mã nguồn Pi Workspace",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/pi.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "entry",
+      "type": "backend",
+      "label": "main.py",
+      "sublabel": "Token và vòng đời",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/main.py",
+          "line": 24,
+          "end_line": 34
+        }
+      ]
+    },
+    {
+      "id": "service",
+      "type": "backend",
+      "label": "PiService",
+      "sublabel": "Ghép các component",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 236,
+          "end_line": 257
+        }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "HTTP server",
+      "sublabel": "API cổng 8000",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 163,
+          "end_line": 193
+        }
+      ]
+    },
+    {
+      "id": "camera",
+      "type": "backend",
+      "label": "CameraFeed",
+      "sublabel": "USB camera → JPEG",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/camera/camera_service.py",
+          "line": 80,
+          "end_line": 102
+        }
+      ]
+    },
+    {
+      "id": "aruco",
+      "type": "backend",
+      "label": "ArucoObservationFeed",
+      "sublabel": "ID từ frame",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 119,
+          "end_line": 149
+        }
+      ]
+    },
+    {
+      "id": "mission",
+      "type": "database",
+      "label": "MissionStore",
+      "sublabel": "Lưu JSON theo hash",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/mission/mission_store.py",
+          "line": 33,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "uart",
+      "type": "backend",
+      "label": "UartProtocol",
+      "sublabel": "TX/RX và heartbeat",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 52,
+          "end_line": 99
+        }
+      ]
+    },
+    {
+      "id": "stm",
+      "type": "external",
+      "label": "STM32",
+      "sublabel": "Thiết bị UART",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 55,
+          "end_line": 68
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "entry",
+      "to": "service",
+      "label": "start → wait → stop",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/main.py",
+          "line": 28,
+          "end_line": 34
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "service",
+      "to": "http",
+      "label": "Khởi động API",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 249,
+          "end_line": 257
+        }
+      ]
+    },
+    {
+      "from": "service",
+      "to": "camera",
+      "label": "Mở camera",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 108,
+          "end_line": 129
+        }
+      ]
+    },
+    {
+      "from": "camera",
+      "to": "aruco",
+      "label": "Frame để quét",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 119,
+          "end_line": 129
+        }
+      ]
+    },
+    {
+      "from": "service",
+      "to": "uart",
+      "label": "Mở UART",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 84,
+          "end_line": 104
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "camera",
+      "label": "GET JPEG",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 69,
+          "end_line": 88
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "aruco",
+      "label": "GET ArUco",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 89,
+          "end_line": 92
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "mission",
+      "label": "POST mission",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 136,
+          "end_line": 155
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "uart",
+      "label": "STOP; ARM/START từ chối",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 36,
+          "end_line": 49
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "uart",
+      "to": "stm",
+      "label": "Gửi frame; nhận status",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 188,
+          "end_line": 229
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Ranh giới lệnh",
+      "items": [
+        "Mission đã lưu chưa tự chạy trên STM32.",
+        "ARM và START trả lỗi; STOP có đường yêu cầu qua UART."
+      ]
+    }
+  ]
+}

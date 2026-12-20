@@ -1,0 +1,301 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Bản đồ mã nguồn robot",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/overview.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "pc_ui",
+      "type": "frontend",
+      "label": "PC dashboard",
+      "sublabel": "GUI và waypoint",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 213,
+          "end_line": 274
+        }
+      ],
+      "href": "pc.architecture.html"
+    },
+    {
+      "id": "pc_http",
+      "type": "backend",
+      "label": "PC HTTP client",
+      "sublabel": "Gọi API Pi",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
+          "line": 116,
+          "end_line": 160
+        }
+      ],
+      "href": "interfaces.architecture.html"
+    },
+    {
+      "id": "pi_http",
+      "type": "backend",
+      "label": "Pi HTTP API",
+      "sublabel": "Camera, mission, lệnh",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 58,
+          "end_line": 117
+        }
+      ],
+      "href": "pi.architecture.html"
+    },
+    {
+      "id": "pi_camera",
+      "type": "backend",
+      "label": "Pi camera",
+      "sublabel": "JPEG và ArUco",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 108,
+          "end_line": 150
+        }
+      ]
+    },
+    {
+      "id": "pi_mission",
+      "type": "database",
+      "label": "Mission files",
+      "sublabel": "Lưu waypoint theo hash",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/mission/mission_store.py",
+          "line": 33,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "pi_uart",
+      "type": "backend",
+      "label": "Pi UART",
+      "sublabel": "Frame và heartbeat",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 52,
+          "end_line": 99
+        }
+      ]
+    },
+    {
+      "id": "stm_uart",
+      "type": "backend",
+      "label": "STM32 UART",
+      "sublabel": "ACK và lọc lệnh",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 142,
+          "end_line": 188
+        }
+      ],
+      "href": "stm32.architecture.html"
+    },
+    {
+      "id": "stm_motor",
+      "type": "backend",
+      "label": "Motor task",
+      "sublabel": "STOP và hàng lệnh",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 165,
+          "end_line": 235
+        }
+      ]
+    },
+    {
+      "id": "stm_status",
+      "type": "backend",
+      "label": "Status task",
+      "sublabel": "ACK và RPM",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/status.c",
+          "line": 119,
+          "end_line": 175
+        }
+      ]
+    },
+    {
+      "id": "motor_hw",
+      "type": "external",
+      "label": "Motor hardware",
+      "sublabel": "PWM bốn bánh",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_control.c",
+          "line": 39,
+          "end_line": 81
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "pc_ui",
+      "to": "pc_http",
+      "label": "Yêu cầu và telemetry",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 271,
+          "end_line": 293
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "pc_http",
+      "to": "pi_http",
+      "label": "HTTP + Bearer token",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
+          "line": 160,
+          "end_line": 190
+        }
+      ],
+      "variant": "security"
+    },
+    {
+      "from": "pi_http",
+      "to": "pi_camera",
+      "label": "Đọc ảnh và ArUco",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 69,
+          "end_line": 92
+        }
+      ]
+    },
+    {
+      "from": "pi_http",
+      "to": "pi_mission",
+      "label": "POST mission",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 147,
+          "end_line": 155
+        }
+      ]
+    },
+    {
+      "from": "pi_http",
+      "to": "pi_uart",
+      "label": "STOP; ARM/START bị chặn",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 36,
+          "end_line": 49
+        }
+      ]
+    },
+    {
+      "from": "pi_uart",
+      "to": "stm_uart",
+      "label": "UART frame",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 188,
+          "end_line": 211
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "stm_uart",
+      "to": "stm_motor",
+      "label": "Lệnh hợp lệ",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 165,
+          "end_line": 186
+        }
+      ]
+    },
+    {
+      "from": "stm_motor",
+      "to": "motor_hw",
+      "label": "Điều khiển / dừng",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 84,
+          "end_line": 125
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "stm_motor",
+      "to": "stm_status",
+      "label": "ACK motor",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 120,
+          "end_line": 125
+        }
+      ]
+    },
+    {
+      "from": "stm_status",
+      "to": "pi_uart",
+      "label": "Status UART",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 213,
+          "end_line": 229
+        }
+      ]
+    },
+    {
+      "from": "pi_uart",
+      "to": "pi_http",
+      "label": "Trạng thái và telemetry",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 172,
+          "end_line": 188
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Giới hạn hiện tại",
+      "items": [
+        "ARM và START mission chưa có backend trong Pi Workspace.",
+        "ACK không chứng minh bánh xe đã dừng trên phần cứng thật."
+      ]
+    }
+  ]
+}

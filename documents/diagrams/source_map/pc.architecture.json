@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Mã nguồn PC",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/pc.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "entry",
+      "type": "frontend",
+      "label": "main.py",
+      "sublabel": "Kiểm tra config; mở GUI",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/main.py",
+          "line": 20,
+          "end_line": 28
+        }
+      ]
+    },
+    {
+      "id": "gui",
+      "type": "frontend",
+      "label": "RobotApp",
+      "sublabel": "Dashboard Qt",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 213,
+          "end_line": 313
+        }
+      ]
+    },
+    {
+      "id": "conn",
+      "type": "backend",
+      "label": "ConnectionService",
+      "sublabel": "HTTP ngoài GUI thread",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/connection_service.py",
+          "line": 14,
+          "end_line": 42
+        }
+      ]
+    },
+    {
+      "id": "client",
+      "type": "backend",
+      "label": "PiHttpClient",
+      "sublabel": "API Pi và token",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
+          "line": 116,
+          "end_line": 190
+        }
+      ]
+    },
+    {
+      "id": "frame",
+      "type": "backend",
+      "label": "PiCameraWorker",
+      "sublabel": "Nhận JPEG",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pi_camera.py",
+          "line": 16,
+          "end_line": 55
+        }
+      ]
+    },
+    {
+      "id": "aruco",
+      "type": "backend",
+      "label": "PiArucoWorker",
+      "sublabel": "Lấy ID ArUco",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pi_aruco.py",
+          "line": 14,
+          "end_line": 49
+        }
+      ]
+    },
+    {
+      "id": "paths",
+      "type": "database",
+      "label": "Waypoint CSV",
+      "sublabel": "Đọc và ghi đường đi",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/path/csv_io.py",
+          "line": 11,
+          "end_line": 33
+        }
+      ]
+    },
+    {
+      "id": "demo",
+      "type": "backend",
+      "label": "Pose demo",
+      "sublabel": "Ước lượng pose tại PC",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1123,
+          "end_line": 1149
+        }
+      ]
+    },
+    {
+      "id": "log",
+      "type": "database",
+      "label": "Pose CSV log",
+      "sublabel": "Ghi mẫu demo",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/monitoring/logger.py",
+          "line": 27,
+          "end_line": 67
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "entry",
+      "to": "gui",
+      "label": "run_gui",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/main.py",
+          "line": 20,
+          "end_line": 27
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "gui",
+      "to": "conn",
+      "label": "Lệnh / trạng thái",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 271,
+          "end_line": 293
+        }
+      ]
+    },
+    {
+      "from": "conn",
+      "to": "client",
+      "label": "Tạo client HTTP",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/connection_service.py",
+          "line": 30,
+          "end_line": 42
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "gui",
+      "to": "frame",
+      "label": "Mở PI CAMERA",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1087,
+          "end_line": 1122
+        }
+      ]
+    },
+    {
+      "from": "gui",
+      "to": "aruco",
+      "label": "Theo dõi marker",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1100,
+          "end_line": 1121
+        }
+      ]
+    },
+    {
+      "from": "frame",
+      "to": "client",
+      "label": "GET frame",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pi_camera.py",
+          "line": 52,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "from": "aruco",
+      "to": "client",
+      "label": "GET ArUco",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pi_aruco.py",
+          "line": 35,
+          "end_line": 49
+        }
+      ]
+    },
+    {
+      "from": "gui",
+      "to": "paths",
+      "label": "Nạp / lưu waypoint",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1560,
+          "end_line": 1595
+        }
+      ]
+    },
+    {
+      "from": "gui",
+      "to": "demo",
+      "label": "Chỉ chế độ demo",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1123,
+          "end_line": 1149
+        }
+      ],
+      "variant": "dashed"
+    },
+    {
+      "from": "demo",
+      "to": "log",
+      "label": "Ghi pose CSV",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1361,
+          "end_line": 1380
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Hai nguồn hình ảnh",
+      "items": [
+        "PI CAMERA dùng JPEG và quan sát ArUco từ Pi.",
+        "Pose xe tính trên PC chỉ thuộc luồng demo."
+      ]
+    }
+  ]
+}
