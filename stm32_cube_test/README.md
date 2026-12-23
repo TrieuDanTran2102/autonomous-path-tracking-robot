@@ -253,10 +253,10 @@ Thư mục `build/legacy/` giữ các file trung gian từ cách build cũ, nế
                ▼
 ┌─────────────────────────────┐
 │ startup_stm32f407xx.s       │
-│ - Set stack pointer          │
+│ - Set stack pointer         │
 │ - Set vector table          │
-│ - Reset_Handler              │
-│ - Init .data và .bss         │
+│ - Reset_Handler             │
+│ - Init .data và .bss        │
 └──────────────┬──────────────┘
                ▼
 ┌─────────────────────────────┐
@@ -268,7 +268,7 @@ Thư mục `build/legacy/` giữ các file trung gian từ cách build cũ, nế
 │ HAL_Init()                  │
 │ - Init HAL                  │
 │ - Init Flash interface      │
-│ - Init SysTick               │
+│ - Init SysTick              │
 └──────────────┬──────────────┘
                ▼
 ┌─────────────────────────────┐
