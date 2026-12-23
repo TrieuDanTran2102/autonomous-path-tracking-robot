@@ -55,7 +55,7 @@ class ReplySerial(FakeSerial):
 
 class SquareRouteTest(unittest.TestCase):
     def test_start_command_and_acknowledgement(self):
-        connection = FakeSerial(b"[123] INFO: route square started: forward=10000 ms\r\n")
+        connection = FakeSerial(b"[123] INFO: route square started: forward=5000 ms\r\n")
         self.assertTrue(send_and_wait(connection, "route square 850", "route square started:"))
         self.assertEqual(connection.written, b"route square 850\r\n")
 

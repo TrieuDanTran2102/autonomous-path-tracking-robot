@@ -8,6 +8,13 @@
 #include "bootloader.h"
 #include "system_error.h"
 
+#include "mpu6050.h"
+static int imu_valid;
+static float yaw, rate;
+int mpu6050_ready(void) { return imu_valid; }
+float mpu6050_yaw(void) { return yaw; }
+float mpu6050_rate(void) { return rate; }
+
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -255,7 +262,7 @@ int main(void)
     assert(strstr(last_log, "square forward") != NULL);
     for (int side = 0; side < 4; ++side)
     {
-        for (int tick = 0; tick < 100; ++tick) step(100U);
+        for (int tick = 0; tick < 50; ++tick) step(100U);
         assert(sleep_pin == GPIO_PIN_RESET); /* stopped before turn */
         step(500U);
         assert(sleep_pin == GPIO_PIN_SET);   /* rotate right */
@@ -282,6 +289,52 @@ int main(void)
     send("route status");
     assert(strstr(last_log, "route cancelled by manual command") != NULL);
     assert(sleep_pin == GPIO_PIN_RESET);
-    puts("motor_console open-loop checks passed");
+    send("rotate left 60");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    imu_valid = 1;
+    yaw = 130;
+    send("rotate left 60");
+    for (int i = 0; i < 40; ++i) step(10U);
+    assert(sleep_pin == GPIO_PIN_SET);
+    yaw = 190;
+    rate = 12;
+    step(10U);
+    step(180U);
+    assert(sleep_pin == GPIO_PIN_SET);
+    rate = 0;
+    step(10U);
+    step(160U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("rotate right 90");
+    yaw = 100;
+    step(10U);
+    step(160U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("rotate right 60");
+    yaw += 7;
+    step(10U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("rotate left 90");
+    imu_valid = 0;
+    step(10U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    imu_valid = 1;
+    send("route square");
+    for (int i = 0; i < 49; ++i) step(100U);
+    assert(sleep_pin == GPIO_PIN_SET);
+    step(100U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    step(500U);
+    step(20U);
+    for (int i = 0; i < 40; ++i) step(10U);
+    assert(sleep_pin == GPIO_PIN_SET);
+    yaw -= 90;
+    step(10U);
+    step(160U);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    step(500U);
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("stop");
+    puts("motor_console open-loop and measured turn checks passed");
     return 0;
 }

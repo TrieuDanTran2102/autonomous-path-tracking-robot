@@ -2,6 +2,7 @@
 
 #include "debug_log.h"
 #include "encoder.h"
+#include "mpu6050.h"
 #include "motor_control.h"
 #include "robot_motion.h"
 #include "bootloader.h"
@@ -22,7 +23,7 @@
 #define AUTO_ROUTE_TURN_RIGHT_MS     1000U
 #define AUTO_ROUTE_ROTATE_180_MS     2000U
 #define AUTO_ROUTE_FINAL_FORWARD_MS  4000U
-#define SQUARE_ROUTE_FORWARD_MS     10000U
+#define SQUARE_ROUTE_FORWARD_MS      5000U
 #define SQUARE_ROUTE_PAUSE_MS         500U
 #define SQUARE_ROUTE_MIN_TURN_MS      100U
 #define SQUARE_ROUTE_MAX_TURN_MS     5000U
@@ -37,6 +38,7 @@
 typedef enum
 {
     MOTOR_CONSOLE_STOPPED = 0,
+    MOTOR_CONSOLE_ANGLE,
     MOTOR_CONSOLE_REAR_BOTH,
     MOTOR_CONSOLE_REAR_LEFT,
     MOTOR_CONSOLE_REAR_RIGHT,
@@ -93,6 +95,19 @@ static uint32_t square_route_turn_ms;
 static uint8_t square_route_side;
 static const char *last_route_stop_reason;
 static uint8_t motion_initialized;
+static float turn_origin, turn_delta, turn_output;
+static uint32_t turn_start_ms, settled_since_ms;
+static int settling;
+
+static void begin_angle(float degrees, uint32_t now_ms)
+{
+    turn_origin = mpu6050_yaw();
+    turn_delta = degrees;
+    turn_output = 0.0F;
+    turn_start_ms = now_ms;
+    settling = 0;
+    console_mode = MOTOR_CONSOLE_ANGLE;
+}
 
 static unsigned long duty_percent(float duty)
 {
@@ -126,6 +141,7 @@ static void print_help(void)
         "commands: start | start left | start right | start front left | start front right");
     (void)DEBUG_LOG_INFO(
         "groups: start group left | start group right | forward | reverse | stop | duty | help");
+    (void)DEBUG_LOG_INFO("imu | rotate left <deg> | rotate right <deg> | route square (90 deg)");
     (void)DEBUG_LOG_INFO(
         "maneuvers: turn left | turn right | rotate left | rotate right");
     (void)DEBUG_LOG_INFO(
@@ -321,7 +337,8 @@ static void start_square_route(uint32_t now_ms, uint32_t turn_ms)
     auto_route_deadline_ms = now_ms + SQUARE_ROUTE_FORWARD_MS;
     console_mode = MOTOR_CONSOLE_ALL_FORWARD;
     reset_report_baseline(now_ms);
-    (void)DEBUG_LOG_INFO("route square started: forward=10000 ms, turn=%lu ms, pause=500 ms",
+    if (turn_ms == 0U) (void)DEBUG_LOG_INFO("route square started: measured right 90 deg");
+    else (void)DEBUG_LOG_INFO("route square started: forward=5000 ms, turn=%lu ms, pause=500 ms",
                          (unsigned long)turn_ms);
 }
 
@@ -343,6 +360,11 @@ static void update_square_route(uint32_t now_ms)
             if (result != MOTOR_CONTROL_OK) break;
             console_mode = MOTOR_CONSOLE_ROTATE_RIGHT;
             auto_route_step = AUTO_ROUTE_SQUARE_ROTATE_RIGHT;
+            if (square_route_turn_ms == 0U)
+            {
+                begin_angle(-90.0F, now_ms);
+                return;
+            }
             auto_route_deadline_ms = now_ms + square_route_turn_ms;
             (void)DEBUG_LOG_INFO("route square: rotate right, duration=%lu ms",
                                  (unsigned long)square_route_turn_ms);
@@ -361,7 +383,7 @@ static void update_square_route(uint32_t now_ms)
             console_mode = MOTOR_CONSOLE_ALL_FORWARD;
             auto_route_step = AUTO_ROUTE_SQUARE_FORWARD;
             auto_route_deadline_ms = now_ms + SQUARE_ROUTE_FORWARD_MS;
-            (void)DEBUG_LOG_INFO("route square: forward side %u/4, duration=10000 ms",
+            (void)DEBUG_LOG_INFO("route square: forward side %u/4, duration=5000 ms",
                                  (unsigned int)(square_route_side + 1U));
             return;
         default:
@@ -930,6 +952,38 @@ static void execute_command(uint32_t now_ms)
             command[index] = (char)(command[index] - 'A' + 'a');
     }
 
+    if (strcmp(command, "imu") == 0)
+    {
+        (void)DEBUG_LOG_INFO("imu ready=%d yaw_x10=%ld rate_x10=%ld",
+            mpu6050_ready(), scaled_long(mpu6050_yaw(), 10), scaled_long(mpu6050_rate(), 10));
+        return;
+    }
+    int left = strncmp(command, "rotate left ", 12U) == 0;
+    if (left || strncmp(command, "rotate right ", 13U) == 0)
+    {
+        const char *digits = command + (left ? 12U : 13U);
+        char *end;
+        long degrees = strtol(digits, &end, 10);
+        if (*digits < '0' || *digits > '9' || *end || degrees < 5 || degrees > 180)
+        {
+            (void)DEBUG_LOG_WARNING("expected integer degrees 5..180");
+            return;
+        }
+        stop_auto_route("starting angle command");
+        if (!mpu6050_ready() || motor_control_enable() != MOTOR_CONTROL_OK)
+        {
+            (void)DEBUG_LOG_WARNING("angle rejected; check imu and motor");
+            return;
+        }
+        begin_angle(left ? degrees : -degrees, now_ms);
+        return;
+    }
+    if (strcmp(command, "route square") == 0)
+    {
+        if (mpu6050_ready()) start_square_route(now_ms, 0U);
+        else (void)DEBUG_LOG_WARNING("route square rejected: imu unavailable");
+        return;
+    }
     if (strcmp(command, "dfu") == 0)
     {
         (void)motor_control_stop_all();
@@ -957,7 +1011,9 @@ static void execute_command(uint32_t now_ms)
     }
     if (strcmp(command, "route status") == 0)
     {
-        if (auto_route_step >= AUTO_ROUTE_SQUARE_FORWARD)
+        if (auto_route_step >= AUTO_ROUTE_SQUARE_FORWARD && square_route_turn_ms == 0U)
+            (void)DEBUG_LOG_INFO("route status: %s, measured right 90 deg", auto_route_step_name(auto_route_step));
+        else if (auto_route_step >= AUTO_ROUTE_SQUARE_FORWARD)
             (void)DEBUG_LOG_INFO("route status: %s, side=%u/4, turn=%lu ms",
                                  auto_route_step_name(auto_route_step),
                                  (unsigned int)(square_route_side + 1U),
@@ -1159,6 +1215,13 @@ static robot_result_t apply_motor_command(void)
         fr = duty_front_right * MOTOR_CONSOLE_TURN_INNER_SCALE;
         rr = duty_rear_right * MOTOR_CONSOLE_TURN_INNER_SCALE;
     }
+    else if (console_mode == MOTOR_CONSOLE_ANGLE)
+    {
+        fl = -turn_output * duty_front_left;
+        rl = -turn_output * duty_rear_left;
+        fr = turn_output * duty_front_right;
+        rr = turn_output * duty_rear_right;
+    }
     else if (console_mode == MOTOR_CONSOLE_ROTATE_LEFT)
     {
         fl = -duty_front_left; rl = -duty_rear_left;
@@ -1305,7 +1368,39 @@ void motor_console_process(uint32_t now_ms)
     {
         stop_auto_route("route aborted: motor disabled; all wheels stopped");
     }
-    update_auto_route(now_ms);
+    if (auto_route_step >= AUTO_ROUTE_SQUARE_FORWARD && square_route_turn_ms == 0U && !mpu6050_ready())
+        stop_auto_route("square aborted: IMU unavailable");
+    if (console_mode == MOTOR_CONSOLE_ANGLE)
+    {
+        float traveled = mpu6050_yaw() - turn_origin;
+        float error = turn_delta - traveled;
+        if (!mpu6050_ready() || !motor_control_is_enabled() ||
+            now_ms - turn_start_ms >= 10000U || traveled * (turn_delta > 0 ? 1 : -1) < -5.0F)
+            stop_auto_route("angle aborted: IMU, motor, direction or timeout");
+        else if (fabsf(error) <= 2.0F)
+        {
+            turn_output = 0.0F;
+            if (fabsf(mpu6050_rate()) > 4.0F) settling = 0;
+            else if (!settling)
+            {
+                settled_since_ms = now_ms;
+                settling = 1;
+            }
+            else if (now_ms - settled_since_ms >= 150U)
+            {
+                (void)DEBUG_LOG_INFO("angle complete: measured_x10=%ld", scaled_long(traveled, 10));
+                if (auto_route_step == AUTO_ROUTE_SQUARE_ROTATE_RIGHT) update_square_route(now_ms);
+                else stop_auto_route("angle complete; stopped");
+            }
+        }
+        else
+        {
+            settling = 0;
+            float scale = fminf(1.0F, fmaxf(0.30F, fabsf(error) / 30.0F));
+            turn_output = error > 0.0F ? scale : -scale;
+        }
+    }
+    else update_auto_route(now_ms);
     if ((console_mode != MOTOR_CONSOLE_STOPPED) &&
         (console_mode != MOTOR_CONSOLE_RAMP_STOP) &&
         !motor_control_is_enabled())

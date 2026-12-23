@@ -18,7 +18,7 @@ Hai chương trình C dùng HAL giả để kiểm tra code thật trong `App/Sr
 Test console giả lập một lệnh UART đến trọn vẹn giữa hai lần chạy task, tương tự
 GUI gửi ở 921600 baud; firmware phải xử lý lệnh qua bộ đệm DMA vòng.
 
-Test console cũng chạy thử route vuông lặp qua đủ bốn cạnh 10 giây, các lần dừng/quay phải,
+Test console cũng chạy thử route vuông lặp qua đủ bốn cạnh 5 giây, các lần dừng/quay phải,
 lệnh đọc trạng thái, `route stop` và dừng khi driver bị vô hiệu hóa giữa route. Đây là
 kiểm tra state machine, chưa xác nhận góc quay 90° hoặc vị trí xe trên sàn.
 

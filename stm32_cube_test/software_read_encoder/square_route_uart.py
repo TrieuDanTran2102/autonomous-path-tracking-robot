@@ -3,7 +3,7 @@
 
 The host closes the port after acknowledgement. The STM32 keeps timing the
 route until power is removed, ``route stop`` is sent, or a motor fault occurs.
-The right-angle turn is timed and must be calibrated on the actual floor.
+By default each corner uses the MPU6050 for a relative 90-degree turn.
 """
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Start/stop the STM32 square route")
     parser.add_argument("--port", default="COM13", help="CH340 UART port (default: COM13)")
     parser.add_argument("--baud", type=int, default=921600, help="UART baud (default: 921600)")
-    parser.add_argument("--turn-ms", type=int, default=1000,
-                        help="timed in-place right turn, 100..5000 ms (default: 1000)")
+    parser.add_argument("--turn-ms", type=int, default=None,
+                        help="legacy timed turn, 100..5000 ms (default: use MPU6050)")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--stop", action="store_true", help="stop the onboard route immediately")
     action.add_argument("--status", action="store_true", help="read the current onboard route step")
     action.add_argument("--probe", action="store_true",
                         help="send three read-only status queries and show firmware help")
     args = parser.parse_args(argv)
-    if not 100 <= args.turn_ms <= 5000:
+    if args.turn_ms is not None and not 100 <= args.turn_ms <= 5000:
         parser.error("--turn-ms must be between 100 and 5000")
     if args.baud <= 0:
         parser.error("--baud must be positive")
@@ -92,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
         except (serial.SerialException, OSError) as exc:
             print(f"UART error: {exc}")
             return 2
-    command = "route stop" if args.stop else "route status" if args.status else f"route square {args.turn_ms}"
+    square_command = "route square" if args.turn_ms is None else f"route square {args.turn_ms}"
+    command = "route stop" if args.stop else "route status" if args.status else square_command
     marker = "route stopped by command" if args.stop else "route status:" if args.status else "route square started:"
     try:
         with serial.Serial(

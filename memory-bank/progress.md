@@ -21,3 +21,7 @@
 2026-12-12: IMPLEMENTED square-route unplug resilience: unknown UART bytes no longer cancel route, PA10/RX uses internal pull-up when CH340 is removed, and `route status` reports the last stop cause. Firmware build and host console tests passed. Needs flash and physical unplug test; also verify STM32/driver retain independent power and common ground.
 
 2026-12-12: IMPLEMENTED motor-task fault containment for the observed silent-UART/continuing-PWM failure: stack raised from 512 bytes to 4 KiB, overflow detection enabled, fault/assert handlers disable DRV8833 through PD5, and SysTick disables the driver if the motor task stalls for over 500 ms. Firmware build and ELF size check passed. Native C test could not run because host `gcc`/`clang` is absent. Physical route progression and fault shutdown remain unverified.
+
+2026-12-19 Agentic_codex ? IMPLEMENTED MPU6050 relative yaw, UART measured turns and default gyro-based square corners. Firmware built and mocked console and launcher checks passed. Sensor orientation, bus behavior, settling and floor accuracy await board tests.
+
+2026-12-19 Agentic_codex — Square-route straight legs shortened to 5 seconds for measured and timed turns. Board run pending.

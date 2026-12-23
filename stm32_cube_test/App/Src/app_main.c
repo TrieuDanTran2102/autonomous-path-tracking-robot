@@ -6,6 +6,7 @@
 #include "debug_log.h"
 #include "system_error.h"
 #include "main.h"
+#include "mpu6050.h"
 
 #define CONTROL_PERIOD_MS 10U
 static uint32_t previous_sample_ms;
@@ -58,6 +59,7 @@ void app_init(void)
         Error_Handler();
     }
     motor_console_set_speed_controllers(&speed_controllers);
+    mpu6050_init();
     (void)DEBUG_LOG_INFO("application initialized; PWM outputs are disabled");
 }
 
@@ -96,5 +98,6 @@ void app_step(void)
         }
     }
 
-    motor_console_process(now_ms);
+    mpu6050_update();
+    motor_console_process(HAL_GetTick());
 }

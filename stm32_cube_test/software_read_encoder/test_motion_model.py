@@ -9,7 +9,7 @@ class MotionModelTests(unittest.TestCase):
     def test_square_route_logs_update_motion_display(self):
         robot = RobotState()
         robot.connection(True)
-        robot.ingest("[100] INFO: route square started: forward=10000 ms, turn=1000 ms, pause=500 ms", 1.0)
+        robot.ingest("[100] INFO: route square started: forward=5000 ms, turn=1000 ms, pause=500 ms", 1.0)
         self.assertEqual(robot.mode, "forward")
         robot.ingest("[101] INFO: route square: side 1/4 complete; stopped", 1.1)
         self.assertEqual(robot.mode, "stop")
