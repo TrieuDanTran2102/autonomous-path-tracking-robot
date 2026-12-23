@@ -85,7 +85,7 @@ class ShutdownTest(unittest.TestCase):
     def setUp(self):
         class FakeCameraFeed:
             def __init__(self, _config):
-                pass
+                self.config = _config
 
             def start(self):
                 pass
@@ -100,6 +100,9 @@ class ShutdownTest(unittest.TestCase):
                 return {"online": False, "frame_id": None, "frame_age_ms": None}
 
             def latest(self):
+                return None
+
+            def latest_raw(self):
                 return None
 
         patcher = patch.object(pi_service, "CameraFeed", FakeCameraFeed)

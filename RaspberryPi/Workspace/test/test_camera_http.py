@@ -54,6 +54,90 @@ class CameraHttpTest(unittest.TestCase):
         finally:
             client.close()
 
+    def test_capture_http_saves_original_png_and_reads_it_back(self):
+        import cv2
+        import numpy as np
+        import uuid
+
+        from robot_pi.camera.capture_archive import CaptureArchive
+
+        image = np.zeros((24, 32, 3), dtype=np.uint8)
+        image[4:12, 5:15] = (10, 80, 200)
+        camera = FakeCapture()
+        feed = CameraFeed(CameraConfig(preview_fps=1000), opener=lambda _config: camera)
+        with tempfile.TemporaryDirectory() as directory, \
+             PiHttpServer(("127.0.0.1", 0), "secret") as server:
+            archive = CaptureArchive(feed, "camera-session", Path(directory))
+            server.capture_image = archive.capture
+            server.read_captured_image = archive.read_image
+            server.read_camera_frame = feed.latest
+            server.camera_status = feed.status
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.01})
+            thread.start()
+            feed.start()
+            try:
+                camera.frames.put(image)
+                deadline = time.monotonic() + 1
+                while feed.latest_raw() is None and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                session_id, capture_id = str(uuid.uuid4()), str(uuid.uuid4())
+                payload = {"session_id": session_id, "capture_id": capture_id,
+                           "mode": "calibration", "expected_camera_session_id": "camera-session",
+                           "expected_frame_width_px": 32, "expected_frame_height_px": 24}
+                client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                try:
+                    client.request("POST", "/v1/camera/captures", json.dumps(payload),
+                                   {"Authorization": "Bearer secret", "Content-Type": "application/json"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    record = json.loads(response.read())
+                finally:
+                    client.close()
+                self.assertEqual(record["frame_id"], 1)
+                png_path = Path(directory) / "sessions" / session_id / "calibration" / f"{capture_id}.png"
+                json_path = png_path.with_suffix(".json")
+                self.assertTrue(png_path.is_file())
+                self.assertEqual(json.loads(json_path.read_text(encoding="utf-8"))["capture_id"], capture_id)
+                code, headers, png = self.request(server.server_port,
+                    f"/v1/camera/captures/{session_id}/{capture_id}/image", "secret")
+                self.assertEqual((code, headers["Content-Type"]), (200, "image/png"))
+                self.assertTrue(np.array_equal(cv2.imdecode(np.frombuffer(png, dtype=np.uint8),
+                                                            cv2.IMREAD_COLOR), image))
+
+                def post(body, token="secret"):
+                    connection = http.client.HTTPConnection("127.0.0.1", server.server_port,
+                                                            timeout=2)
+                    try:
+                        connection.request("POST", "/v1/camera/captures", json.dumps(body),
+                                           {"Authorization": f"Bearer {token}",
+                                            "Content-Type": "application/json"})
+                        answer = connection.getresponse()
+                        return answer.status, json.loads(answer.read())
+                    finally:
+                        connection.close()
+
+                self.assertEqual(post(payload, "bad")[0], 401)
+                with patch("robot_pi.camera.camera_service.CAMERA_MAX_FRAME_AGE_MS", 1):
+                    time.sleep(0.02)
+                    self.assertEqual(post(payload), (200, record))  # safe retry after save
+                    self.assertEqual(post({**payload, "mode": "validation"})[0], 409)
+                    self.assertEqual(post({**payload, "capture_id": str(uuid.uuid4())})[0], 409)
+                blocked_root = Path(directory) / "not_a_directory"
+                blocked_root.write_text("occupied", encoding="utf-8")
+                server.capture_image = CaptureArchive(feed, "camera-session", blocked_root).capture
+                camera.frames.put(image)
+                deadline = time.monotonic() + 1
+                while feed.latest_raw().frame_id < 2 and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertEqual(post({**payload, "capture_id": str(uuid.uuid4())})[0], 500)
+                self.assertEqual(self.request(server.server_port, "/v1/camera/frame", "secret")[0], 200)
+            finally:
+                server.shutdown()
+                thread.join(timeout=1)
+                camera.frames.put(image)
+                feed.stop()
+
     def test_frame_freshness_auth_recovery_and_independent_ping(self):
         capture = FakeCapture()
         feed = CameraFeed(CameraConfig(preview_fps=1000),

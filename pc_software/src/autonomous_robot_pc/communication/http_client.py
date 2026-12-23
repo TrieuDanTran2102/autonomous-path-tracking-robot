@@ -28,7 +28,9 @@ COMMANDS_ROUTE = "/v1/commands"
 MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
 CAMERA_FRAME_ROUTE = "/v1/camera/frame"
 ARUCO_OBSERVATIONS_ROUTE = "/v1/camera/aruco"
+CAPTURE_ROUTE = "/v1/camera/captures"
 MAX_CAMERA_JPEG_BYTES = 8_000_000
+MAX_CAPTURE_PNG_BYTES = 32_000_000
 MAX_ARUCO_AGE_MS = 1500
 ROBOT_COMMANDS = ("ARM", "START", "STOP")
 DEMO_PI_TOKEN = "abc123"
@@ -70,6 +72,12 @@ class CameraFrameReply:
     age_ms: int
     capture_time_ms: int
     jpeg: bytes
+
+
+@dataclass(frozen=True)
+class CapturedImageReply:
+    png: bytes
+    latency_ms: float
 
 
 @dataclass(frozen=True)
@@ -245,6 +253,60 @@ class PiHttpClient:
             ):
                 return reply
         raise PiError("bad_response", "Invalid motor link status")
+
+    def capture_image(self, payload: dict) -> PiReply:
+        reply = self._call("POST", CAPTURE_ROUTE, json=payload,
+                           timeout=(CONNECT_TIMEOUT_S, 5.0))
+        data = reply.data
+        if (data.get("session_id") != payload.get("session_id")
+                or data.get("capture_id") != payload.get("capture_id")
+                or data.get("mode") != payload.get("mode")
+                or type(data.get("frame_id")) is not int
+                or type(data.get("capture_time_ms")) is not int):
+            raise PiError("bad_response", "Invalid capture record")
+        return reply
+
+    def read_captured_image(self, session_id: str, capture_id: str) -> CapturedImageReply:
+        started = time.perf_counter()
+        try:
+            request = self._session.request if self._request is None else self._request
+            response = request(
+                "GET", f"{self._base}{CAPTURE_ROUTE}/{session_id}/{capture_id}/image",
+                headers=self._headers, timeout=(CONNECT_TIMEOUT_S, 5.0),
+                allow_redirects=False, stream=True,
+            )
+        except requests.Timeout as exc:
+            raise PiError("timeout", "Saved image request timed out") from exc
+        except requests.RequestException as exc:
+            raise PiError("unreachable", "Saved image request failed") from exc
+        try:
+            if response.status_code == 401:
+                raise PiError("unauthorized", "HTTP 401")
+            if response.status_code != 200:
+                raise PiError("bad_response", f"HTTP {response.status_code}")
+            if response.headers.get("Content-Type", "").split(";", 1)[0] != "image/png":
+                raise PiError("bad_response", "Saved image response is not PNG")
+            try:
+                expected_length = int(response.headers.get("Content-Length", "0"))
+            except ValueError as exc:
+                raise PiError("bad_response", "Invalid saved image length") from exc
+            if expected_length > MAX_CAPTURE_PNG_BYTES:
+                raise PiError("bad_response", "Saved image too large")
+            chunks = []
+            size = 0
+            for chunk in response.iter_content(chunk_size=65536):
+                size += len(chunk)
+                if size > MAX_CAPTURE_PNG_BYTES:
+                    raise PiError("bad_response", "Saved image too large")
+                chunks.append(chunk)
+            png = b"".join(chunks)
+            if not png or expected_length and expected_length != len(png):
+                raise PiError("bad_response", "Incomplete saved image")
+            return CapturedImageReply(png, (time.perf_counter() - started) * 1000)
+        except requests.RequestException as exc:
+            raise PiError("unreachable", "Saved image download failed") from exc
+        finally:
+            response.close()
 
     def read_camera_frame(self) -> CameraFrameReply | None:
         """Fetch one bounded JPEG; 204 means the Pi has no fresh frame."""

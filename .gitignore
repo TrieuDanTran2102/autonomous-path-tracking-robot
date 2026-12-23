@@ -52,6 +52,7 @@ test_data/runs/*
 !/pc_software/tests/
 /pc_software/tests/*
 !/pc_software/tests/test_pi_camera.py
+!/pc_software/tests/test_capture_window.py
 /RaspberryPi/tests/
 /RaspberryPi/Workspace/test/*
 !/RaspberryPi/Workspace/test/.gitignore

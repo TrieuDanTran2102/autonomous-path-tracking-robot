@@ -7,13 +7,13 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from robot_pi.camera.camera_service import CAMERA_MAX_FRAME_AGE_MS, CameraFeed, CameraFrame
+from robot_pi.camera.camera_service import CAMERA_MAX_FRAME_AGE_MS, CameraFeed, RawCameraFrame
 from robot_pi.vision.aruco_scan import ArucoScanner, MarkerObservation
 
 
 @dataclass(frozen=True)
 class _ScanResult:
-    frame: CameraFrame
+    frame: RawCameraFrame
     observations: tuple[MarkerObservation, ...]
     error: bool = False
 
@@ -50,7 +50,7 @@ class ArucoObservationFeed:
             observations = ()
         elif result is None:
             status = "WAITING_FOR_SCAN"
-            frame = self.camera.latest()
+            frame = self.camera.latest_raw()
             observations = ()
         else:
             frame = result.frame
@@ -94,7 +94,7 @@ class ArucoObservationFeed:
         scanner = None
         last_frame_id = None
         while not self._stop.is_set():
-            frame = self.camera.latest()
+            frame = self.camera.latest_raw()
             if frame is None or frame.frame_id == last_frame_id:
                 self._stop.wait(0.02)
                 continue

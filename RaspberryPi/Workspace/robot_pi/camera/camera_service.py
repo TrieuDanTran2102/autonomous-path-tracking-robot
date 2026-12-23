@@ -44,11 +44,15 @@ class CameraConfig:
 
 
 @dataclass(frozen=True)
-class CameraFrame:
+class RawCameraFrame:
     frame_id: int
     captured_at: float  # monotonic, never sent across machines
     capture_time_ms: int
     image: object  # BGR frame; consumers must not mutate it
+
+
+@dataclass(frozen=True)
+class CameraFrame(RawCameraFrame):
     jpeg: bytes
 
 
@@ -90,6 +94,7 @@ class CameraFeed:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._latest: CameraFrame | None = None
+        self._latest_raw: RawCameraFrame | None = None
         self._failure: str | None = None
         self._next_id = 1
 
@@ -125,6 +130,13 @@ class CameraFeed:
             return None
         return frame
 
+    def latest_raw(self) -> RawCameraFrame | None:
+        with self._lock:
+            frame = self._latest_raw
+        if frame is None or (time.monotonic() - frame.captured_at) * 1000 >= CAMERA_MAX_FRAME_AGE_MS:
+            return None
+        return frame
+
     def _run(self) -> None:
         preview_period = 1.0 / self.config.preview_fps
         while not self._stop.is_set():
@@ -142,14 +154,18 @@ class CameraFeed:
                         raise RuntimeError("Camera read failed")
                     captured_at = time.monotonic()
                     capture_time_ms = time.time_ns() // 1_000_000
+                    frame_id = self._next_id
+                    self._next_id += 1
+                    raw = RawCameraFrame(frame_id, captured_at, capture_time_ms, image)
+                    with self._lock:
+                        self._latest_raw = raw
                     if captured_at < next_preview:
                         continue
                     jpeg = self._encoder(image, self.config.jpeg_quality)
-                    frame = CameraFrame(self._next_id, captured_at,
+                    frame = CameraFrame(frame_id, captured_at,
                                         capture_time_ms, image, jpeg)
                     with self._lock:
                         self._latest = frame
-                    self._next_id += 1
                     next_preview = captured_at + preview_period
             except Exception as exc:
                 if not self._stop.is_set():

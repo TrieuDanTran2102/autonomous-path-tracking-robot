@@ -27,6 +27,20 @@ Chạy `RaspberryPi/Workspace/main.py` trên Pi, nhập IP và token vào dashbo
 
 Pi dùng chế độ camera native theo mặc định; có thể chủ động ghi đè độ phân giải/FPS đã thử thành công. Xem [hướng dẫn camera Pi](../RaspberryPi/Workspace/docs/CAMERA.md). `config/camera.yaml` trên PC còn giữ thông số cho pipeline pose demo và các thao tác hiệu chuẩn cũ; chúng chưa tạo pose xe từ marker dưới sàn khi dùng `PI CAMERA`.
 
+### Công cụ thu ảnh ArUco giai đoạn 1
+
+Chạy PiService như trên, sau đó mở ứng dụng PC riêng bằng `autonomous-robot-capture`
+(hoặc `python -m autonomous_robot_pc.capture_main` sau khi cài package). Nhập IP Pi và
+token trong **PI LINK**, bấm **Test connection**. Khi **CAMERA LINK** báo LIVE, xem ảnh
+ở khung trái, chọn **Hiệu chuẩn**, **Kiểm tra hiệu chuẩn** hoặc **Thử pose ArUco**, rồi
+bấm **Chụp sau 3 giây**. Có thể bấm **Hủy** trong lúc đếm ngược. Khung phải chỉ thay
+khi công cụ đã lấy lại đúng PNG vừa lưu từ Pi; ảnh cũ được ghi là lịch sử nếu
+camera/link mất hoặc lần chụp tiếp theo thất bại.
+
+Pi lưu ảnh gốc và JSON cạnh ảnh dưới `~/.local/share/robot-pi/aruco/sessions/`
+theo phiên và loại ảnh. Đây là công cụ thu dữ liệu; nó chưa tính pose, chưa hiệu
+chuẩn nội tại và không thay đổi dashboard mission.
+
 ## Nếu đang ở trong thư mục `pc_software`
 
 ```powershell

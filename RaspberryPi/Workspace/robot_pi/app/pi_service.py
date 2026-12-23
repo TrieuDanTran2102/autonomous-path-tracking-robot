@@ -14,11 +14,13 @@ from typing import Protocol
 
 from robot_pi.diagnostics.bench_console import run_bench_console
 from robot_pi.camera.camera_service import CameraConfig, CameraFeed
+from robot_pi.camera.capture_archive import CaptureArchive, CaptureError
 from robot_pi.vision.aruco_observations import ArucoObservationFeed
 from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
 from robot_pi.mission.mission_store import MissionStore, default_mission_directory
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
+from robot_pi.app.paths import aruco_data_directory
 from robot_pi.hardware.status_led import StatusLED
 from robot_pi.uart.uart_protocol import UartProtocol
 
@@ -114,6 +116,7 @@ class CameraComponent:
         self.feed = feed
         self.session_id = uuid.uuid4().hex
         self.aruco: ArucoObservationFeed | None = None
+        self.archive: CaptureArchive | None = None
         self._config_error: str | None = None
 
     def start(self, service: PiService) -> None:
@@ -125,6 +128,10 @@ class CameraComponent:
                 log.warning("Camera configuration invalid: %s", exc)
                 return
         self.feed.start()
+        try:
+            self.archive = CaptureArchive(self.feed, self.session_id, aruco_data_directory())
+        except ValueError as exc:
+            log.warning("Capture storage unavailable: %s", exc)
         self.aruco = ArucoObservationFeed(self.feed, session_id=self.session_id)
         self.aruco.start()
 
@@ -136,9 +143,20 @@ class CameraComponent:
         return False
 
     def status(self) -> dict:
-        return self.feed.status() if self.feed else {
+        status = self.feed.status() if self.feed else {
             "online": False, "frame_id": None, "frame_age_ms": None,
         }
+        raw = self.feed.latest_raw() if self.feed else None
+        if raw is not None:
+            height, width = raw.image.shape[:2]
+        else:
+            width = height = None
+        config = self.feed.config if self.feed else None
+        return {**status, "camera_session_id": self.session_id,
+                "frame_width_px": width, "frame_height_px": height,
+                "camera_mode": None if config is None else {
+                    "device": str(config.device), "width_px": config.width_px,
+                    "height_px": config.height_px, "fps": config.fps}}
 
     def latest(self):
         return self.feed.latest() if self.feed else None
@@ -152,6 +170,16 @@ class CameraComponent:
             "dictionary": "DICT_4X4_50", "frame_width_px": None,
             "frame_height_px": None, "observations": [],
         }
+
+    def capture(self, payload: object) -> dict:
+        if self.archive is None:
+            raise CaptureError("capture_storage_failed", 500)
+        return self.archive.capture(payload)
+
+    def read_captured_image(self, session_id: str, capture_id: str) -> bytes:
+        if self.archive is None:
+            raise CaptureError("capture_storage_failed", 500)
+        return self.archive.read_image(session_id, capture_id)
 
     def stop(self) -> None:
         if self.aruco is not None:
@@ -180,6 +208,8 @@ class HttpComponent:
         self.server.camera_status = service.camera.status
         self.server.read_camera_frame = service.camera.latest
         self.server.read_aruco_observations = service.camera.aruco_latest
+        self.server.capture_image = service.camera.capture
+        self.server.read_captured_image = service.camera.read_captured_image
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (

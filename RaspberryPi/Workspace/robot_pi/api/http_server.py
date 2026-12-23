@@ -6,6 +6,7 @@ import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from robot_pi.camera.capture_archive import CaptureError
 from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
 
 TOKEN = os.environ.get("PI_API_TOKEN", "")
@@ -14,6 +15,11 @@ MAX_BODY = 4096
 MOTOR_LINK_MAX_ACK_AGE_MS = 500
 COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
+CAPTURE_ROUTE = "/v1/camera/captures"
+
+
+def _capture_unavailable(*_args):
+    raise CaptureError("camera_unavailable", 503)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -90,6 +96,23 @@ class Handler(BaseHTTPRequestHandler):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
             self._send(200, self.server.read_aruco_observations(), no_store=True)
+        elif self.path.startswith(CAPTURE_ROUTE + "/") and self.path.endswith("/image"):
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            segments = self.path.split("/")
+            if len(segments) != 7:
+                return self._send(404, {"error": "not_found"})
+            try:
+                png = self.server.read_captured_image(segments[4], segments[5])
+            except CaptureError as exc:
+                return self._send(exc.status, {"error": exc.code})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(png)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -111,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands"):
+        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands", CAPTURE_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
             return self._send(401, {"error": "unauthorized"})
@@ -137,6 +160,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._mission(raw)
         if self.path == "/v1/commands":
             return self._command(raw)
+        if self.path == CAPTURE_ROUTE:
+            try:
+                payload = json.loads(raw)
+            except (ValueError, RecursionError):
+                return self._send(400, {"error": "invalid_json"})
+            try:
+                record = self.server.capture_image(payload)
+            except CaptureError as exc:
+                return self._send(exc.status, {"error": exc.code})
+            return self._send(200, record, no_store=True)
         try:
             text = str(json.loads(raw)["text"])
         except (ValueError, KeyError, TypeError, RecursionError):
@@ -196,7 +229,8 @@ class PiHttpServer(ThreadingHTTPServer):
                  read_command_result=None, simulated=False,
                  camera_status=lambda: {"online": False, "frame_id": None,
                                         "frame_age_ms": None},
-                 read_camera_frame=lambda: None, read_aruco_observations=lambda: {}):
+                 read_camera_frame=lambda: None, read_aruco_observations=lambda: {},
+                 capture_image=None, read_captured_image=None):
         self.token = token
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
@@ -207,6 +241,8 @@ class PiHttpServer(ThreadingHTTPServer):
         self.camera_status = camera_status
         self.read_camera_frame = read_camera_frame
         self.read_aruco_observations = read_aruco_observations
+        self.capture_image = capture_image or _capture_unavailable
+        self.read_captured_image = read_captured_image or _capture_unavailable
         super().__init__(address, Handler)
 
 

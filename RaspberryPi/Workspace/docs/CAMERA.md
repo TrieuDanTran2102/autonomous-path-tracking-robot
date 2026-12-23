@@ -24,10 +24,12 @@ nano ~/.config/robot-pi/main.env
 python3 RaspberryPi/Workspace/main.py
 ```
 
-File `main.env` chỉ nhận `PI_API_TOKEN` và `PI_CAMERA_DEVICE`. Khi không đặt
+File `main.env` nhận `PI_API_TOKEN`, `PI_CAMERA_DEVICE` và tùy chọn
+`PI_ARUCO_DATA_DIR` (đường dẫn tuyệt đối tới gốc bộ ảnh). Khi không đặt
 `PI_CAMERA_WIDTH`, `PI_CAMERA_HEIGHT` và `PI_CAMERA_FPS`, service dùng chế độ
 native của camera. Có thể `export` từng giá trị đã thử thành công. Nhịp công bố
-JPEG/ArUco `PI_CAMERA_PREVIEW_FPS` mặc định là 10. Biến môi trường đã đặt trong
+JPEG `PI_CAMERA_PREVIEW_FPS` mặc định là 10; ArUco đọc nhánh frame nguồn mới
+nhất, không bị giới hạn bởi nhịp JPEG. Biến môi trường đã đặt trong
 terminal được ưu tiên hơn file.
 
 Cần `cv2` trên Pi. Không chạy đồng thời `camera_probe.py`, service `robot-pi` cũ,
@@ -93,6 +95,23 @@ service chính chỉ áp dụng khi bạn chủ động đặt chúng.
   và `age_ms`. GET chỉ đọc kết quả, Pi vẫn quét khi không có PC kết nối.
   `NO_MARKER` nghĩa là đã quét frame nhưng không thấy marker; `WAITING_FOR_SCAN`,
   `NO_FRESH_FRAME`, `SCAN_ERROR` không giữ ID cũ như đang nhìn thấy.
+
+### Thu ảnh phục vụ ArUco giai đoạn 1
+
+Ứng dụng `autonomous-robot-capture` trên PC dùng cùng PiService và camera với
+preview/dashboard hiện có; không cần chạy chương trình camera thứ hai trên Pi.
+`GET /v1/status` bổ sung `camera_session_id`, kích thước frame và chế độ camera
+trong `camera_link`. `POST /v1/camera/captures` (Bearer token) yêu cầu Pi lưu
+đúng một frame BGR còn tươi thành PNG gốc và JSON metadata. PC đọc lại bằng
+`GET /v1/camera/captures/<session_id>/<capture_id>/image` trước khi hiện ở khung
+ảnh đã chụp. Frame hết hạn hoặc phiên camera/kích thước không khớp sẽ không
+được lưu. Lặp đúng request với cùng `capture_id` trả bản ghi đã lưu.
+
+Dữ liệu mặc định ở `~/.local/share/robot-pi/aruco/`, hoặc đường dẫn tuyệt đối
+trong `PI_ARUCO_DATA_DIR`, ngoài cây source. Mỗi phiên có `session.json`; ảnh
+`calibration`, `validation`, `pose_test` nằm trong thư mục tương ứng theo cặp
+`<capture_id>.png`/`<capture_id>.json`. Ảnh `camera_probe.jpg` vẫn chỉ là phép
+kiểm tra nhanh và có thể bị ghi đè. Thu ảnh chưa tự tính nội tại hay pose xe.
 
 ```bash
 curl http://PI_IP:8000/v1/ping
