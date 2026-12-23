@@ -1,5 +1,7 @@
 # Progress
 
+2026-12-14, `Agentic_codex`: IMPLEMENTED two-sensor VL53L1X readout in active Cube firmware using I2C1 PB8/PB9 and PD0/PD1 XSHUT, adapted from local `về TOF` sample. Firmware `make` passed with the existing unused `src_name` warning; physical sensor validation remains pending. Obstacle API is informational; no motor stop is connected.
+
 2026-12-10, `feature/motor-driver-encoder` / `8ee780f`:
 
 - OBSERVED: active STM32Cube project and rear-wheel P control API/source exist; physical validation not established.

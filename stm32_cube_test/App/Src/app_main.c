@@ -6,6 +6,7 @@
 #include "status.h"
 #include "system_error.h"
 #include "main.h"
+#include "tof_manager.h"
 #include "mpu6050.h"
 
 #define CONTROL_PERIOD_MS 10U
@@ -59,6 +60,7 @@ void app_init(void)
         Error_Handler();
     }
     motor_console_set_speed_controllers(&speed_controllers);
+    tof_manager_init();
     mpu6050_init();
     (void)STATUS_INFO("application initialized; PWM outputs are disabled");
 }
@@ -66,6 +68,7 @@ void app_init(void)
 void app_step(void)
 {
     uint32_t now_ms = HAL_GetTick();
+    tof_manager_update();
     motor_control_result_t motor_result = motor_control_update(now_ms);
     if (motor_result != MOTOR_CONTROL_OK)
     {

@@ -44,6 +44,9 @@ C_SOURCES =  \
 Core/Src/main.c \
 App/Src/mpu6050.c \
 App/Src/app_main.c \
+App/Src/tof_manager.c \
+App/Src/tof_vl53_manager.c \
+App/Src/vl53l1x_bench.c \
 App/Src/motor_control.c \
 App/Src/motor_console.c \
 App/Src/speed_controller.c \
