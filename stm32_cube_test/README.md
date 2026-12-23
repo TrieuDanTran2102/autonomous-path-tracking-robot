@@ -449,7 +449,7 @@ Phần điều khiển động cơ đã được tích hợp:
 Các phần khác vẫn là skeleton:
 
 - PID tốc độ, Pure Pursuit và điều hướng chưa được nối với lệnh motor.
-- `tof_manager.c` chưa nối I2C và driver ToF.
+- `tof_manager.c` đọc hai VL53L1X qua I2C1 PB8/PB9 (400 kHz), XSHUT trái/phải tại PD0/PD1. Cần pull-up SDA/SCL lên 3,3 V và xác nhận dây XSHUT của từng module. Sau khởi tạo tuần tự, địa chỉ 7-bit là 0x30/0x31. Gọi `tof_manager_update()` trong vòng lặp; `tof_manager_get_status()` và `tof_manager_get_distance_mm()` trả trạng thái/khoảng cách đã lọc (mm, `UINT16_MAX` nếu không hợp lệ). `TOF_CENTER` chưa gắn cảm biến. `tof_manager_is_obstacle_detected()` trả 1 khi dữ liệu lỗi/cũ hoặc ở dưới ngưỡng ví dụ 300 mm; chưa tự ngắt động cơ. Cần xác nhận ngưỡng, hướng lắp và chức năng dừng trên phần cứng trước khi sử dụng làm bảo vệ.
 - `uart_protocol.c` chưa triển khai DMA ring buffer, parser và CRC.
 - `pure_pursuit.c` chưa tính lookahead point và curvature.
 - `safety_manager.c` chưa đọc các điều kiện an toàn thực tế.
