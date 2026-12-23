@@ -1,6 +1,6 @@
 # Source map
 
-Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ Archify và dẫn chứng được ghim tại commit `0364f4416eeafa7cbd261970652ee513d6edfc60`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
+Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ Archify cũ ghim tại commit `0364f4416eeafa7cbd261970652ee513d6edfc60`; sơ đồ thu ảnh ArUco ghim tại `3a4856a1f2494a67265bf6cc953e1a9c2a1e87d9`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
 
 ## Bắt đầu từ đâu
 
@@ -15,6 +15,7 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | Pi | [Pi Workspace](documents/diagrams/source_map/pi.architecture.html) | `documents/diagrams/source_map/pi.architecture.json` |
 | STM32 | [STM32 Cube Test](documents/diagrams/source_map/stm32.architecture.html) | `documents/diagrams/source_map/stm32.architecture.json` |
 | Giao tiếp | [PC–Pi–STM32](documents/diagrams/source_map/interfaces.architecture.html) | `documents/diagrams/source_map/interfaces.architecture.json` |
+| Thu ảnh ArUco | [Dashboard chụp ảnh PC–Pi](documents/diagrams/source_map/capture.architecture.html) | `documents/diagrams/source_map/capture.architecture.json` |
 
 ## Chọn file theo task
 
@@ -22,9 +23,11 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | --- | --- | --- |
 | Khởi động, GUI, trạng thái PC | `pc_software/src/autonomous_robot_pc/main.py`, `gui.py` | `communication/connection_service.py`, `communication/http_client.py`, `monitoring/dashboard.py` trong cùng package |
 | Ảnh và ArUco từ Pi trên PC | `pc_software/src/autonomous_robot_pc/camera/pi_camera.py`, `camera/pi_aruco.py` | `communication/http_client.py`, `gui.py` |
+| Công cụ thu ảnh ArUco | `pc_software/src/autonomous_robot_pc/capture_main.py`, `capture_window.py` | `camera/camera_view.py`, `camera/pi_camera.py`, `communication/http_client.py`, `connection_panel.py` |
 | Waypoint và pose demo PC | `pc_software/src/autonomous_robot_pc/gui.py`, `path/csv_io.py`, `path/path_validation.py` | `camera/aruco_localizer.py`, `camera/pose_filter.py`, `camera/pose_stream.py`, `monitoring/logger.py`; pose PC thuộc luồng demo |
 | Khởi động và sức khỏe Pi | `RaspberryPi/Workspace/main.py`, `robot_pi/app/pi_service.py` | `robot_pi/app/main_config.py`, `robot_pi/app/shutdown.py` |
 | HTTP, camera và ArUco Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/camera/camera_service.py` | `robot_pi/vision/aruco_observations.py`, `robot_pi/app/pi_service.py` |
+| Lưu ảnh PNG/JSON trên Pi | `RaspberryPi/Workspace/robot_pi/camera/capture_archive.py`, `robot_pi/api/http_server.py` | `robot_pi/app/pi_service.py`, `robot_pi/app/paths.py` |
 | Mission và lệnh Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/mission/mission_store.py`, `robot_pi/app/pi_service.py` | `robot_pi/uart/uart_protocol.py`, `robot_pi/uart/uart_commands.py` |
 | UART, heartbeat, telemetry Pi | `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `uart_frame.py` | `uart_link.py`, `heartbeat_state.py`, `uart_commands.py`, `uart_telemetry.py` trong cùng thư mục |
 | Boot và lệnh STM32 | `stm32_cube_test/Core/Src/main.c`, `App/Src/uart_protocol.c`, `App/Src/motor_cmd.c` | `App/Src/link_watchdog.c`, `App/Src/status.c`, các header tương ứng trong `App/Inc/` |
