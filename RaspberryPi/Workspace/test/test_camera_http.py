@@ -118,6 +118,10 @@ class CameraHttpTest(unittest.TestCase):
                         connection.close()
 
                 self.assertEqual(post(payload, "bad")[0], 401)
+                self.assertEqual(post({**payload, "capture_id": str(uuid.uuid4()),
+                                       "expected_camera_session_id": "other-session"})[0], 409)
+                self.assertEqual(post({**payload, "capture_id": str(uuid.uuid4()),
+                                       "expected_frame_width_px": 33})[0], 409)
                 with patch("robot_pi.camera.camera_service.CAMERA_MAX_FRAME_AGE_MS", 1):
                     time.sleep(0.02)
                     self.assertEqual(post(payload), (200, record))  # safe retry after save

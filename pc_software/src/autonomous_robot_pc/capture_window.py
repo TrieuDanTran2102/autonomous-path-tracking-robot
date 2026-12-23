@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -11,8 +12,22 @@ from PySide6 import QtCore, QtWidgets
 from autonomous_robot_pc.camera.camera_view import CameraView
 from autonomous_robot_pc.camera.pi_camera import PiCameraWorker
 from autonomous_robot_pc.communication.connection_service import ConnectionService
-from autonomous_robot_pc.communication.http_client import CapturedImageReply, PiError, PiHttpClient
+from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient
 from autonomous_robot_pc.connection_panel import ConnectionPanel
+
+
+@dataclass(frozen=True)
+class DecodedCapture:
+    image: np.ndarray
+
+
+def _read_saved_frame(client: PiHttpClient, session_id: str, capture_id: str) -> DecodedCapture:
+    """Run PNG download and decompression in ConnectionService's worker thread."""
+    saved = client.read_captured_image(session_id, capture_id)
+    image = cv2.imdecode(np.frombuffer(saved.png, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise PiError("bad_response", "Pi returned an invalid saved PNG")
+    return DecodedCapture(image)
 
 
 class CaptureWindow(QtWidgets.QMainWindow):
@@ -139,6 +154,11 @@ class CaptureWindow(QtWidgets.QMainWindow):
         if operation != str(self.epoch) or not self.pi_connected:
             return
         camera = reply.data.get("camera_link") if reply is not None and error is None else None
+        if error is not None:
+            reason = "TOKEN ERROR" if error.kind in ("unauthorized", "forbidden") else "STATUS ERROR"
+            self.pi_state.setText(f"PI LINK: PING OK / {reason}")
+        elif camera is not None:
+            self.pi_state.setText("PI LINK: CONNECTED")
         if not isinstance(camera, dict):
             self._set_camera_ready(False, "CAMERA LINK: LỖI TRẠNG THÁI")
             return
@@ -251,27 +271,22 @@ class CaptureWindow(QtWidgets.QMainWindow):
             host, token = self.pi_link.credentials()
             started = self.capture_service.submit(
                 f"image:{self.epoch}", host, token,
-                lambda client: client.read_captured_image(record["session_id"],
-                                                          record["capture_id"]),
+                lambda client: _read_saved_frame(client, record["session_id"],
+                                                 record["capture_id"]),
             )
             self.capture_busy = started
             self.message.setText("Đã lưu; đang đọc lại đúng PNG từ Pi…" if started
                                  else "Đã lưu nhưng chưa đọc lại được PNG.")
             self._pending_record = record if started else None
-        elif stage == "image" and isinstance(reply, CapturedImageReply):
-            image = cv2.imdecode(np.frombuffer(reply.png, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if image is None:
-                self.message.setText("Pi trả PNG không đọc được; ảnh trước vẫn được giữ.")
-                self._mark_saved_historical()
-            else:
-                self.saved_view.set_frame(image)
-                self.saved_record = self._pending_record
-                self.saved_label.setText(
-                    f"ẢNH ĐÃ LƯU: {self.saved_record['mode']} / "
-                    f"frame {self.saved_record['frame_id']} / "
-                    f"{self.saved_record['capture_id']}"
-                )
-                self.message.setText("Đã xác nhận PNG lưu trên Pi.")
+        elif stage == "image" and isinstance(reply, DecodedCapture):
+            self.saved_view.set_frame(reply.image)
+            self.saved_record = self._pending_record
+            self.saved_label.setText(
+                f"ẢNH ĐÃ LƯU: {self.saved_record['mode']} / "
+                f"frame {self.saved_record['frame_id']} / "
+                f"{self.saved_record['capture_id']}"
+            )
+            self.message.setText("Đã xác nhận PNG lưu trên Pi.")
         self._update_button()
 
     def _mark_saved_historical(self) -> None:

@@ -56,7 +56,8 @@ def test_capture_dashboard_reads_back_saved_png(monkeypatch):
     ok, encoded = cv2.imencode(".png", image)
     assert ok
     captured = []
-    state = {"online": True, "fail_capture": False}
+    state = {"online": True, "fail_capture": False, "fail_read": False,
+             "auth_ok": True}
 
     def transport(method, url, **kwargs):
         route = urlsplit(url).path
@@ -64,6 +65,8 @@ def test_capture_dashboard_reads_back_saved_png(monkeypatch):
         if route == "/v1/ping":
             return response(200, b'{"ok":true}')
         if route == "/v1/status":
+            if not state["auth_ok"]:
+                return response(401, b'{"error":"unauthorized"}')
             data = {"motor_link": {"online": False, "heartbeat_ack_age_ms": None},
                     "camera_link": {"online": state["online"], "frame_id": 3, "frame_age_ms": 10,
                                     "camera_session_id": "pi-session",
@@ -80,6 +83,8 @@ def test_capture_dashboard_reads_back_saved_png(monkeypatch):
                     "camera_session_id": "pi-session"}
             return response(200, json.dumps(data).encode())
         if route.endswith("/image") and method == "GET":
+            if state["fail_read"]:
+                return response(500, b'{"error":"capture_storage_failed"}')
             return response(200, encoded.tobytes(), "image/png")
         raise AssertionError((method, route))
 
@@ -92,27 +97,44 @@ def test_capture_dashboard_reads_back_saved_png(monkeypatch):
     window.pi_link.test_button.click()
     try:
         wait_for(lambda: window.capture_button.isEnabled(), app)
-        window.mode_select.setCurrentIndex(2)
-        window.capture_button.click()
-        assert window.capture_button.text() == "Hủy (3)"
         window.countdown_timer.setInterval(10)
-        wait_for(lambda: window.saved_record is not None, app)
-        assert len(captured) == 1
-        assert captured[0]["mode"] == "pose_test"
-        assert window.saved_record["capture_id"] == captured[0]["capture_id"]
+        for index, mode in enumerate(("calibration", "validation", "pose_test")):
+            window.mode_select.setCurrentIndex(index)
+            wait_for(lambda: window.capture_button.isEnabled(), app)
+            window.capture_button.click()
+            assert window.capture_button.text() == "Hủy (3)"
+            wait_for(lambda: len(captured) == index + 1 and window.saved_record is not None
+                     and window.saved_record["capture_id"] == captured[-1]["capture_id"], app)
+            assert captured[-1]["mode"] == mode
         assert window.saved_view.pixmap() is not None
         assert "ẢNH ĐÃ LƯU" in window.saved_label.text()
+        last_saved_id = window.saved_record["capture_id"]
         window.capture_button.click()
         assert window.capture_button.text() == "Hủy (3)"
         window.capture_button.click()
-        assert len(captured) == 1
+        assert len(captured) == 3
+        state["fail_read"] = True
+        window.capture_button.click()
+        wait_for(lambda: "Đã lưu nhưng chưa đọc lại" in window.message.text(), app)
+        assert len(captured) == 4
+        assert window.saved_record["capture_id"] == last_saved_id
+        state["fail_read"] = False
         state["fail_capture"] = True
         window.capture_button.click()
         wait_for(lambda: "Chụp thất bại" in window.message.text(), app)
-        assert window.saved_record["capture_id"] == captured[0]["capture_id"]
+        assert window.saved_record["capture_id"] == last_saved_id
+        assert len(captured) == 4
+        state["fail_capture"] = False
+        window.countdown_timer.setInterval(1000)
+        window.capture_button.click()
+        assert window.capture_button.text() == "Hủy (3)"
         state["online"] = False
-        wait_for(lambda: not window.capture_button.isEnabled(), app)
+        wait_for(lambda: not window.capture_button.isEnabled()
+                 and window.countdown_remaining is None, app)
+        assert len(captured) == 4  # link loss cancelled the pending capture
         assert "ẢNH LỊCH SỬ" in window.saved_label.text()
         assert window.saved_view.pixmap() is not None
+        state["auth_ok"] = False
+        wait_for(lambda: "TOKEN ERROR" in window.pi_state.text(), app)
     finally:
         window.close()
