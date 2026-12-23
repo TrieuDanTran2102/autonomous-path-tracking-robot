@@ -1,0 +1,9 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "PICO2W_MODULE")(type "KiCad")(uri "${KIPRJMOD}/PICO2W_MODULE.kicad_sym")(options "")(descr "Socketed module"))
+  (lib (name "TB6612_MODULE")(type "KiCad")(uri "${KIPRJMOD}/TB6612_MODULE.kicad_sym")(options "")(descr "Socketed module"))
+  (lib (name "BUCK_MINI_MODULE")(type "KiCad")(uri "${KIPRJMOD}/BUCK_MINI_MODULE.kicad_sym")(options "")(descr "Socketed module"))
+  (lib (name "GY521_MODULE")(type "KiCad")(uri "${KIPRJMOD}/GY521_MODULE.kicad_sym")(options "")(descr "Socketed module"))
+  (lib (name "RobotModule")(type "KiCad")(uri "${KIPRJMOD}/RobotModule.kicad_sym")(options "")(descr "STM32 robot module connector symbols"))
+  (lib (name "RobotModuleV3")(type "KiCad")(uri "${KIPRJMOD}/RobotModuleV3.kicad_sym")(options "")(descr "STM32 robot two-row motor driver module symbols"))
+)

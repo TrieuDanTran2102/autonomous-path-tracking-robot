@@ -1,0 +1,7 @@
+No,Net,From,To,Straight length (mm),Suggested wire (estimate)
+1,GND,J1.2,U5.2 IN-,45,0.75 mm2
+2,SPARE_GP7,U2.10 GP7,J10.3,27,0.08-0.14 mm2
+3,ENC_L_A,U2.21 GP16,J4.5,71,0.08-0.14 mm2
+4,ENC_L_B,U2.22 GP17,J4.6,71,0.08-0.14 mm2
+5,ENC_R_B,U2.25 GP19,J5.6,67,0.08-0.14 mm2
+6,IMU_INT,U2.26 GP20,U6.8 INT,41,0.08-0.14 mm2

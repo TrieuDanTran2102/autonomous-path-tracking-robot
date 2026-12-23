@@ -1,0 +1,548 @@
+(footprint "Buck_Mini_5V_3A_Socket"
+	(version 20241229)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(layer "F.Cu")
+	(descr "hshop Buck Mini 5V 3A (HS2461V) on four single-pin sockets. Component side up. 14.6 x 8.7 spacing measured from the product photo, slots allow adjustment")
+	(tags "module socket through-hole")
+	(property "Reference" "REF**"
+		(at 7.3 0.2 0)
+		(layer "F.SilkS")
+		(uuid "30b61785-adad-4976-a5a4-79ef009d3c49")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Buck_Mini_5V_3A_Socket"
+		(at 7.3 17 0)
+		(layer "F.Fab")
+		(uuid "b17f5275-5de2-4a23-abec-c9ac55f4c083")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "e1259898-5102-4ceb-8f6c-4ad27f2aa737")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "62659168-3e13-4049-9019-f099ed62d3c9")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr through_hole)
+	(fp_line
+		(start 4.5 6.7)
+		(end 10 6.7)
+		(stroke
+			(width 0.3)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "af377c4d-8b33-4d6a-ae9b-3d071e2e808e")
+	)
+	(fp_line
+		(start 10 6.7)
+		(end 8.8 5.9)
+		(stroke
+			(width 0.3)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "bf0f39b6-f97e-4804-aa6c-72d4443e3189")
+	)
+	(fp_line
+		(start 10 6.7)
+		(end 8.8 7.5)
+		(stroke
+			(width 0.3)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "ab5a1b51-d976-4f65-892d-f8cc773bb7da")
+	)
+	(fp_rect
+		(start -1.6 -1.8)
+		(end 16.2 10.5)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "7872208d-4194-4d65-a446-afd5198526a8")
+	)
+	(fp_rect
+		(start -1.8 -1.8)
+		(end 1.8 1.8)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "cb57a12c-31ed-44c4-9ea6-ac39b7f81bfe")
+	)
+	(fp_rect
+		(start -1.8 6.899999)
+		(end 1.8 10.5)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "440336d1-f743-4c6d-86a8-694759110948")
+	)
+	(fp_rect
+		(start 12.799999 -1.8)
+		(end 16.399999 1.8)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "d359a315-4540-4424-86ce-3cba0631daee")
+	)
+	(fp_rect
+		(start 12.799999 6.899999)
+		(end 16.399999 10.5)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "4fe4696a-98e0-4ec7-b921-cc71943822ef")
+	)
+	(fp_rect
+		(start -1.45 -1.65)
+		(end 16.05 10.35)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "a9345308-3916-4062-bbe8-f0e1c4835a8f")
+	)
+	(fp_text user "IN"
+		(at 2.6 8.7 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "1214a0b5-57e5-43cf-913a-8e25076acc34")
+		(effects
+			(font
+				(size 0.9 0.9)
+				(thickness 0.135)
+			)
+		)
+	)
+	(fp_text user "+"
+		(at 0 6.399999 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "1f9aa992-e8c9-4179-be91-487203fce7c7")
+		(effects
+			(font
+				(size 0.9 0.9)
+				(thickness 0.135)
+			)
+		)
+	)
+	(fp_text user "5V"
+		(at 11.899999 8.7 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "38c95751-614f-48fe-8f80-dd1e347271a9")
+		(effects
+			(font
+				(size 0.9 0.9)
+				(thickness 0.135)
+			)
+		)
+	)
+	(fp_text user "+"
+		(at 14.6 6.399999 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "f8360a5e-86e8-49dd-9aa8-488cfd774565")
+		(effects
+			(font
+				(size 0.9 0.9)
+				(thickness 0.135)
+			)
+		)
+	)
+	(fp_text user "IN+"
+		(at 1.8 8.7 0)
+		(unlocked yes)
+		(layer "B.SilkS")
+		(uuid "0a2709b1-9571-4ef3-b49f-3a2bc39189a3")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify right mirror)
+		)
+	)
+	(fp_text user "OUT+"
+		(at 12.799999 8.7 0)
+		(unlocked yes)
+		(layer "B.SilkS")
+		(uuid "873e681e-c515-4b58-8871-8fb0957b70ff")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify left mirror)
+		)
+	)
+	(fp_text user "IN-"
+		(at 1.8 0 0)
+		(unlocked yes)
+		(layer "B.SilkS")
+		(uuid "b027966d-13d6-46a7-beb7-a74ba8633824")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify right mirror)
+		)
+	)
+	(fp_text user "OUT-"
+		(at 12.799999 0 0)
+		(unlocked yes)
+		(layer "B.SilkS")
+		(uuid "d4c1de19-3d78-4f17-83ed-ea6bafc139d1")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify left mirror)
+		)
+	)
+	(fp_text user "Slot 1.3 x 1.9 - fit the module before soldering"
+		(at 7.3 13.5 0)
+		(unlocked yes)
+		(layer "Cmts.User")
+		(uuid "2769a1a1-8d0d-4983-b361-5b645eddfa37")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(fp_text user "OUT+"
+		(at 12.799999 8.7 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "35ba9df9-955d-4138-983e-fb0b9d466dfb")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify right)
+		)
+	)
+	(fp_text user "IN-"
+		(at 1.8 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "93eaadca-54cc-48fa-befd-e44e48121556")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify left)
+		)
+	)
+	(fp_text user "OUT-"
+		(at 12.799999 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "ae7b731a-7963-4eef-9023-0cba4fabe7aa")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify right)
+		)
+	)
+	(fp_text user "IN+"
+		(at 1.8 8.7 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "bd77776d-4692-419a-94a0-911507bb4e3a")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify left)
+		)
+	)
+	(dimension
+		(type orthogonal)
+		(layer "Cmts.User")
+		(uuid "13933112-f5b7-4d43-8f30-46b945e2c983")
+		(pts
+			(xy 0 0) (xy 14.6 0)
+		)
+		(height -3.8)
+		(orientation 0)
+		(format
+			(prefix "")
+			(suffix "")
+			(units 2)
+			(units_format 0)
+			(precision 2)
+			(suppress_zeroes yes)
+		)
+		(style
+			(thickness 0.1)
+			(arrow_length 0.8)
+			(text_position_mode 0)
+			(arrow_direction outward)
+			(extension_height 0.58642)
+			(extension_offset 0.4)
+			(keep_text_aligned yes)
+		)
+		(gr_text "14.6"
+			(at 7.3 -4.82 0)
+			(layer "Cmts.User")
+			(uuid "13933112-f5b7-4d43-8f30-46b945e2c983")
+			(effects
+				(font
+					(size 0.9 0.9)
+					(thickness 0.12)
+				)
+			)
+		)
+	)
+	(dimension
+		(type orthogonal)
+		(layer "Cmts.User")
+		(uuid "3074cbcf-1fa9-4c5a-aeb1-454a3dd71b6a")
+		(pts
+			(xy -1.45 -1.65) (xy 16.05 -1.65)
+		)
+		(height -4.85)
+		(orientation 0)
+		(format
+			(prefix "")
+			(suffix "")
+			(units 2)
+			(units_format 0)
+			(precision 2)
+			(suppress_zeroes yes)
+		)
+		(style
+			(thickness 0.1)
+			(arrow_length 0.8)
+			(text_position_mode 0)
+			(arrow_direction outward)
+			(extension_height 0.58642)
+			(extension_offset 0.4)
+			(keep_text_aligned yes)
+		)
+		(gr_text "17.5"
+			(at 7.3 -7.52 0)
+			(layer "Cmts.User")
+			(uuid "3074cbcf-1fa9-4c5a-aeb1-454a3dd71b6a")
+			(effects
+				(font
+					(size 0.9 0.9)
+					(thickness 0.12)
+				)
+			)
+		)
+	)
+	(dimension
+		(type orthogonal)
+		(layer "Cmts.User")
+		(uuid "69af224d-6e70-4fe0-b919-6b910d6cfb21")
+		(pts
+			(xy 16.05 -1.65) (xy 16.05 10.35)
+		)
+		(height 5.449999)
+		(orientation 1)
+		(format
+			(prefix "")
+			(suffix "")
+			(units 2)
+			(units_format 0)
+			(precision 2)
+			(suppress_zeroes yes)
+		)
+		(style
+			(thickness 0.1)
+			(arrow_length 0.8)
+			(text_position_mode 0)
+			(arrow_direction outward)
+			(extension_height 0.58642)
+			(extension_offset 0.4)
+			(keep_text_aligned yes)
+		)
+		(gr_text "12"
+			(at 20.479999 4.35 90)
+			(layer "Cmts.User")
+			(uuid "69af224d-6e70-4fe0-b919-6b910d6cfb21")
+			(effects
+				(font
+					(size 0.9 0.9)
+					(thickness 0.12)
+				)
+			)
+		)
+	)
+	(dimension
+		(type orthogonal)
+		(layer "Cmts.User")
+		(uuid "71151746-a8c4-45c3-82e9-2a9214ee09b8")
+		(pts
+			(xy 14.6 0) (xy 14.6 8.7)
+		)
+		(height 3.9)
+		(orientation 1)
+		(format
+			(prefix "")
+			(suffix "")
+			(units 2)
+			(units_format 0)
+			(precision 2)
+			(suppress_zeroes yes)
+		)
+		(style
+			(thickness 0.1)
+			(arrow_length 0.8)
+			(text_position_mode 0)
+			(arrow_direction outward)
+			(extension_height 0.58642)
+			(extension_offset 0.4)
+			(keep_text_aligned yes)
+		)
+		(gr_text "8.7"
+			(at 17.48 4.35 90)
+			(layer "Cmts.User")
+			(uuid "71151746-a8c4-45c3-82e9-2a9214ee09b8")
+			(effects
+				(font
+					(size 0.9 0.9)
+					(thickness 0.12)
+				)
+			)
+		)
+	)
+	(pad "1" thru_hole rect
+		(at 0 8.7)
+		(size 2.5 3)
+		(drill oval 1.3 1.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(thermal_bridge_angle 45)
+		(uuid "bbab7144-3bc1-4d10-8e9c-3805f664ef71")
+	)
+	(pad "2" thru_hole oval
+		(at 0 0)
+		(size 2.5 3)
+		(drill oval 1.3 1.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(thermal_bridge_angle 45)
+		(uuid "cbad63c5-dad5-41c6-a796-fc67b59663e9")
+	)
+	(pad "3" thru_hole oval
+		(at 14.6 8.7)
+		(size 2.5 3)
+		(drill oval 1.3 1.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(thermal_bridge_angle 45)
+		(uuid "dee0353f-508f-494e-a83c-e0b44a6fc331")
+	)
+	(pad "4" thru_hole oval
+		(at 14.6 0)
+		(size 2.5 3)
+		(drill oval 1.3 1.9)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(thermal_bridge_angle 45)
+		(uuid "65d80097-9774-44d0-acba-9006eff3ee09")
+	)
+	(embedded_fonts no)
+	(model "${KICAD9_3DMODEL_DIR}/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x01_P2.54mm_Vertical.step"
+		(offset
+			(xyz 0 -8.7 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+	(model "${KICAD9_3DMODEL_DIR}/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x01_P2.54mm_Vertical.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+	(model "${KICAD9_3DMODEL_DIR}/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x01_P2.54mm_Vertical.step"
+		(offset
+			(xyz 14.6 -8.7 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+	(model "${KICAD9_3DMODEL_DIR}/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x01_P2.54mm_Vertical.step"
+		(offset
+			(xyz 14.6 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

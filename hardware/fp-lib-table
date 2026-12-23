@@ -1,0 +1,7 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "PICO2W_MODULE")(type "KiCad")(uri "${KIPRJMOD}/PICO2W_MODULE.pretty")(options "")(descr "Socketed module"))
+  (lib (name "TB6612_MODULE")(type "KiCad")(uri "${KIPRJMOD}/TB6612_MODULE.pretty")(options "")(descr "Socketed module"))
+  (lib (name "BUCK_MINI_MODULE")(type "KiCad")(uri "${KIPRJMOD}/BUCK_MINI_MODULE.pretty")(options "")(descr "Socketed module"))
+  (lib (name "GY521_MODULE")(type "KiCad")(uri "${KIPRJMOD}/GY521_MODULE.pretty")(options "")(descr "Socketed module"))
+)

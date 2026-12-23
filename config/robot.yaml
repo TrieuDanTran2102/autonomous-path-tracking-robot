@@ -2,11 +2,11 @@ schema_version: 1
 robot:
   drive_type: skid_steer_4wd
   motor_count: 4
-  wheel_diameter_m: null       # TODO: đo đường kính thực tế
-  wheel_base_m: null           # TODO: khoảng cách trục trước-sau
-  track_width_m: null          # TODO: khoảng cách tâm bánh trái-phải
-  encoder_pulses_per_rev: null # TODO: xác nhận PPR tại trục bánh
-  gear_ratio: null             # TODO: xác nhận tỉ số truyền
+  wheel_diameter_m: 0.065      # Đường kính danh định 65 mm theo thông số bánh; kiểm tra khi lắp lên xe
+  wheel_base_m: 0.16           # Ước tính theo số đo người dùng: trục trước-sau khoảng 15-17 cm
+  track_width_m: 0.152         # Ước tính: 125 mm giữa mép trong hai bánh + lốp rộng 27 mm
+  encoder_pulses_per_rev: null # IC18091 không có encoder; cần xác định encoder thực tế trên xe
+  gear_ratio: 90               # Tỉ số danh định 1:90 theo trang sản phẩm động cơ người dùng gửi
 limits:
   max_linear_speed_mps: 0.30
   max_angular_speed_radps: 1.20
