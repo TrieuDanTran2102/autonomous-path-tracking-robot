@@ -42,6 +42,7 @@ INTERMEDIATE_DIRS = $(OBJ_DIR) $(DEP_DIR) $(LST_DIR) $(MAP_DIR)
 # C sources
 C_SOURCES =  \
 Core/Src/main.c \
+App/Src/mpu6050.c \
 App/Src/app_main.c \
 App/Src/motor_control.c \
 App/Src/motor_console.c \

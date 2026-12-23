@@ -485,3 +485,11 @@ main()
   └── while (1)
           └── app_step()
 ```
+
+## MPU6050 và lệnh quay theo góc
+
+Gắn cảm biến với trục +Z hướng lên. I2C1 dùng PB8 (SCL), PB9 (SDA) chung với ToF. Firmware dò địa chỉ 0x68 và 0x69 khi khởi động. Giữ xe đứng yên, động cơ tắt trong 200 mẫu đầu (ít nhất 2 giây). Gửi `imu` qua USART1. Khi ready=1, xoay xe sang trái bằng tay với nguồn động cơ ngắt và kiểm tra yaw_x10 tăng. Chia yaw_x10 cho 10 để lấy góc theo độ.
+
+Gửi `rotate left 60` hoặc `rotate right 90` để xoay tại chỗ từ hướng hiện tại. Góc nguyên hợp lệ từ 5 đến 180 độ. Firmware giảm PWM khi gần mục tiêu, chỉnh ngược nếu quá góc và báo hoàn tất khi sai số trong ±2°, tốc độ quay ≤4°/s liên tục 150 ms. Lỗi cảm biến, quay sai chiều quá 5° hoặc quá 10 giây sẽ hủy cú quay. Dùng `stop` để dừng sớm.
+
+Lệnh `route square` hoặc launcher `square_route_uart.py` mặc định đo mỗi góc phải 90° bằng gyro. Mỗi cạnh chạy thẳng 5 giây. Tham số `--turn-ms` chọn chế độ quay theo thời gian cũ. Độ chính xác trên sàn cần đối chiếu với vạch chuẩn.

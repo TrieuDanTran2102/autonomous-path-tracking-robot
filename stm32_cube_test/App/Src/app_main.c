@@ -6,6 +6,7 @@
 #include "status.h"
 #include "system_error.h"
 #include "main.h"
+#include "mpu6050.h"
 
 #define CONTROL_PERIOD_MS 10U
 static uint32_t previous_sample_ms;
@@ -54,10 +55,11 @@ void app_init(void)
     if (motor_console_init(&huart1) != 0)
     {
         system_error_raise(SYSTEM_ERROR_MOTOR_INIT);
-        (void)DEBUG_LOG_ERROR("USART1 RX DMA init failed; motors disabled");
+        (void)STATUS_ERROR("USART1 RX DMA init failed; motors disabled");
         Error_Handler();
     }
     motor_console_set_speed_controllers(&speed_controllers);
+    mpu6050_init();
     (void)STATUS_INFO("application initialized; PWM outputs are disabled");
 }
 
@@ -92,9 +94,10 @@ void app_step(void)
         {
             speed_controller_set_enabled(&speed_controllers, 0);
             (void)motor_control_stop_all();
-            (void)DEBUG_LOG_ERROR("PI update failed; motors stopped");
+            (void)STATUS_ERROR("PI update failed; motors stopped");
         }
     }
 
-    motor_console_process(now_ms);
+    mpu6050_update();
+    motor_console_process(HAL_GetTick());
 }

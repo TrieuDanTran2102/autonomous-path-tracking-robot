@@ -37,7 +37,7 @@ python software_read_encoder/square_route_uart.py --port COM13 --stop
 ```
 
 Script gửi lệnh UART ở **921600, 8N1** và đóng cổng sau khi STM32 xác nhận. STM32 tự lặp
-bốn cạnh, mỗi cạnh đi thẳng 10 giây; dừng 0,5 giây, quay phải tại chỗ theo `--turn-ms`,
+bốn cạnh, mỗi cạnh đi thẳng 5 giây; dừng 0,5 giây, quay phải tại chỗ theo `--turn-ms`,
 rồi dừng 0,5 giây trước cạnh tiếp. Sau cạnh thứ tư có thêm cú quay phải để bắt đầu vòng mới.
 Route chạy tiếp khi đóng script/GUI, cho tới khi tắt nguồn, gửi `--stop`/`stop`, hoặc có lỗi
 motor. Có thể mở lại GUI sau khi script kết thúc; các lệnh đọc trạng thái không hủy route.
