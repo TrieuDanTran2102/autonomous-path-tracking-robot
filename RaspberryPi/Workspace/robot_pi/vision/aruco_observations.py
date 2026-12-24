@@ -5,10 +5,18 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from robot_pi.camera.camera_service import CAMERA_MAX_FRAME_AGE_MS, CameraFeed, RawCameraFrame
 from robot_pi.vision.aruco_scan import ArucoScanner, MarkerObservation
+
+if TYPE_CHECKING:
+    from robot_pi.vision.aruco_pose_log import ArucoPoseRecorder
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -21,9 +29,11 @@ class _ScanResult:
 class ArucoObservationFeed:
     """Scan new published frames in the background; HTTP only reads snapshots."""
 
-    def __init__(self, camera: CameraFeed, *, session_id: str | None = None) -> None:
+    def __init__(self, camera: CameraFeed, *, session_id: str | None = None,
+                 pose_recorder: ArucoPoseRecorder | None = None) -> None:
         self.camera = camera
         self.session_id = session_id or uuid.uuid4().hex
+        self.pose_recorder = pose_recorder
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -93,12 +103,29 @@ class ArucoObservationFeed:
     def _run(self) -> None:
         scanner = None
         last_frame_id = None
+        stale_logged_frame_id = None
         while not self._stop.is_set():
             frame = self.camera.latest_raw()
-            if frame is None or frame.frame_id == last_frame_id:
+            if frame is None:
+                if self.pose_recorder is not None:
+                    with self._lock:
+                        previous = self._result
+                    if (previous is not None
+                            and previous.frame.frame_id != stale_logged_frame_id
+                            and (time.monotonic() - previous.frame.captured_at) * 1000
+                            >= CAMERA_MAX_FRAME_AGE_MS):
+                        stale_logged_frame_id = previous.frame.frame_id
+                        try:
+                            self.pose_recorder.record(previous.frame, ())
+                        except Exception:
+                            log.exception("ArUco stale pose log failed")
+                self._stop.wait(0.02)
+                continue
+            if frame.frame_id == last_frame_id:
                 self._stop.wait(0.02)
                 continue
             last_frame_id = frame.frame_id
+            scan_started = time.perf_counter()
             try:
                 if scanner is None:
                     scanner = ArucoScanner()
@@ -108,3 +135,11 @@ class ArucoObservationFeed:
                 scanner = None
             with self._lock:
                 self._result = result
+            # Stage 0's observation contract is published before PnP or disk I/O.
+            if self.pose_recorder is not None:
+                try:
+                    self.pose_recorder.record(frame, result.observations,
+                                              scan_error=result.error,
+                                              scan_time_ms=(time.perf_counter() - scan_started) * 1000)
+                except Exception:
+                    log.exception("ArUco pose log failed; marker observations remain available")

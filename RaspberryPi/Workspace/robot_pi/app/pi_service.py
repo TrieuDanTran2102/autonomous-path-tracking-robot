@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import uuid
@@ -132,7 +133,21 @@ class CameraComponent:
             self.archive = CaptureArchive(self.feed, self.session_id, aruco_data_directory())
         except ValueError as exc:
             log.warning("Capture storage unavailable: %s", exc)
-        self.aruco = ArucoObservationFeed(self.feed, session_id=self.session_id)
+        pose_recorder = None
+        intrinsics_file = os.environ.get("PI_ARUCO_POSE_INTRINSICS")
+        marker_map_file = os.environ.get("PI_ARUCO_MARKER_MAP")
+        if intrinsics_file and marker_map_file and self.archive is not None:
+            from robot_pi.vision.aruco_pose_log import ArucoPoseRecorder
+
+            pose_recorder = ArucoPoseRecorder(
+                root=self.archive.data_root, camera_config=self.feed.config,
+                session_id=self.session_id,
+                intrinsics_path=Path(intrinsics_file).expanduser(),
+                marker_map_path=Path(marker_map_file).expanduser())
+        elif intrinsics_file or marker_map_file:
+            log.warning("Live ArUco pose requires both PI_ARUCO_POSE_INTRINSICS and PI_ARUCO_MARKER_MAP")
+        self.aruco = ArucoObservationFeed(self.feed, session_id=self.session_id,
+                                          pose_recorder=pose_recorder)
         self.aruco.start()
 
     def health(self) -> ComponentHealth:
