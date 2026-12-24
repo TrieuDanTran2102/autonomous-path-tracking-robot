@@ -9,6 +9,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -253,6 +254,17 @@ class ReplayPoseTest(unittest.TestCase):
         self.assertEqual(result["reason"], "PNP_AMBIGUOUS", result["candidates"])
         self.assertIsNone(result["pose"])
         self.assertEqual(len(result["candidates"]), 2)
+
+    def test_pnp_solver_with_no_solution_returns_null_for_that_frame(self):
+        capture_id = self.save(self.marker_image())
+        # OpenCV's documented zero-solution result at the library boundary.
+        with patch("robot_pi.vision.camera_pose.cv2.solvePnPGeneric",
+                   return_value=(0, (), (), None)):
+            code, records = self.replay()
+        self.assertEqual(code, 0)
+        self.assertIsNone(records[capture_id]["pose"])
+        self.assertEqual(records[capture_id]["reason"], "PNP_FAILED")
+        self.assertEqual(records[capture_id]["marker_ids_observed"], [7])
 
     def test_live_pnp_failure_does_not_hide_stage_zero_marker_over_http(self):
         class FakeCapture:
