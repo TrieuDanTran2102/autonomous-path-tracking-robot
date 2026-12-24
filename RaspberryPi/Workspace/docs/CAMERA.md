@@ -111,7 +111,51 @@ Dữ liệu mặc định ở `~/.local/share/robot-pi/aruco/`, hoặc đường
 trong `PI_ARUCO_DATA_DIR`, ngoài cây source. Mỗi phiên có `session.json`; ảnh
 `calibration`, `validation`, `pose_test` nằm trong thư mục tương ứng theo cặp
 `<capture_id>.png`/`<capture_id>.json`. Ảnh `camera_probe.jpg` vẫn chỉ là phép
-kiểm tra nhanh và có thể bị ghi đè. Thu ảnh chưa tự tính nội tại hay pose xe.
+kiểm tra nhanh và có thể bị ghi đè. Thao tác thu ảnh chưa tự tính nội tại hay pose xe.
+
+### Hiệu chuẩn nội tại offline bằng chessboard A4 (ticket 02)
+
+In **một** bàn cờ đen trắng trên A4 ở tỉ lệ 100%, không dùng "fit to page". Đếm
+**góc trong** theo chiều ngang/dọc (không phải số ô), rồi đo cạnh ô **trên bản in
+thật** bằng thước, đơn vị mm. Ghi thông số vào `<data_root>/chessboard.json`.
+Ví dụ sau chỉ đúng nếu bản in của bạn thực sự có 7 × 5 góc trong và đo được
+cạnh ô 21,4 mm; thay các số theo bản in của bạn:
+
+```json
+{
+  "schema_version": 1,
+  "inner_corners_x": 7,
+  "inner_corners_y": 5,
+  "square_size_mm": 21.4
+}
+```
+
+Trong công cụ chụp PC, lưu ảnh bàn cờ ở nhiều vị trí/góc nhìn vào mode
+`calibration`; lưu **ảnh khác** vào mode `validation`. Ảnh validation không được
+dùng để tính ma trận camera. Tìm UUID của phiên trong thư mục `sessions/` rồi
+chạy từ gốc repository trên Pi (không cần mở camera cho lệnh offline):
+
+```bash
+ls ~/.local/share/robot-pi/aruco/sessions
+PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.calibrate_camera \
+  --session-id <session_uuid>
+```
+
+Lệnh dùng `PI_ARUCO_DATA_DIR` nếu đã đặt; cũng có thể truyền `--data-root
+/đường/dẫn/tuyệt/đối`. Lặp `--session-id <uuid>` để dùng nhiều phiên có **cùng
+chế độ camera**. Có thể truyền `--board /đường/dẫn/chessboard.json` và
+`--version <uuid>`; mặc định lệnh tự tạo UUID phiên hiệu chuẩn mới và không ghi
+đè kết quả cũ. Thiếu số góc/cạnh ô hoặc sai chế độ camera sẽ báo lỗi rõ ràng.
+
+Lệnh in đường dẫn tới `intrinsics/<calibration_version>/intrinsics.json` và
+`report.md`. File JSON giữ ma trận camera, hệ số méo, kích thước/chế độ ảnh,
+thông số bàn cờ và ID những ảnh đã dùng để fit. Báo cáo liệt kê `USED_FOR_FIT`,
+`VALIDATED_ONLY`, `SKIPPED` hoặc `REJECTED` theo từng ảnh; ảnh validation có
+RMS chiếu lại tính bằng pixel. Ảnh không nhận đủ góc được đánh dấu
+`selected: false` kèm lý do trong JSON cạnh ảnh, để lần chạy sau bỏ qua; PNG
+gốc không bị sửa. Không có ngưỡng đạt/không đạt cố định trước khi thử bằng
+camera và bản in thật. Lệnh xuất thông số khử méo để dùng về sau, **không tạo
+hàng loạt ảnh đã khử méo**.
 
 ```bash
 curl http://PI_IP:8000/v1/ping
