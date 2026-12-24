@@ -28,6 +28,7 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | Khởi động và sức khỏe Pi | `RaspberryPi/Workspace/main.py`, `robot_pi/app/pi_service.py` | `robot_pi/app/main_config.py`, `robot_pi/app/shutdown.py` |
 | HTTP, camera và ArUco Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/camera/camera_service.py` | `robot_pi/vision/aruco_observations.py`, `robot_pi/app/pi_service.py` |
 | Lưu ảnh PNG/JSON trên Pi | `RaspberryPi/Workspace/robot_pi/camera/capture_archive.py`, `robot_pi/api/http_server.py` | `robot_pi/app/pi_service.py`, `robot_pi/app/paths.py` |
+| Hiệu chuẩn nội tại camera offline trên Pi | `RaspberryPi/Workspace/robot_pi/diagnostics/calibrate_camera.py`, `robot_pi/vision/camera_intrinsics.py` | `robot_pi/camera/capture_archive.py` (định dạng PNG/JSON), `robot_pi/app/paths.py`, `RaspberryPi/Workspace/test/test_camera_intrinsics.py` |
 | Mission và lệnh Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/mission/mission_store.py`, `robot_pi/app/pi_service.py` | `robot_pi/uart/uart_protocol.py`, `robot_pi/uart/uart_commands.py` |
 | UART, heartbeat, telemetry Pi | `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `uart_frame.py` | `uart_link.py`, `heartbeat_state.py`, `uart_commands.py`, `uart_telemetry.py` trong cùng thư mục |
 | Boot và lệnh STM32 | `stm32_cube_test/Core/Src/main.c`, `App/Src/uart_protocol.c`, `App/Src/motor_cmd.c` | `App/Src/link_watchdog.c`, `App/Src/status.c`, các header tương ứng trong `App/Inc/` |

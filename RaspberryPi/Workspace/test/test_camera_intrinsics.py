@@ -20,6 +20,7 @@ class OfflineCalibrationTest(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.session_id = str(uuid.uuid4())
         self.version = str(uuid.uuid4())
+        self.next_frame_id = 0
         self.mode = {"device": "camera-0", "width_px": None, "height_px": None,
                      "fps": None, "frame_width_px": 640, "frame_height_px": 480}
         session = self.root / "sessions" / self.session_id
@@ -51,13 +52,14 @@ class OfflineCalibrationTest(unittest.TestCase):
         return cv2.warpPerspective(board, transform, (640, 480), borderValue=255)
 
     def _save(self, mode, image, selected=True):
+        self.next_frame_id += 1
         capture_id = str(uuid.uuid4())
         folder = self.root / "sessions" / self.session_id / mode
         folder.mkdir(parents=True, exist_ok=True)
         self.assertTrue(cv2.imwrite(str(folder / f"{capture_id}.png"), image))
         record = {"schema_version": 1, "session_id": self.session_id,
                   "capture_id": capture_id, "mode": mode,
-                  "camera_session_id": "camera-run", "frame_id": 1,
+                  "camera_session_id": "camera-run", "frame_id": self.next_frame_id,
                   "capture_time_ms": 1000, "frame_width_px": 640,
                   "frame_height_px": 480, "file_name": f"{capture_id}.png",
                   "selected": selected}
@@ -141,6 +143,38 @@ class OfflineCalibrationTest(unittest.TestCase):
 
         self.assertEqual(self._run(), 2)
         self.assertFalse((self.root / "intrinsics" / self.version).exists())
+
+    def test_validation_cannot_reuse_a_training_frame_under_another_capture_id(self):
+        training = self._save("calibration", self._board())
+        validation = self._save("validation", self._board())
+        train_record = json.loads((self.root / "sessions" / self.session_id /
+                                   "calibration" / f"{training}.json").read_text(encoding="utf-8"))
+        validation_path = self.root / "sessions" / self.session_id / "validation" / f"{validation}.json"
+        validation_record = json.loads(validation_path.read_text(encoding="utf-8"))
+        validation_record["frame_id"] = train_record["frame_id"]
+        validation_record["capture_time_ms"] = train_record["capture_time_ms"]
+        validation_path.write_text(json.dumps(validation_record), encoding="utf-8")
+
+        self.assertEqual(self._run(), 0)
+        result = json.loads((self.root / "intrinsics" / self.version /
+                             "intrinsics.json").read_text(encoding="utf-8"))
+        row = next(row for row in result["validation"] if row["capture_id"] == validation)
+        self.assertEqual((row["status"], row["reason"]),
+                         ("REJECTED", "validation_reuses_fit_frame"))
+        self.assertIs(json.loads(validation_path.read_text(encoding="utf-8"))["selected"], False)
+
+    def test_failed_fit_reports_rejected_training_images_without_touching_validation(self):
+        calibration = self._save("calibration", np.full((480, 640), 255, np.uint8))
+        validation = self._save("validation", np.full((480, 640), 255, np.uint8))
+        validation_path = self.root / "sessions" / self.session_id / "validation" / f"{validation}.json"
+
+        self.assertEqual(self._run(), 2)
+        output = self.root / "intrinsics" / self.version
+        report = (output / "report.md").read_text(encoding="utf-8")
+        self.assertIn(calibration, report)
+        self.assertIn("chessboard_corners_not_found", report)
+        self.assertFalse((output / "intrinsics.json").exists())
+        self.assertIs(json.loads(validation_path.read_text(encoding="utf-8"))["selected"], True)
 
 
 if __name__ == "__main__":

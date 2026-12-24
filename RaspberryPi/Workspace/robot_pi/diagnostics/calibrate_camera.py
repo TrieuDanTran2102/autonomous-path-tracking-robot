@@ -128,8 +128,8 @@ def _read_mode(root: Path, session_id: str, mode: str, camera_mode: dict,
     return samples, rows
 
 
-def _report(version: str, board: Chessboard, camera_mode: dict, fit_rms: float,
-            rows: list[dict]) -> str:
+def _report(version: str, board: Chessboard, camera_mode: dict, fit_rms: float | None,
+            rows: list[dict], failure: str | None = None) -> str:
     fit_count = sum(row.get("status") == "USED_FOR_FIT" for row in rows)
     validation_count = sum(row.get("status") == "VALIDATED_ONLY" for row in rows)
     lines = ["# Báo cáo hiệu chuẩn nội tại camera", "",
@@ -138,11 +138,14 @@ def _report(version: str, board: Chessboard, camera_mode: dict, fit_rms: float,
              f"cạnh ô đo: {board.square_size_mm:g} mm",
              f"- Kích thước ảnh: {camera_mode['frame_width_px']} × "
              f"{camera_mode['frame_height_px']} px",
-             f"- RMS fit (px): {fit_rms:.4f}",
+             f"- Trạng thái: {'CALIBRATION_FAILED' if failure else 'CALIBRATED'}",
+             f"- RMS fit (px): {fit_rms:.4f}" if fit_rms is not None else
+             "- RMS fit (px): chưa có",
              f"- Ảnh dùng để fit: {fit_count}; ảnh validation đánh giá được: {validation_count}",
              "- Chưa có đánh giá độc lập." if validation_count == 0 else
              "- Validation chỉ đánh giá sau fit, không tham gia tính nội tại.",
              "- Chưa áp dụng ngưỡng chấp nhận; cần đo với camera và bản in thật.",
+             f"- Nguyên nhân thất bại: {failure}" if failure else "",
              "", "| Bộ ảnh | Phiên | Capture ID | Kết quả | Chi tiết |",
              "| --- | --- | --- | --- | --- |"]
     for row in rows:
@@ -152,6 +155,19 @@ def _report(version: str, board: Chessboard, camera_mode: dict, fit_rms: float,
         lines.append(f"| {row['mode']} | `{row['session_id']}` | `{row['capture_id']}` | "
                      f"{row['status']} | {detail or ''} |")
     return "\n".join(lines) + "\n"
+
+
+def _write_output(output: Path, report: str, artifact: dict | None = None) -> None:
+    try:
+        output.mkdir(parents=True, exist_ok=False)
+        (output / "report.md").write_text(report, encoding="utf-8")
+        if artifact is not None:
+            (output / "intrinsics.json").write_text(
+                json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except FileExistsError as exc:
+        raise CalibrationError(f"calibration version already exists: {output.name}") from exc
+    except OSError as exc:
+        raise CalibrationError(f"cannot write calibration output: {exc}") from exc
 
 
 def calibrate(root: Path, session_ids: list[str], version: str, board_path: Path) -> Path:
@@ -165,21 +181,32 @@ def calibrate(root: Path, session_ids: list[str], version: str, board_path: Path
         raise CalibrationError("camera_mode_mismatch: selected sessions use different camera modes")
     all_rows: list[dict] = []
     training: list[tuple[dict, object]] = []
-    validation: list[tuple[dict, object]] = []
     for session_id, manifest in zip(session_ids, manifests):
         camera_session_id = manifest["camera_session_id"]
         samples, rows = _read_mode(root, session_id, "calibration", camera_mode,
                                    camera_session_id, board)
         training.extend(samples)
         all_rows.extend(rows)
+    try:
+        rms, matrix, distortion = fit_camera(
+            board, (camera_mode["frame_width_px"], camera_mode["frame_height_px"]),
+            [corners for _, corners in training])
+    except CalibrationError as exc:
+        for row in all_rows:
+            if row.get("status") == "DETECTED":
+                row["status"] = "NOT_FITTED"
+        _write_output(output, _report(version, board, camera_mode, None, all_rows, str(exc)))
+        raise CalibrationError(f"{exc}; report: {output / 'report.md'}") from exc
+
+    validation: list[tuple[dict, object]] = []
+    for session_id, manifest in zip(session_ids, manifests):
         samples, rows = _read_mode(root, session_id, "validation", camera_mode,
-                                   camera_session_id, board)
+                                   manifest["camera_session_id"], board)
         validation.extend(samples)
         all_rows.extend(rows)
-    rms, matrix, distortion = fit_camera(
-        board, (camera_mode["frame_width_px"], camera_mode["frame_height_px"]),
-        [corners for _, corners in training])
     fit_ids = {(record["session_id"], record["capture_id"]) for record, _ in training}
+    fit_frames = {(record["camera_session_id"], record["frame_id"])
+                  for record, _ in training}
     validation_by_id = {(record["session_id"], record["capture_id"]): (record, corners)
                         for record, corners in validation}
     for row in all_rows:
@@ -189,8 +216,14 @@ def calibrate(root: Path, session_ids: list[str], version: str, board_path: Path
         if row["mode"] == "calibration" and key in fit_ids:
             row["status"] = "USED_FOR_FIT"
         elif row["mode"] == "validation":
+            record, corners = validation_by_id[key]
+            if (record["camera_session_id"], record["frame_id"]) in fit_frames:
+                reason = "validation_reuses_fit_frame"
+                _mark_excluded(root / "sessions" / row["session_id"] /
+                               "validation" / f"{row['capture_id']}.json", record, reason)
+                row.update(status="REJECTED", reason=reason)
+                continue
             try:
-                record, corners = validation_by_id[key]
                 row["reprojection_rms_px"] = reprojection_rms(
                     board, corners, matrix, distortion)
                 row["status"] = "VALIDATED_ONLY"
@@ -209,16 +242,7 @@ def calibrate(root: Path, session_ids: list[str], version: str, board_path: Path
                 "distortion_coefficients": distortion.ravel().tolist(),
                 "fit_rms_px": float(rms), "fit_sources": fit_sources,
                 "validation": [row for row in all_rows if row["mode"] == "validation"]}
-    try:
-        output.mkdir(parents=True, exist_ok=False)
-        (output / "intrinsics.json").write_text(
-            json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        (output / "report.md").write_text(
-            _report(version, board, camera_mode, rms, all_rows), encoding="utf-8")
-    except FileExistsError as exc:
-        raise CalibrationError(f"calibration version already exists: {version}") from exc
-    except OSError as exc:
-        raise CalibrationError(f"cannot write calibration output: {exc}") from exc
+    _write_output(output, _report(version, board, camera_mode, rms, all_rows), artifact)
     return output
 
 

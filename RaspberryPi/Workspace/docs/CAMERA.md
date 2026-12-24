@@ -153,7 +153,10 @@ thông số bàn cờ và ID những ảnh đã dùng để fit. Báo cáo liệ
 `VALIDATED_ONLY`, `SKIPPED` hoặc `REJECTED` theo từng ảnh; ảnh validation có
 RMS chiếu lại tính bằng pixel. Ảnh không nhận đủ góc được đánh dấu
 `selected: false` kèm lý do trong JSON cạnh ảnh, để lần chạy sau bỏ qua; PNG
-gốc không bị sửa. Không có ngưỡng đạt/không đạt cố định trước khi thử bằng
+gốc không bị sửa. Nếu hai ID ảnh thuộc `calibration` và `validation` trỏ tới
+cùng một frame nguồn, ảnh validation bị loại để giữ phép đánh giá độc lập. Nếu
+fit không thành công, lệnh vẫn xuất `report.md` liệt kê ảnh lỗi nhưng không tạo
+`intrinsics.json`. Không có ngưỡng đạt/không đạt cố định trước khi thử bằng
 camera và bản in thật. Lệnh xuất thông số khử méo để dùng về sau, **không tạo
 hàng loạt ảnh đã khử méo**.
 
