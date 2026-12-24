@@ -15,9 +15,8 @@ import numpy as np
 
 from robot_pi.app.paths import aruco_data_directory
 from robot_pi.vision.aruco_scan import ArucoScanner
-from robot_pi.vision.camera_intrinsics import CalibrationError, load_intrinsics
 from robot_pi.vision.camera_pose import estimate_camera_pose
-from robot_pi.vision.marker_map import MarkerMapError, load_marker_map
+from robot_pi.vision.pose_inputs import load_pose_inputs
 
 
 def _read_object(path: Path) -> dict:
@@ -60,6 +59,7 @@ def _ground_truth_error(pose: dict, ground_truth: object) -> dict | None:
 def _null_record(metadata: dict, reason: str, *, map_version: str | None,
                  intrinsics_version: str | None) -> dict:
     return {"schema_version": 1, "status": "POSE_UNAVAILABLE", "reason": reason,
+            "configuration_error_detail": None,
             "pose": None, "camera_session_id": metadata.get("camera_session_id"),
             "frame_id": metadata.get("frame_id"),
             "capture_time_ms": metadata.get("capture_time_ms"), "age_ms": None,
@@ -80,19 +80,8 @@ def replay(root: Path, session_id: str, intrinsics_path: Path,
             or type(mode.get("frame_height_px")) is not int
             or mode["frame_width_px"] <= 0 or mode["frame_height_px"] <= 0):
         raise ValueError("invalid capture session or camera mode")
-    try:
-        marker_map = load_marker_map(marker_map_path)
-        map_error = None
-    except MarkerMapError:
-        marker_map = None
-        map_error = "MARKER_MAP_INVALID"
-    try:
-        intrinsics = load_intrinsics(intrinsics_path, mode)
-        intrinsics_error = None
-    except CalibrationError as exc:
-        intrinsics = None
-        intrinsics_error = ("INTRINSICS_MISMATCH" if "camera_mode_mismatch" in str(exc)
-                            else "INTRINSICS_INVALID")
+    inputs = load_pose_inputs(intrinsics_path, marker_map_path, mode)
+    marker_map, intrinsics = inputs.marker_map, inputs.intrinsics
     scanner = ArucoScanner()
     folder = session / "pose_test"
     names = (set(path.stem for path in folder.glob("*.png"))
@@ -149,7 +138,7 @@ def replay(root: Path, session_id: str, intrinsics_path: Path,
                     capture_time_ms=metadata["capture_time_ms"],
                     camera_session_id=metadata["camera_session_id"],
                     intrinsics=intrinsics, marker_map=marker_map,
-                    setup_error=map_error or intrinsics_error)
+                    setup_error=inputs.error, setup_detail=inputs.detail)
                 if record["pose"] is not None:
                     record["ground_truth_error"] = _ground_truth_error(
                         record["pose"], metadata.get("ground_truth_camera_pose"))

@@ -59,10 +59,12 @@ def estimate_camera_pose(observations: tuple[MarkerObservation, ...], *,
                          frame_id: int, capture_time_ms: int,
                          intrinsics: CameraIntrinsics | None, marker_map: MarkerMap | None,
                          camera_session_id: str, age_ms: int | None = None,
-                         setup_error: str | None = None) -> dict:
+                         setup_error: str | None = None,
+                         setup_detail: str | None = None) -> dict:
     """Return a replayable measurement; an invalid frame never inherits an older pose."""
     started = time.perf_counter()
     result = {"schema_version": 1, "status": "POSE_UNAVAILABLE", "reason": None,
+              "configuration_error_detail": setup_detail,
               "pose": None, "camera_session_id": camera_session_id,
               "frame_id": frame_id, "capture_time_ms": capture_time_ms,
               "age_ms": age_ms,
@@ -128,9 +130,11 @@ def estimate_camera_pose(observations: tuple[MarkerObservation, ...], *,
             result["reason"] = "PNP_INVALID_GEOMETRY"
             return result
         best = candidates[0]
+        # A single planar square has two possible IPPE poses. Require the
+        # runner-up to have at least twice the residual before selecting one;
+        # this is a provisional uniqueness guard, not an accuracy threshold.
         if (len(candidates) > 1 and candidates[1]["reprojection_rms_px"]
-                - best["reprojection_rms_px"] <=
-                max(1e-6, best["reprojection_rms_px"] * 1e-6)):
+                < 2.0 * max(best["reprojection_rms_px"], 1e-9)):
             result["reason"] = "PNP_AMBIGUOUS"
             return result
         result.update(status="POSE_OK", pose=best["pose"],

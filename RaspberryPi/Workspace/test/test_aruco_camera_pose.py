@@ -77,12 +77,13 @@ class ReplayPoseTest(unittest.TestCase):
         self.next_frame_id = 0
 
     @staticmethod
-    def marker_image(marker_id=7):
+    def marker_image(marker_id=7, target=None):
         image = np.full((480, 640, 3), 255, np.uint8)
         marker = cv2.aruco.generateImageMarker(
             cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), marker_id, 180)
         source = np.float32([[0, 0], [179, 0], [179, 179], [0, 179]])
-        target = np.float32([[230, 155], [405, 170], [390, 340], [210, 325]])
+        if target is None:
+            target = np.float32([[230, 155], [405, 170], [390, 340], [210, 325]])
         transform = cv2.getPerspectiveTransform(source, target)
         warped = cv2.warpPerspective(marker, transform, (640, 480), borderValue=255)
         image[:] = cv2.cvtColor(warped, cv2.COLOR_GRAY2BGR)
@@ -183,6 +184,20 @@ class ReplayPoseTest(unittest.TestCase):
         self.assertIsNone(records[capture_id]["pose"], records[capture_id]["candidates"])
         self.assertEqual(records[capture_id]["reason"], "INTRINSICS_MISMATCH")
 
+    def test_missing_intrinsics_and_map_have_distinct_reasons(self):
+        capture_id = self.save(self.marker_image())
+        self.intrinsics.unlink()
+        code, records = self.replay()
+        self.assertEqual(code, 0)
+        self.assertEqual(records[capture_id]["reason"], "INTRINSICS_MISSING")
+
+    def test_missing_marker_map_has_distinct_reason(self):
+        capture_id = self.save(self.marker_image())
+        self.marker_map.unlink()
+        code, records = self.replay()
+        self.assertEqual(code, 0)
+        self.assertEqual(records[capture_id]["reason"], "MARKER_MAP_MISSING")
+
     def test_only_complete_independent_pose_contributes_to_error(self):
         without_survey = self.save(self.marker_image())
         with_survey = self.save(self.marker_image(), ground_truth={
@@ -227,6 +242,17 @@ class ReplayPoseTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIsNone(records[capture_id]["pose"])
         self.assertEqual(records[capture_id]["reason"], "DUPLICATE_MARKER_IN_FRAME")
+
+    def test_nearly_equal_planar_pnp_solutions_are_rejected(self):
+        image = self.marker_image(target=np.float32([
+            [230, 155], [405, 170], [390, 339], [210, 325]]))
+        capture_id = self.save(image)
+        code, records = self.replay()
+        self.assertEqual(code, 0)
+        result = records[capture_id]
+        self.assertEqual(result["reason"], "PNP_AMBIGUOUS", result["candidates"])
+        self.assertIsNone(result["pose"])
+        self.assertEqual(len(result["candidates"]), 2)
 
     def test_live_pnp_failure_does_not_hide_stage_zero_marker_over_http(self):
         class FakeCapture:
@@ -274,7 +300,7 @@ class ReplayPoseTest(unittest.TestCase):
                 self.assertEqual([item["id"] for item in payload["observations"]], [7])
                 logged = json.loads(recorder.output.read_text(encoding="utf-8").splitlines()[0])
                 self.assertIsNone(logged["pose"])
-                self.assertEqual(logged["reason"], "INTRINSICS_INVALID")
+                self.assertEqual(logged["reason"], "INTRINSICS_MISSING")
                 self.assertEqual(logged["frame_id"], payload["frame_id"])
                 deadline = time.monotonic() + 2
                 latest = None
