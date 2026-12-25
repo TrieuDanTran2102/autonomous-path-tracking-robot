@@ -39,6 +39,7 @@ class PoseUplink:
         self._sender: PoseSender | None = None
         self._offline = False
         self._status = _OFF
+        self._halted: UplinkStatus | None = None   # SUPERSEDED/UNAUTHORIZED: chỉ người vận hành gỡ được
         self._closers: list[threading.Thread] = []
 
     def status(self) -> UplinkStatus:
@@ -48,12 +49,18 @@ class PoseUplink:
     # -- vòng đời phiên (gọi từ GUI) ---------------------------------------------------
 
     def open_session(self, session_id: str) -> None:
-        """Phiên mới thay phiên cũ: phiên cũ được đóng nền (gửi /v1/pose/end)."""
+        """Phiên mới thay phiên cũ: phiên cũ được đóng nền (gửi /v1/pose/end).
+
+        Sau SUPERSEDED/UNAUTHORIZED, camera tự mở lại không được giành lại phiên trên Pi (D20):
+        phiên mới chỉ được gửi sau `close_session()` do người vận hành đóng camera."""
         with self._lock:
             previous = self._detach_locked()
             self._session, self._offline = session_id, False
-            self._status = UplinkStatus("IDLE", "waiting for the first pose sample")
-            self._ensure_sender_locked()
+            if self._halted is not None:
+                self._status = self._halted
+            else:
+                self._status = UplinkStatus("IDLE", "waiting for the first pose sample")
+                self._ensure_sender_locked()
         self._close_in_background(previous)
 
     def camera_lost(self, session_id: str) -> None:
@@ -70,7 +77,7 @@ class PoseUplink:
         with self._lock:
             sender = self._detach_locked()
             self._session, self._offline = None, False
-            self._status = _OFF
+            self._status, self._halted = _OFF, None
         self._close_in_background(sender)
 
     def shutdown(self, timeout: float = SHUTDOWN_JOIN_TIMEOUT_S) -> None:
@@ -95,7 +102,7 @@ class PoseUplink:
     # -- bên trong ---------------------------------------------------------------------
 
     def _ensure_sender_locked(self) -> None:
-        if self._sender is not None or self._session is None:
+        if self._sender is not None or self._session is None or self._halted is not None:
             return
         try:
             client = self._client_factory()
@@ -131,7 +138,7 @@ class PoseUplink:
                 return
             error = self._sender.last_error
             detail = error.detail if error is not None and error.detail else error.kind if error else ""
-            self._status = {
+            new_status = {
                 PoseLinkState.IDLE: UplinkStatus("IDLE", "waiting for the first pose sample"),
                 PoseLinkState.SENDING: UplinkStatus("SENDING", "Pi is receiving the vehicle pose"),
                 PoseLinkState.RETRYING: UplinkStatus(
@@ -143,3 +150,6 @@ class PoseUplink:
                     "UNAUTHORIZED", "The Pi rejected the token. Fix the token, then reopen the camera."),
                 PoseLinkState.CLOSED: _OFF,
             }.get(state, self._status)
+            self._status = new_status
+            if state in (PoseLinkState.SUPERSEDED, PoseLinkState.UNAUTHORIZED):
+                self._halted = new_status

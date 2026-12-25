@@ -200,3 +200,43 @@ def test_shutdown_is_safe_to_repeat_and_without_a_session(uplinks):
     uplink.shutdown()
     uplink.shutdown()
     assert uplink.status().state == "OFF"
+
+
+def test_an_automatic_reopen_does_not_retake_a_superseded_session_only_the_operator_does(pi, uplinks):
+    first = uplinks()
+    first.open_session("cam-a")
+    first.submit("cam-a", valid())
+    assert wait_for(lambda: first.status().state == "SENDING")
+    second = uplinks()
+    second.open_session("cam-b")
+    second.submit("cam-b", valid(2000))
+    assert wait_for(lambda: read(pi)["camera_session_id"] == "cam-b")
+    first.submit("cam-a", valid(2100))
+    assert wait_for(lambda: first.status().state == "SUPERSEDED")
+    epoch = read(pi)["camera_session_epoch"]
+
+    first.camera_lost("cam-a")                    # camera rút rồi tự mở lại: phiên mới do worker tạo
+    first.open_session("cam-a2")
+    first.submit("cam-a2", valid(2200))
+    time.sleep(0.3)
+    assert first.status().state == "SUPERSEDED"
+    snapshot = read(pi)
+    assert snapshot["camera_session_id"] == "cam-b" and snapshot["camera_session_epoch"] == epoch
+
+    first.close_session()                         # người vận hành đóng rồi mở lại camera
+    first.open_session("cam-a3")
+    first.submit("cam-a3", valid(2300))
+    assert wait_for(lambda: read(pi)["camera_session_id"] == "cam-a3")
+    assert wait_for(lambda: first.status().state == "SENDING")
+
+
+def test_a_wrong_token_also_stays_stopped_across_an_automatic_reopen(pi, uplinks):
+    uplink = uplinks(token="wrong")
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "UNAUTHORIZED")
+    uplink.camera_lost("cam-a")
+    uplink.open_session("cam-a2")
+    uplink.submit("cam-a2", valid(1100))
+    time.sleep(0.2)
+    assert uplink.status().state == "UNAUTHORIZED"
