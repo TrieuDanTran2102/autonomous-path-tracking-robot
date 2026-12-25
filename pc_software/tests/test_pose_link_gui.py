@@ -46,6 +46,7 @@ def window(monkeypatch, tmp_path):
     app.calibration_path = tmp_path / "calibration.npy"
     app.calibration = FloorCalibration.from_corners([(0, 0), (240, 0), (240, 240), (0, 240)], 2.4, 2.4)
     app.pose_estimator.calibration = app.calibration
+    app.pose_estimator.marker_id = 0   # khung giả dùng marker 0, không phụ thuộc config thật
     yield app
     app.close()
 
