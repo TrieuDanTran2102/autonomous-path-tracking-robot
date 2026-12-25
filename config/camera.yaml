@@ -8,8 +8,8 @@ aruco:
     forward_m: 0.0 # TODO: measure on the assembled robot
     left_m: 0.0    # positive is toward the robot's left
 calibration:
-  intrinsics_file: null
-  pi_homography_file: camera_homography_pi.npy
+  intrinsics_file: null   # chưa hiệu chuẩn nội tại; hoãn cùng stage0/stage1 (.scratch/overhead-camera-pc/decisions.md)
+  pi_homography_file: camera_homography_pi.npy   # hiệu chuẩn sân của camera trên cao nối PC (bốn góc); tên "pi" là di sản, đừng đổi khi chưa di chuyển file
   world_origin_description: "Góc trái-dưới sân thử"
 pose_filter:
   position_alpha: 0.35

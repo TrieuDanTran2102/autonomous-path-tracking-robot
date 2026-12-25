@@ -14,7 +14,8 @@
 | `robot_pi/hardware/` | Đèn trạng thái Pi |
 | `robot_pi/diagnostics/` | Console bàn thử (`main.py --bench-console`) và hai lệnh ngoại tuyến `calibrate_camera`, `replay_aruco_pose` |
 
-Hướng dẫn chi tiết: [nhận pose](docs/POSE_INTAKE.md),
+Hướng dẫn chi tiết: [danh sách endpoint](docs/ENDPOINTS.md),
+[nhận pose](docs/POSE_INTAKE.md),
 [pose camera ngoại tuyến](docs/ARUCO_CAMERA_POSE.md),
 [thử motor](docs/MOTOR_SEQUENCE.md), [simulator](docs/SIMULATOR.md).
 
@@ -97,6 +98,18 @@ flowchart LR
 - [ ] Xác minh điều khiển và STOP với STM32 nối động cơ thật; hiện còn đang kiểm tra.
 - [ ] Nối ARM/START, lựa chọn mission và điều khiển đường đi vào UART thật.
 - [ ] Chuyển xử lý pose/AI từ dashboard PC sang Pi.
+
+## Thử đường nhận pose từ PC
+
+Pi nhận pose do PC gửi (`POST /v1/pose`), nên không cần camera để thử. Chạy `main.py` trên Pi, rồi từ máy PC chạy bộ giả lập, gửi pose giả có lỗi chủ ý và nhận báo cáo (xem [POSE_SIMULATOR.md](../../pc_software/docs/POSE_SIMULATOR.md)):
+
+```powershell
+$env:PI_API_TOKEN = "<token trong main.env của Pi>"
+cd pc_software
+.venv\Scripts\python.exe -m autonomous_robot_pc.pose_simulator --scenario pose_scenarios\normal_30hz.json --host <IP của Pi>
+```
+
+Dashboard thật cũng gửi pose khi mở **Open CAMERA** (xem [README của pc_software](../../pc_software/README.md)). Hợp đồng gói pose, phiên camera và file ghi theo phiên: [POSE_INTAKE.md](docs/POSE_INTAKE.md).
 
 ## Công cụ thử nghiệm
 

@@ -1,5 +1,7 @@
 # Quy trình ArUco giai đoạn 1: ticket 01 → 04
 
+> **HOÃN.** Quy trình stage1 này bị hoãn. Camera gắn trên Pi đã bị bỏ: camera cố định trên cao nối với PC và PC tính Pose xe ([ADR 0004](../../docs/adr/0004-overhead-camera-pc-computes-pose.md)); mã camera Pi bị xóa theo D25. Chỉ điều chỉnh lại stage0/stage1 khi bốn điều kiện trong [decisions.md](../overhead-camera-pc/decisions.md#điều-kiện-mở-lại-stage0stage1) đã được kiểm chứng. Nội dung bên dưới giữ nguyên làm lịch sử, **không dùng làm hướng dẫn hiện hành**.
+
 Tài liệu này nối **đầu vào, đầu ra và việc người vận hành cần làm** cho bốn
 ticket. [Ticket 01](issues/01-traceable-image-capture.md)
 và [ticket 02](issues/02-a4-camera-intrinsics.md)

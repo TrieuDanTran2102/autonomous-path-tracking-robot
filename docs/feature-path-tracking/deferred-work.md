@@ -2,6 +2,8 @@
 
 Tài liệu này giữ lại các mục đã được nói rõ là **chưa cần trong phiên ArUco hiện tại**, hoặc chỉ có thể chốt sau phép đo/thảo luận khác. Nó không thay thế [spec ArUco](../../.scratch/path-tracking-aruco/spec.md), [ý tưởng path tracking](idea.md) hay [kế hoạch kiểm tra ArUco](aruco-test-stages.md). Khi mở lại một mục, đối chiếu quyết định mới với các tài liệu đó.
 
+> **Cập nhật hướng camera trên cao nối PC.** Từ [ADR 0004](../adr/0004-overhead-camera-pc-computes-pose.md), PC (không phải Pi) tính Pose xe và gửi `POST /v1/pose`; các dòng bên dưới nói Pi tính pose là bối cảnh cũ. Các mục hoãn của hướng mới nằm ở [.scratch/overhead-camera-pc/deferred-work.md](../../.scratch/overhead-camera-pc/deferred-work.md); khi mở lại một mục, đối chiếu cả hai tài liệu.
+
 ## Chưa cần triển khai trong phiên ArUco
 
 | Mục | Quyết định hiện tại | Mở lại khi |
@@ -46,7 +48,7 @@ Phiên đầu của Bộ lập đường chỉ nạp Bản đồ điều hướn
 | `PATH_SELF_PROXIMITY` | Đường tự cắt hoặc quay lại gần chính nó vẫn được phép, nhưng có cảnh báo; khi có cảnh báo, `PROGRESS_AMBIGUOUS` là lỗi thật. Ngưỡng "gần" là tham số cấu hình. | Làm tiến độ trên đường. |
 | Tính Đường thay thế | Đi từ Pose xe hiện tại, vòng qua vật cản, nối lại Đường tham chiếu tại điểm đầu tiên sau đoạn bị chặn mà đi tới được. Không có điểm nối hoặc đích bị chặn → `BLOCKED` kèm lý do (`GOAL_BLOCKED`, `NO_PATH`, `START_BLOCKED`...); không tự đổi đích. Điều kiện hợp lệ: bắt đầu tại pose, kết thúc tại điểm cuối, không giao vật cản/vùng cấm kể cả khoảng đệm, nằm trong vùng đi được, nối lại ở điểm chưa đi. | Có hợp đồng vật cản và Nguy cơ va chạm hoạt động. |
 | Đề xuất và chấp nhận Đường thay thế | Bộ lập đường chỉ **đề xuất**; Đường đang bám giữ nguyên cho đến khi có thao tác chấp nhận kèm phiên bản. Vật cản biến mất không tự đưa xe về Đường tham chiếu. | Mở các endpoint pose/plan/accept. |
-| Endpoint đã định hình nhưng chưa mở | `POST /v1/mission/pose`, `POST /v1/mission/plan/accept`; endpoint vật cản chờ hợp đồng ToF. Dùng tiền tố `/v1/` và token hiện có. | Cùng các mục trên. |
+| Endpoint đã định hình nhưng chưa mở | ~~`POST /v1/mission/pose`~~ (đã bị thay bằng `POST /v1/pose`, nhận Pose xe từ PC; xem [ENDPOINTS.md](../../RaspberryPi/Workspace/docs/ENDPOINTS.md)), `POST /v1/mission/plan/accept`; endpoint vật cản chờ hợp đồng ToF. Dùng tiền tố `/v1/` và token hiện có. | Cùng các mục trên. |
 
 Bộ bám đường (Pi chạy, gửi `(v, ω)` định kỳ, STM32 giữ watchdog) đã ghi ở [ADR 0003](../adr/0003-pi-runs-path-tracker.md); chưa triển khai trong phiên này.
 

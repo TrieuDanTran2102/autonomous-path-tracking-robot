@@ -17,7 +17,7 @@ Pi vẫn chịu trách nhiệm **Bộ lập đường** và **Bộ bám đườn
 | D3 | Phiên camera | Mỗi lần mở camera là một **Phiên camera** mới, mã định danh `camera_session_id` (thuật ngữ trong `GLOSSARY.md`). Pose được lưu theo `camera_session_id`. Phải có xử lý mất kết nối (PC↔Pi, camera, mất marker xe). Tên này trùng `camera_session_id` cũ của Pi (uuid mỗi lần khởi động camera Pi); xem D17. |
 | D4 | Session mới khi mission đang RUNNING | Session mới nghĩa là camera hoặc PC vừa reset. Pi dừng xe và chờ người vận hành xác nhận, không tự chạy tiếp. Cơ chế đồng bộ để không phải chạy lại từ đầu sẽ bàn sau (xem danh sách tạm hoãn). |
 | D5 | Bản đồ marker sân | Pi giữ một bản sao tọa độ marker, người dùng nhập tay. **Vòng 1 (Q4) hoãn phần kiểm tra hash**: gói pose chưa mang `map_version`/`map_sha256`, Pi chưa từ chối pose vì lệch bản đồ. Người dùng tự giữ hai bản khớp nhau. Cơ chế PC gửi danh mục sang Pi cũng hoãn. Xem [deferred-work.md](deferred-work.md). |
-| D6 | Code camera trên Pi và stage0/stage1 | Giữ nguyên làm nguồn tham khảo, không xóa. Tắt mặc định bằng cờ cấu hình để Pi không khởi động camera khi chạy bình thường. Tạm hoãn mọi việc phát triển thêm. |
+| D6 | Code camera trên Pi và stage0/stage1 | **Phần mã camera Pi bị thay bởi D25** (xóa); stage0/stage1 vẫn hoãn. Giữ nguyên làm nguồn tham khảo, không xóa. Tắt mặc định bằng cờ cấu hình để Pi không khởi động camera khi chạy bình thường. Tạm hoãn mọi việc phát triển thêm. |
 | D7 | Quy trình | Mọi chỉnh sửa nằm trên nhánh `feature/overhead-camera-pc`, không sửa trực tiếp `feature/path-tracking`. Các file agent (`AGENTS.md`, `GLOSSARY.md`, `docs/`, `.scratch/`) không còn bị `.gitignore` chặn. |
 | D8 | Phạm vi (vòng 1, Q1) | Phiên này chỉ giao **đầu vào pose** trên Pi: nhận, kiểm tra, lưu, tính tuổi pose, quản lý phiên camera, kèm một cổng đọc (pose mới nhất, tuổi, trạng thái phiên) cho Bộ bám đường sau này. **Tạm hoãn Bộ bám đường và Bộ lập đường.** |
 | D9 | Route pose (Q2) | `POST /v1/pose` gửi mẫu, `POST /v1/pose/end` khi đóng camera, `GET /v1/pose` đọc mới nhất và trạng thái. Cùng Bearer token hiện có. Thay dòng `POST /v1/mission/pose` đã dành trước trong `deferred-work.md` của path tracking. |
@@ -46,6 +46,23 @@ Chỉ điều chỉnh stage0 và stage1 sau khi cả bốn điều kiện sau đ
 2. Pi nhận được pose từ PC, kiểm thử bằng bộ giả lập PC.
 3. Pose được lưu theo `session_id` (mỗi lần mở camera là session mới).
 4. Các trường hợp mất kết nối được xử lý: mất mạng PC↔Pi, PC dừng, camera rút ra, camera không thấy marker xe, session cũ gửi muộn.
+
+### Kết quả đối chiếu bốn điều kiện (ticket 06, 2026-12-25)
+
+Cột "Test tự động" là các file test đang qua trong cây mã hiện tại; cột "Phần cứng" là thứ đã hoặc chưa được người vận hành kiểm. Không điều kiện nào được ghi là đạt hoàn toàn khi phần cứng chưa kiểm.
+
+| # | Điều kiện | Test tự động | Phần cứng | Kết luận |
+| --- | --- | --- | --- | --- |
+| 1 | Camera kết nối PC, preview chạy trên dashboard | `test_local_camera.py` (mở, mất, mở lại, phiên mới, khóa phơi sáng), `test_local_camera_gui.py` (nút **Open CAMERA**, xóa khung khi LOST), `test_marker_strip.py` | **Đã kiểm:** camera USB thật chạy trên laptop, rút cắm thì `LOST` rồi phiên mới (có sửa lỗi DirectShow khung đen), nhận ra nhiều marker | **Đạt** |
+| 2 | Pi nhận pose từ PC, thử bằng bộ giả lập | `test_pose_simulator.py` (mười kịch bản chạy với Pi trong tiến trình), `test_pose_http.py`, `test_pose_intake.py`, `test_pose_sender.py` | **Đã kiểm:** bộ giả lập chạy với Pi thật qua mạng LAN: độ trễ POST trung vị 12–27 ms, p95 25–47 ms, tối đa 54 ms, không mẫu nào bị bỏ | **Đạt** |
+| 3 | Pose lưu theo `session_id` | `test_pose_store.py`, `test_pose_service.py`, `test_pose_link_gui.py` (khung giả → dashboard → Pi: có `pose_sessions/<camera_session_id>/`, mở lại camera thì phiên mới và `camera_session_epoch` +1) | Chưa mở thư mục lưu trên Pi thật sau một buổi chạy dashboard | **Đạt bằng test**; chờ xem file thật trên Pi |
+| 4a | Mất mạng PC↔Pi | `test_pose_uplink.py`, `test_pose_sender.py` (RETRYING, chỉ giữ mẫu mới nhất, `seq` vẫn tăng, nối lại cùng phiên); kịch bản `network_loss` và `pi_restart` chỉ chạy trong test tự động (bộ giả lập không điều khiển được mạng hay tiến trình Pi) | **Chờ:** rút mạng và khởi động lại Pi thật rồi đối chiếu `GET /v1/pose` | **Đạt bằng test**; chờ phần cứng |
+| 4b | PC dừng | `test_pose_intake.py` (phiên `EXPIRED` sau 2000 ms), `test_pose_uplink.py` (đóng camera gửi `/v1/pose/end`); kịch bản `silence_expires`, `end_of_session` | **Chờ:** tắt đột ngột dashboard với Pi thật | **Đạt bằng test**; chờ phần cứng |
+| 4c | Camera rút ra | `test_local_camera.py`, `test_pose_uplink.py` (`camera_lost` gửi `CAMERA_OFFLINE`, `usable` false) | **Đã kiểm trên dashboard:** `LOST` rồi phiên mới. **Chờ:** thấy `CAMERA_OFFLINE` trên Pi thật | **Đạt bằng test**; chờ phần cứng |
+| 4d | Không thấy marker xe | `test_pose_stream.py`, `test_pose_processor.py`; kịch bản `marker_missing_and_pose_lost` | **Chờ:** che marker thật; cần hiệu chuẩn sân (chưa có sân) để có `VALID` rồi `usable: false` | **Đạt bằng test**; chờ phần cứng |
+| 4e | Phiên cũ gửi muộn | `test_pose_intake.py`, `test_pose_uplink.py` (`SUPERSEDED` không tự lấy lại phiên, kể cả khi camera tự mở lại; đổi token không gỡ `SUPERSEDED`); kịch bản `session_replaced`, `seq_faults` | **Chờ:** hai dashboard cùng lúc với Pi thật | **Đạt bằng test**; chờ phần cứng |
+
+Tóm lại: điều kiện 1 và 2 đạt có cả phần cứng; điều kiện 3 và 4 đạt bằng test tự động, còn chờ một lần chạy dashboard thật với Pi, camera USB và Wi-Fi (bước cuối của [ticket 05](issues/05-switch-to-pose-path.md)). Bước đó cần sân đã hiệu chuẩn vì chỉ khi có hiệu chuẩn pose mới có tọa độ mét và `VALID`. Quyết định có mở lại stage0/stage1 hay không thuộc về người dùng.
 
 ## Danh sách tạm hoãn
 

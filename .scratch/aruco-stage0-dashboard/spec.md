@@ -1,5 +1,7 @@
 # Spec: Quan sát marker ArUco giai đoạn 0 trên dashboard PC
 
+> **HOÃN.** Stage0 (hiện ID marker từ camera Pi lên dashboard) bị hoãn. Camera gắn trên Pi đã bị bỏ: camera cố định trên cao nối với PC và PC tính Pose xe ([ADR 0004](../../docs/adr/0004-overhead-camera-pc-computes-pose.md)); mã camera Pi bị xóa theo D25. Chỉ điều chỉnh lại stage0/stage1 khi bốn điều kiện trong [decisions.md](../overhead-camera-pc/decisions.md#điều-kiện-mở-lại-stage0stage1) đã được kiểm chứng. Nội dung bên dưới giữ nguyên làm lịch sử, **không dùng làm hướng dẫn hiện hành**.
+
 Status: ready-for-agent
 
 ## Problem Statement

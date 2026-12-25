@@ -116,7 +116,7 @@ Các con số này chỉ có ý nghĩa khi tọa độ thật được đo độ
 
 ## PI LINK và Send mission
 
-Nhập IP và token trong **PI LINK**. Biến môi trường `PI_API_TOKEN` điền sẵn token. Dashboard chỉ lưu IP. **Test connection** gửi `GET /v1/ping` trên cổng 8000 và hiển thị **CONNECTED** khi ping thành công. **Send text** gửi `POST /v1/echo` để kiểm tra token.
+Nhập IP và token trong **PI LINK**. Biến môi trường `PI_API_TOKEN` điền sẵn token. Dashboard chỉ lưu IP. **Test connection** gửi `GET /v1/ping` trên cổng 8000 và hiển thị **CONNECTED** khi ping thành công. Ping không kiểm tra token: token chỉ được kiểm khi dashboard gọi route có token (MOTOR LINK `GET /v1/status`, **Send mission**, các nút lệnh, hoặc gửi pose). Danh sách route PC gọi: [PI_CLIENT_ENDPOINTS.md](docs/PI_CLIENT_ENDPOINTS.md); phía Pi: [ENDPOINTS.md](../RaspberryPi/Workspace/docs/ENDPOINTS.md).
 
 Bấm **Send mission** trong **WAYPOINTS** để gửi danh sách điểm hiện tại sau khi chạy `validate_waypoints()`. Khi cửa sổ thấp, cuộn cột trái để tới danh sách và nút gửi. `gui.py` quản lý dashboard, `connection_panel.py` quản lý ô nhập và kết quả PI LINK, `communication/connection_service.py` chạy tác vụ nền dùng chung, và `communication/http_client.py` thực hiện HTTP, độc lập với Qt.
 
