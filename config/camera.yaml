@@ -21,7 +21,8 @@ pose_filter:
   lost_timeout_ms: 300
 # Camera USB nối trực tiếp với PC (nguồn LOCAL CAMERA trong dashboard).
 local_camera:
-  device: 0              # chỉ số camera theo hệ điều hành
+  device: 1              # chỉ số camera theo hệ điều hành; laptop: 0 là webcam tích hợp, 1 là camera USB
   frame_timeout_s: 2.0   # không có khung hình quá lâu thì coi là LOST
+  max_frame_gap_s: 0.5   # hai khung liên tiếp cách nhau quá lâu thì coi là LOST (DirectShow sau khi rút dây ra khung đen mỗi 1 s)
   reopen_interval_s: 1.0 # chờ giữa hai lần thử mở lại; mỗi lần mở là một Phiên camera mới
   lock_exposure_gain: true

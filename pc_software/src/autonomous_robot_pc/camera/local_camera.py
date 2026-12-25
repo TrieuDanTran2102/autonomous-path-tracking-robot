@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 
 FRAME_TIMEOUT_S = 2.0      # không có khung quá lâu thì coi là LOST
 REOPEN_INTERVAL_S = 1.0    # chờ giữa hai lần thử mở lại
+# DirectShow sau khi rút dây vẫn trả khung (đen) nhưng mỗi giây một khung; đo bằng khoảng cách
+# giữa các khung. Camera thật ở 640x480 ra khung mỗi 30-130 ms nên 0,5 s là rất rộng rãi.
+MAX_FRAME_GAP_S = 0.5
+SLOW_FRAMES_TO_LOSE = 2    # một khung chậm đơn lẻ chỉ là giật hình
 _READ_FAILURE_PAUSE_S = 0.005
 _MANUAL_EXPOSURE_VALUES = (0.25, 1.0)   # DirectShow/MSMF dùng 0.25, V4L2 dùng 1
 
@@ -87,12 +91,14 @@ class LocalCameraWorker:
                  capture_factory: Callable[[int], object] = default_capture_factory,
                  frame_timeout_s: float = FRAME_TIMEOUT_S,
                  reopen_interval_s: float = REOPEN_INTERVAL_S,
+                 max_frame_gap_s: float = MAX_FRAME_GAP_S,
                  lock_exposure_gain: bool = True,
                  session_id_factory: Callable[[], str] = lambda: str(uuid.uuid4())) -> None:
         self.device = device
         self._capture_factory = capture_factory
         self._frame_timeout_s = frame_timeout_s
         self._reopen_interval_s = reopen_interval_s
+        self._max_frame_gap_s = max_frame_gap_s
         self._lock_exposure_gain = lock_exposure_gain
         self._new_session_id = session_id_factory
         self._lock = threading.Lock()
@@ -206,16 +212,27 @@ class LocalCameraWorker:
     def _read_until_lost(self, capture) -> str:
         """Đọc khung cho đến khi camera mất hoặc có lệnh dừng; trả về lý do."""
         last_frame_at = time.monotonic()
+        previous_frame_at: float | None = None   # khung đầu sau khi mở có thể đến chậm: không tính
+        slow_frames = 0
         while not self._stop.is_set():
             try:
                 ok, image = capture.read()
             except Exception as exc:  # noqa: BLE001
                 return f"camera read failed: {exc}"
             if ok and image is not None:
+                now = time.monotonic()
+                if previous_frame_at is not None and now - previous_frame_at > self._max_frame_gap_s:
+                    slow_frames += 1
+                    if slow_frames >= SLOW_FRAMES_TO_LOSE:
+                        return (f"frames arrive too slowly ({now - previous_frame_at:.1f} s apart); "
+                                "camera unplugged or stalled")
+                else:
+                    slow_frames = 0
+                previous_frame_at = now
                 frame = CapturedFrame(image, time.time_ns() // 1_000_000, time.monotonic_ns())
                 with self._lock:
                     self._latest = (self._session_id, frame)
-                last_frame_at = time.monotonic()
+                last_frame_at = now
                 continue
             if time.monotonic() - last_frame_at > self._frame_timeout_s:
                 return f"no frame for {self._frame_timeout_s:g} s"

@@ -143,11 +143,9 @@ def test_dashboard_has_pi_camera_only_and_offline_status(monkeypatch):
     app = _get_app()
     window = RobotApp(Path(__file__).resolve().parents[2] / "config")
     try:
-        assert window.open_pi_button.text() == "Open PI CAMERA"
+        assert not hasattr(window, "open_pi_button")   # PI CAMERA không còn nút trên dashboard
         assert not hasattr(window, "open_button")
-        assert not window.open_pi_button.isEnabled()
         window._on_pi_link_state("ok", "CONNECTED")
-        assert window.open_pi_button.isEnabled()
         window.camera_source = "PI CAMERA"
         window.camera_phase = "opening"
         window._on_pi_camera_state(False)

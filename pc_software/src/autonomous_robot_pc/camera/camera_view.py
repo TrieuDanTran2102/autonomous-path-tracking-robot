@@ -10,7 +10,7 @@ class CameraView(QtWidgets.QLabel):
     clicked = QtCore.Signal(float, float)
 
     def __init__(self) -> None:
-        super().__init__("CAMERA OFFLINE\nOpen PI CAMERA or start demo")
+        super().__init__("CAMERA OFFLINE\nOpen CAMERA or start demo")
         self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(460, 340)
         self.setSizePolicy(
@@ -38,7 +38,7 @@ class CameraView(QtWidgets.QLabel):
         self._source = None
         self._display_size = None
         self.setPixmap(QtGui.QPixmap())
-        self.setText("CAMERA OFFLINE\nOpen PI CAMERA or start demo")
+        self.setText("CAMERA OFFLINE\nOpen CAMERA or start demo")
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)

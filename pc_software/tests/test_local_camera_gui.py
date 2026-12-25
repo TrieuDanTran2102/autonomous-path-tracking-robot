@@ -48,7 +48,7 @@ def test_local_camera_goes_live_shows_frames_and_closes_cleanly(app_window):
     assert window.camera_source == "LOCAL CAMERA"
     assert pump(window, lambda: window.camera_phase == "live")
     assert window.camera_state.text() == "LOCAL CAMERA LIVE"
-    assert factory.devices == [window.local_device_spin.value()]
+    assert factory.devices == [window.local_device]
     assert pump(window, lambda: window.pose_stream.latest() is not None)
     assert window.pose_stream.latest().status is not PoseStatus.VALID   # khung xám, không có marker
     assert pump(window, lambda: window.camera_view._source is not None)  # đã hiển thị khung
@@ -162,3 +162,17 @@ def test_calibration_while_local_camera_runs_goes_through_the_processor(app_wind
     assert window.calibration is not None
     assert window.pose_estimator.calibration is window.calibration
     window.close_camera()
+
+def test_camera_button_is_plain_open_camera_without_a_device_box_or_pi_link(app_window):
+    window = app_window
+    assert window.open_camera_button.text() == "Open CAMERA"
+    assert not window._pi_connected and window.open_camera_button.isEnabled()
+    assert not hasattr(window, "open_pi_button") and not hasattr(window, "local_device_spin")
+    assert window.local_device == 1                        # mặc định theo config/camera.yaml
+    factory = Factory(FakeCapture())
+    window.local_capture_factory = factory
+    window.open_camera_button.click()
+    assert window.camera_source == "LOCAL CAMERA" and factory.devices == [1]
+    assert not window.open_camera_button.isEnabled()      # đang mở thì không mở lần hai
+    window.close_camera()
+    assert pump(window, window.open_camera_button.isEnabled)   # bật lại khi luồng cũ đã thoát

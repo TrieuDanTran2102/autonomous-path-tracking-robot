@@ -272,3 +272,58 @@ def test_a_driver_that_raises_from_isopened_is_a_lost_camera_not_a_dead_thread(w
     worker.start()
     assert wait_for(lambda: worker.state is CameraState.LIVE)    # lần mở thứ hai thành công
     assert worker.is_alive() and broken.released.is_set()
+
+class SlowCapture(FakeCapture):
+    """Giống DirectShow sau khi rút dây: read() vẫn ok=True nhưng chỉ ra khung mỗi `delay` giây."""
+
+    def __init__(self, *, fast_frames, delay, **kwargs):
+        super().__init__(**kwargs)
+        self.fast_frames, self.delay = fast_frames, delay
+
+    def read(self):
+        ok, image = super().read()
+        if ok and self.read_calls > self.fast_frames:
+            time.sleep(self.delay)
+        return ok, image
+
+
+def test_frames_that_keep_coming_but_slow_to_a_crawl_are_a_lost_camera(workers):
+    """Rút camera DirectShow: khung đen vẫn đến, nhưng chậm; không phải 'không có khung'."""
+    stalled, good = SlowCapture(fast_frames=10, delay=0.12), FakeCapture()
+    worker = workers(Factory(stalled, good), frame_timeout_s=5.0, max_frame_gap_s=0.05)
+    worker.start()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)
+    old_session = worker.camera_session_id
+    assert wait_for(lambda: worker.state is CameraState.LOST)
+    assert "slow" in worker.detail and stalled.released.is_set()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)
+    assert worker.camera_session_id != old_session
+
+
+def test_a_single_slow_frame_is_a_hiccup_not_a_loss(workers):
+    class Hiccup(FakeCapture):
+        def read(self):
+            ok, image = super().read()
+            if self.read_calls == 20:
+                time.sleep(0.2)
+            return ok, image
+
+    worker = workers(Factory(Hiccup()), frame_timeout_s=5.0, max_frame_gap_s=0.05)
+    worker.start()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)
+    time.sleep(0.6)                                   # đã qua khung chậm
+    assert worker.state is CameraState.LIVE
+
+
+def test_a_slow_first_frame_after_opening_is_not_counted(workers):
+    class SlowStart(FakeCapture):
+        def read(self):
+            if self.read_calls == 0:
+                time.sleep(0.3)
+            return super().read()
+
+    worker = workers(Factory(SlowStart()), frame_timeout_s=5.0, max_frame_gap_s=0.05)
+    worker.start()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)
+    time.sleep(0.5)
+    assert worker.state is CameraState.LIVE

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [x] Dashboard có nguồn `LOCAL CAMERA` (chọn thiết bị camera) bên cạnh `DEMO`. Mở thì hiện preview trên `CameraView`; đóng thì dừng luồng và xóa khung.
+- [x] Dashboard có nguồn camera cục bộ, mở bằng nút `Open CAMERA` (thay nút `Open PI CAMERA`) bên cạnh `DEMO`. Thiết bị lấy từ `local_camera.device` trong `config/camera.yaml` (mặc định 1), không có ô chọn trên giao diện. Mở thì hiện preview trên `CameraView`; đóng thì dừng luồng và xóa khung.
 - [x] `LocalCameraWorker` chạy luồng riêng, luôn giữ khung mới nhất (bỏ khung cũ, không tích hàng đợi), đóng dấu thời gian wall và monotonic cho mỗi khung dưới dạng `CapturedFrame` sẵn có. Nó công bố trạng thái `CLOSED`, `OPENING`, `LIVE`, `LOST`, `REOPENING`.
 - [x] Mỗi lần **mở** camera, kể cả tự mở lại sau khi mất, tạo một `camera_session_id` mới (UUID4) và đặt lại trạng thái của `PoseEstimator` (`start_tracking`). Phiên cũ được đóng; việc báo cho Pi thuộc ticket 05.
 - [x] Camera bị rút hoặc không ra khung quá một ngưỡng cấu hình thì trạng thái là `LOST`, dashboard hiện lý do, worker thử mở lại định kỳ; mở lại được thì sang phiên mới. Dừng dashboard giữa lúc đang mở lại không treo tiến trình.

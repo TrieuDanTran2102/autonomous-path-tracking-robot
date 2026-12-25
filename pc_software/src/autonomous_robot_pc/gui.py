@@ -198,9 +198,10 @@ class RobotApp(QtWidgets.QMainWindow):
             self.marker_id, self.dictionary, self.calibration, self.marker_offset, filter_config
         )
         local_config = camera_config.get("local_camera") or {}
-        self.local_device = int(local_config.get("device", 0))
+        self.local_device = int(local_config.get("device", 1))
         self.local_frame_timeout_s = float(local_config.get("frame_timeout_s", 2.0))
         self.local_reopen_interval_s = float(local_config.get("reopen_interval_s", 1.0))
+        self.local_max_frame_gap_s = float(local_config.get("max_frame_gap_s", 0.5))
         self.local_lock_exposure_gain = bool(local_config.get("lock_exposure_gain", True))
         self.local_capture_factory = default_capture_factory   # tests thay bằng capture giả
         self.local_worker: LocalCameraWorker | None = None
@@ -343,13 +344,12 @@ class RobotApp(QtWidgets.QMainWindow):
         camera_box = QtWidgets.QGroupBox("CAMERA")
         camera_layout = QtWidgets.QVBoxLayout(camera_box)
         camera_row = QtWidgets.QHBoxLayout()
-        self.open_pi_button = QtWidgets.QPushButton("Open PI CAMERA")
-        self.open_pi_button.setProperty("role", "primary")
-        self.open_pi_button.clicked.connect(self.open_pi_camera)
-        self.open_pi_button.setEnabled(False)
+        self.open_camera_button = QtWidgets.QPushButton("Open CAMERA")
+        self.open_camera_button.setProperty("role", "primary")
+        self.open_camera_button.clicked.connect(self.open_local_camera)
         close_button = QtWidgets.QPushButton("Close")
         close_button.clicked.connect(self.close_camera)
-        camera_row.addWidget(self.open_pi_button)
+        camera_row.addWidget(self.open_camera_button)
         camera_row.addWidget(close_button)
         camera_layout.addLayout(camera_row)
         demo_row = QtWidgets.QHBoxLayout()
@@ -365,16 +365,6 @@ class RobotApp(QtWidgets.QMainWindow):
         demo_row.addWidget(self.hide_marker_checkbox)
         demo_row.addWidget(self.jump_button)
         camera_layout.addLayout(demo_row)
-        local_row = QtWidgets.QHBoxLayout()
-        self.local_device_spin = QtWidgets.QSpinBox()
-        self.local_device_spin.setRange(0, 9)
-        self.local_device_spin.setValue(self.local_device)
-        self.local_device_spin.setPrefix("device ")
-        self.open_local_button = QtWidgets.QPushButton("Open LOCAL CAMERA")
-        self.open_local_button.clicked.connect(self.open_local_camera)
-        local_row.addWidget(self.local_device_spin)
-        local_row.addWidget(self.open_local_button, 1)
-        camera_layout.addLayout(local_row)
         layout.addWidget(camera_box)
 
         self.pi_link = ConnectionPanel(self.connection_service)
@@ -722,7 +712,6 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_status_service.transport.motor_online = False
         if self._pi_connected and not was_connected:
             self.motor_status_timer.start()
-        self.open_pi_button.setEnabled(self._pi_connected and self.camera_phase == "offline")
         self._update_robot_commands()
         self._sync_motor_telemetry_polling()
 
@@ -1075,7 +1064,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("CAMERA CONNECTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
-        self.open_pi_button.setEnabled(False)
+        self.open_camera_button.setEnabled(False)
         self.demo_button.setEnabled(False)
         self._set_status("Opening camera…")
         self.camera_worker.start()
@@ -1088,12 +1077,12 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.retiring_workers:
             self._set_status("Previous camera connection is still closing. Please wait.")
             return
-        self.local_device = self.local_device_spin.value()
         worker = LocalCameraWorker(
             self.local_device,
             capture_factory=self.local_capture_factory,
             frame_timeout_s=self.local_frame_timeout_s,
             reopen_interval_s=self.local_reopen_interval_s,
+            max_frame_gap_s=self.local_max_frame_gap_s,
             lock_exposure_gain=self.local_lock_exposure_gain,
         )
         processor = PoseProcessor(worker, self.pose_estimator)
@@ -1108,10 +1097,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_phase = "opening"
         self.camera_opened_at = time.monotonic()
         self._set_camera_state("LOCAL CAMERA OPENING", "#f5c518")
-        self.open_pi_button.setEnabled(False)
         self.demo_button.setEnabled(False)
-        self.open_local_button.setEnabled(False)
-        self.local_device_spin.setEnabled(False)
+        self.open_camera_button.setEnabled(False)
         self._set_status(f"Opening local camera {self.local_device}…")
         worker.start()
         processor.start()
@@ -1142,7 +1129,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setText("DEMO STARTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
         self.demo_button.setEnabled(False)
-        self.open_local_button.setEnabled(False)
+        self.open_camera_button.setEnabled(False)
         self.hide_marker_checkbox.setEnabled(True)
         self.jump_button.setEnabled(True)
         self._set_status("Starting synthetic camera demo. No USB camera is used.")
@@ -1195,8 +1182,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.hide_marker_checkbox.setEnabled(False)
         self.jump_button.setEnabled(False)
         self.demo_button.setEnabled(True)
-        self.open_local_button.setEnabled(True)
-        self.local_device_spin.setEnabled(True)
+        self.open_camera_button.setEnabled(not self.retiring_workers)
         self.camera_phase = "offline"
         self.camera_source = None
         self.camera_view.clear_frame()
@@ -1204,7 +1190,6 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
-        self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
         if was_active and (was_demo or was_local):
             now_ns = time.monotonic_ns()
             self._record_pose(
@@ -1225,9 +1210,8 @@ class RobotApp(QtWidgets.QMainWindow):
     def _poll_camera(self) -> None:
         self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
         if self.camera_phase == "offline":
-            self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
             self.demo_button.setEnabled(True)
-            self.open_local_button.setEnabled(not self.retiring_workers)
+            self.open_camera_button.setEnabled(not self.retiring_workers)
             return
         worker = self.camera_worker
         if worker is None:
