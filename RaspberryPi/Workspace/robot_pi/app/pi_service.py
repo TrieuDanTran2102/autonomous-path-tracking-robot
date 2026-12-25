@@ -22,6 +22,7 @@ from robot_pi.mission.mission_store import MissionStore, default_mission_directo
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
 from robot_pi.app.paths import aruco_data_directory
+from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.hardware.status_led import StatusLED
 from robot_pi.uart.uart_protocol import UartProtocol
 
@@ -203,6 +204,29 @@ class CameraComponent:
             self.feed.stop()
 
 
+class PoseComponent:
+    """Holds the vehicle pose the PC sends; independent of the camera and motors."""
+
+    name = "pose_intake"
+    depends_on = ()
+    before = ("http_task",)
+
+    def __init__(self):
+        self.intake = PoseIntake()
+
+    def start(self, service: PiService) -> None:
+        pass
+
+    def health(self) -> ComponentHealth:
+        return ComponentHealth()  # Pure in-memory state; it cannot stall the motors.
+
+    def essential_when(self, service: PiService) -> bool:
+        return False
+
+    def stop(self) -> None:
+        pass
+
+
 class HttpComponent:
     name = "http_task"
     depends_on = ("uart_task", "camera_task")
@@ -220,6 +244,7 @@ class HttpComponent:
         )
         self.server.mission_store = MissionStore(default_mission_directory())
         self.server.command_backend = lambda command: robot_command(uart, command)
+        self.server.pose_intake = service.pose.intake
         self.server.camera_status = service.camera.status
         self.server.read_camera_frame = service.camera.latest
         self.server.read_aruco_observations = service.camera.aruco_latest
@@ -293,9 +318,11 @@ class PiService:
         self._started = False
         self._uart_component = UartComponent()
         self._camera_component = CameraComponent()
+        self._pose_component = PoseComponent()
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
-                                             self._camera_component, self._http_component]
+                                             self._camera_component, self._pose_component,
+                                             self._http_component]
         if bench:
             self._components.append(BenchComponent())
         self._components.extend(extra_components)
@@ -340,6 +367,10 @@ class PiService:
     @property
     def camera(self) -> CameraComponent:
         return self._camera_component
+
+    @property
+    def pose(self) -> PoseComponent:
+        return self._pose_component
 
     def start(self) -> None:
         if self._started or self._stopped:

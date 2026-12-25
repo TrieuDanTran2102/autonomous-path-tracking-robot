@@ -1,0 +1,143 @@
+"""Pose HTTP contract against a real PiHttpServer on an ephemeral port."""
+
+import http.client
+import json
+import threading
+import unittest
+
+from robot_pi.api.http_server import PiHttpServer
+from robot_pi.pose.pose_intake import PoseIntake
+
+TOKEN = "secret"
+
+
+class FakeClock:
+    def __init__(self, now=100.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def sample(**overrides):
+    payload = {
+        "schema_version": 1,
+        "camera_session_id": "cam-1",
+        "seq": 1,
+        "capture_time_ms": 1_700_000_000_000,
+        "status": "VALID",
+        "pose": {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5},
+        "quality": 0.9,
+    }
+    payload.update(overrides)
+    return payload
+
+
+class PoseHttpTest(unittest.TestCase):
+    def start_server(self, intake):
+        kwargs = {} if intake is None else {"pose_intake": intake}
+        server = PiHttpServer(("127.0.0.1", 0), TOKEN, **kwargs)
+        thread = threading.Thread(target=server.serve_forever,
+                                  kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+
+        def stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.addCleanup(stop)
+        return server.server_address[1]
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.port = self.start_server(PoseIntake(clock=self.clock))
+
+    def call(self, method, path, body=None, token=TOKEN, port=None, headers=None):
+        client = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=2)
+        try:
+            sent = dict(headers or {})
+            if token is not None:
+                sent["Authorization"] = f"Bearer {token}"
+            if body is not None and not isinstance(body, (bytes, str)):
+                body = json.dumps(body)
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            client.request(method, path, body=body, headers=sent)
+            response = client.getresponse()
+            raw = response.read()
+            return response.status, (json.loads(raw) if raw else None)
+        finally:
+            client.close()
+
+    def test_sample_is_accepted_and_read_back_with_its_age(self):
+        status, body = self.call("GET", "/v1/pose")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "NO_SESSION")
+        self.assertIsNone(body["latest"])
+
+        status, _ = self.call("POST", "/v1/pose", sample())
+        self.assertEqual(status, 200)
+        self.clock.now = 100.5
+        status, body = self.call("GET", "/v1/pose")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "ACTIVE")
+        self.assertEqual(body["camera_session_id"], "cam-1")
+        self.assertEqual(body["latest"]["status"], "VALID")
+        self.assertEqual(body["latest"]["pose"],
+                         {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5})
+        self.assertEqual(body["sample_age_ms"], 500)
+
+    def test_pose_routes_require_the_bearer_token(self):
+        for token in (None, "wrong"):
+            with self.subTest(token):
+                self.assertEqual(self.call("GET", "/v1/pose", token=token)[0], 401)
+                self.assertEqual(
+                    self.call("POST", "/v1/pose", sample(), token=token)[0], 401)
+        self.assertEqual(self.call("GET", "/v1/pose")[1]["state"], "NO_SESSION")
+
+    def test_bad_requests_get_their_own_error_code_and_keep_the_held_sample(self):
+        self.assertEqual(self.call("POST", "/v1/pose", sample(seq=1))[0], 200)
+        cases = [
+            ("not json", b"{nope", 400, "invalid_json"),
+            ("empty body", b"", 400, "invalid_json"),
+            ("NaN literal", b'{"schema_version":1,"quality":NaN}', 400, "non_finite"),
+            ("Infinity literal", b'{"schema_version":1,"quality":Infinity}', 400, "non_finite"),
+            ("overflowing number", json.dumps(sample(quality=0)).replace(
+                '"quality": 0', '"quality": 1e999').encode(), 400, "non_finite"),
+            ("wrong schema", json.dumps(sample(schema_version=2)).encode(),
+             400, "unsupported_schema"),
+            ("bad field", json.dumps(sample(seq="2")).encode(), 400, "invalid_schema"),
+            ("VALID without pose", json.dumps(sample(seq=2, pose=None)).encode(),
+             400, "invalid_schema"),
+        ]
+        for name, body, status, code in cases:
+            with self.subTest(name):
+                got_status, got_body = self.call("POST", "/v1/pose", body)
+                self.assertEqual((got_status, got_body["error"]), (status, code))
+        self.assertEqual(self.call("GET", "/v1/pose")[1]["latest"]["seq"], 1)
+
+    def test_oversized_body_is_refused(self):
+        status, body = self.call("POST", "/v1/pose", b" " * 5000)
+        self.assertEqual((status, body["error"]), (413, "too_large"))
+
+    def test_pose_is_unavailable_when_no_intake_is_attached(self):
+        port = self.start_server(None)
+        status, body = self.call("GET", "/v1/pose", port=port)
+        self.assertEqual((status, body["error"]), (503, "pose_unavailable"))
+        status, body = self.call("POST", "/v1/pose", sample(), port=port)
+        self.assertEqual((status, body["error"]), (503, "pose_unavailable"))
+
+    def test_existing_routes_are_unchanged(self):
+        status, body = self.call("GET", "/v1/ping", token=None)
+        self.assertEqual((status, body["ok"]), (200, True))
+        status, body = self.call("GET", "/v1/status")
+        self.assertEqual(status, 200)
+        self.assertIn("motor_link", body)
+        status, body = self.call("POST", "/v1/echo", {"text": "hi"})
+        self.assertEqual((status, body["echo"]), (200, "hi"))
+        self.assertEqual(self.call("GET", "/v1/nope")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

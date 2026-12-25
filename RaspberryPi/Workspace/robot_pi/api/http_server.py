@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from robot_pi.camera.capture_archive import CaptureError
 from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
+from robot_pi.pose.pose_intake import PoseRejected
 
 TOKEN = os.environ.get("PI_API_TOKEN", "")
 PORT = 8000
@@ -16,10 +17,19 @@ MOTOR_LINK_MAX_ACK_AGE_MS = 500
 COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
 CAPTURE_ROUTE = "/v1/camera/captures"
+POSE_ROUTE = "/v1/pose"
 
 
 def _capture_unavailable(*_args):
     raise CaptureError("camera_unavailable", 503)
+
+
+class _NonFiniteConstant(ValueError):
+    """JSON `NaN`/`Infinity` literals are not numbers the Pi accepts."""
+
+
+def _reject_constant(_name):
+    raise _NonFiniteConstant
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -113,6 +123,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(png)
+        elif self.path == POSE_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            if self.server.pose_intake is None:
+                return self._send(503, {"error": "pose_unavailable"})
+            self._send(200, self.server.pose_intake.snapshot(), no_store=True)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -134,7 +150,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands", CAPTURE_ROUTE):
+        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands", CAPTURE_ROUTE,
+                             POSE_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
             return self._send(401, {"error": "unauthorized"})
@@ -160,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mission(raw)
         if self.path == "/v1/commands":
             return self._command(raw)
+        if self.path == POSE_ROUTE:
+            return self._pose(raw)
         if self.path == CAPTURE_ROUTE:
             try:
                 payload = json.loads(raw)
@@ -176,6 +195,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad_request", "detail": "body phải là JSON có trường text"})
         print(f"[echo] {text!r}")
         self._send(200, {"echo": text, "len": len(text)})
+
+    def _pose(self, raw):
+        intake = self.server.pose_intake
+        if intake is None:
+            return self._send(503, {"error": "pose_unavailable"})
+        try:
+            payload = json.loads(raw, parse_constant=_reject_constant)
+        except _NonFiniteConstant:
+            return self._send(400, {"error": "non_finite"})
+        except (ValueError, RecursionError):
+            return self._send(400, {"error": "invalid_json"})
+        try:
+            intake.submit(payload)
+        except PoseRejected as exc:
+            return self._send(exc.status, {"error": exc.code})
+        self._send(200, {"accepted": True})
 
     def _mission(self, raw):
         if self.server.mission_store is None:
@@ -230,8 +265,9 @@ class PiHttpServer(ThreadingHTTPServer):
                  camera_status=lambda: {"online": False, "frame_id": None,
                                         "frame_age_ms": None},
                  read_camera_frame=lambda: None, read_aruco_observations=lambda: {},
-                 capture_image=None, read_captured_image=None):
+                 capture_image=None, read_captured_image=None, pose_intake=None):
         self.token = token
+        self.pose_intake = pose_intake
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
         self.command_backend = command_backend

@@ -47,25 +47,9 @@ test_data/runs/*
 !test_data/processed/.gitkeep
 !test_data/runs/.gitkeep
 
-# Project test directories
-/pc_software/tests/
-!/pc_software/tests/
-/pc_software/tests/*
-!/pc_software/tests/test_pi_camera.py
-!/pc_software/tests/test_capture_window.py
+# Project test directories (new tests must be committable; only local artefacts stay ignored)
 /RaspberryPi/tests/
-/RaspberryPi/Workspace/test/*
-!/RaspberryPi/Workspace/test/.gitignore
-!/RaspberryPi/Workspace/test/camera_probe.py
-!/RaspberryPi/Workspace/test/test_camera_http.py
-!/RaspberryPi/Workspace/test/test_pi_lifecycle.py
-!/RaspberryPi/Workspace/test/test_stop_priority.py
-!/RaspberryPi/Workspace/test/test_motor_sequence.py
-!/RaspberryPi/Workspace/test/motor_sequence_test.py
-!/RaspberryPi/Workspace/test/motor_bench.py
-!/RaspberryPi/Workspace/test/motor_web.py
-!/RaspberryPi/Workspace/test/motor_web.html
-!/RaspberryPi/Workspace/test/test_motor_web.py
+/RaspberryPi/Workspace/test/picture/
 /stm32_cube_test/Test/
 
 # Local secrets and overrides
