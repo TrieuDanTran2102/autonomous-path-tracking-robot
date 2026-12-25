@@ -18,6 +18,7 @@ COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
 CAPTURE_ROUTE = "/v1/camera/captures"
 POSE_ROUTE = "/v1/pose"
+POSE_END_ROUTE = "/v1/pose/end"
 
 
 def _capture_unavailable(*_args):
@@ -151,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands", CAPTURE_ROUTE,
-                             POSE_ROUTE):
+                             POSE_ROUTE, POSE_END_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
             return self._send(401, {"error": "unauthorized"})
@@ -177,8 +178,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mission(raw)
         if self.path == "/v1/commands":
             return self._command(raw)
-        if self.path == POSE_ROUTE:
-            return self._pose(raw)
+        if self.path in (POSE_ROUTE, POSE_END_ROUTE):
+            return self._pose(raw, ending=self.path == POSE_END_ROUTE)
         if self.path == CAPTURE_ROUTE:
             try:
                 payload = json.loads(raw)
@@ -196,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
         print(f"[echo] {text!r}")
         self._send(200, {"echo": text, "len": len(text)})
 
-    def _pose(self, raw):
+    def _pose(self, raw, *, ending=False):
         intake = self.server.pose_intake
         if intake is None:
             return self._send(503, {"error": "pose_unavailable"})
@@ -207,10 +208,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             return self._send(400, {"error": "invalid_json"})
         try:
-            intake.submit(payload)
+            if ending:
+                intake.end(payload)
+                return self._send(200, {"ended": True})
+            result = intake.submit(payload)
         except PoseRejected as exc:
             return self._send(exc.status, {"error": exc.code})
-        self._send(200, {"accepted": True})
+        self._send(200, {"accepted": True, **({"duplicate": True} if result["duplicate"] else {})})
 
     def _mission(self, raw):
         if self.server.mission_store is None:

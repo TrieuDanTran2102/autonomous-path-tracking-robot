@@ -6,9 +6,11 @@ import math
 import re
 import threading
 import time
+from collections import OrderedDict
 from typing import Callable
 
 SCHEMA_VERSION = 1
+MAX_REMEMBERED_SESSIONS = 64
 STATUSES = frozenset((
     "VALID", "MARKER_MISSING", "OUTLIER_REJECTED", "POSE_LOST",
     "UNCALIBRATED", "INVALID_GEOMETRY", "CAMERA_OFFLINE",
@@ -91,22 +93,74 @@ def parse_sample(payload: object) -> dict:
             "pose": pose, "quality": quality}
 
 
-class PoseIntake:
-    """Pure state machine: no HTTP, no files; the clock is injected for tests."""
+def parse_end(payload: object) -> str:
+    """Return the session id a `/v1/pose/end` request names."""
+    if not isinstance(payload, dict):
+        raise _invalid()
+    session_id = payload.get("camera_session_id")
+    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
+        raise _invalid()
+    return session_id
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+
+class PoseIntake:
+    """Pure state machine: no HTTP, no files; both clocks are injected for tests.
+
+    One camera session is active at a time. A session the Pi has not seen
+    replaces it; a replaced session is remembered so its late packets are
+    refused. `clock` is monotonic (ages); `wall_clock` only stamps changes.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic,
+                 wall_clock: Callable[[], float] = time.time):
         self._clock = clock
+        self._wall_clock = wall_clock
         self._lock = threading.Lock()
+        self._state = "NO_SESSION"
         self._session_id: str | None = None
+        self._epoch = 0
+        self._changed_at: int | None = None
+        self._replaced: OrderedDict[str, None] = OrderedDict()
+        self._last_seq: int | None = None
         self._latest: dict | None = None
         self._received_at: float | None = None
 
-    def submit(self, payload: object) -> None:
+    def submit(self, payload: object) -> dict:
         sample = parse_sample(payload)
+        session_id, seq = sample["camera_session_id"], sample["seq"]
         with self._lock:
-            self._session_id = sample["camera_session_id"]
+            if session_id != self._session_id:
+                if session_id in self._replaced:
+                    raise PoseRejected(409, "session_superseded")
+                self._start_session(session_id)
+            elif self._state == "ENDED":
+                raise PoseRejected(409, "session_ended")
+            elif seq == self._last_seq:
+                return {"duplicate": True}
+            elif seq < self._last_seq:
+                raise PoseRejected(409, "stale_seq")
+            self._last_seq = seq
             self._latest = {key: sample[key] for key in ("seq", "status", "quality", "pose")}
             self._received_at = self._clock()
+            return {"duplicate": False}
+
+    def end(self, payload: object) -> None:
+        session_id = parse_end(payload)
+        with self._lock:
+            if session_id != self._session_id:
+                raise PoseRejected(409, "session_superseded")
+            self._state = "ENDED"
+
+    def _start_session(self, session_id: str) -> None:
+        if self._session_id is not None:
+            self._replaced[self._session_id] = None
+            while len(self._replaced) > MAX_REMEMBERED_SESSIONS:
+                self._replaced.popitem(last=False)
+        self._session_id = session_id
+        self._state = "ACTIVE"
+        self._epoch += 1
+        self._changed_at = int(self._wall_clock() * 1000)
+        self._last_seq = None
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -114,8 +168,10 @@ class PoseIntake:
             if self._received_at is not None:
                 age = int((self._clock() - self._received_at) * 1000)
             return {
-                "state": "NO_SESSION" if self._session_id is None else "ACTIVE",
+                "state": self._state,
                 "camera_session_id": self._session_id,
+                "camera_session_epoch": self._epoch,
+                "session_changed_at": self._changed_at,
                 "latest": self._latest,
                 "sample_age_ms": age,
             }

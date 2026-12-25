@@ -6,9 +6,9 @@ Pi nhận **Pose xe** do PC tính từ camera trên cao, giữ mẫu mới nhấ
 
 ## Tình trạng triển khai
 
-- **Đã có (ticket 01a):** `POST /v1/pose`, `GET /v1/pose`, kiểm tra mẫu, tuổi mẫu theo đồng hồ Pi.
-- **Chưa có:** quy tắc một phiên camera, `seq`, `/v1/pose/end` (01b); ngưỡng thời gian và `usable` (01c); ghi file (ticket 02).
-- **Hành vi tạm của 01a:** Pi giữ mẫu hợp lệ mới nhất **bất kể** `camera_session_id` và `seq`.
+- **Đã có (01a):** `POST /v1/pose`, `GET /v1/pose`, kiểm tra mẫu, tuổi mẫu theo đồng hồ Pi.
+- **Đã có (01b):** một **Phiên camera** hoạt động, `seq`, `POST /v1/pose/end`, `camera_session_epoch`.
+- **Chưa có:** ngưỡng thời gian, `usable` và phiên hết hạn (01c); ghi file (ticket 02).
 
 Mọi route cần `Authorization: Bearer <PI_API_TOKEN>`. Pi dùng HTTP/1.0, mỗi request một kết nối.
 
@@ -30,16 +30,40 @@ Body JSON không quá 4096 byte:
 
 | Mã | `error` | Khi nào |
 | --- | --- | --- |
-| 200 | — | Mẫu hợp lệ: `{"accepted": true}`. |
+| 200 | — | Mẫu hợp lệ: `{"accepted": true}`. Cùng `seq` với mẫu cuối: `{"accepted": true, "duplicate": true}` và Pi bỏ qua, không đổi gì. |
 | 400 | `invalid_json` | Body không phải JSON. |
 | 400 | `non_finite` | Có `NaN`, `Infinity` hoặc số tràn thành vô cực. |
 | 400 | `unsupported_schema` | `schema_version` là số nguyên khác 1. |
 | 400 | `invalid_schema` | Thiếu trường, sai kiểu, `status` lạ, `VALID` mà `pose` null, id phiên sai định dạng. |
 | 401 | `unauthorized` | Thiếu hoặc sai token. |
+| 409 | `session_superseded` | `camera_session_id` đã bị một phiên khác thay thế. |
+| 409 | `session_ended` | Phiên đã kết thúc bằng `/v1/pose/end`. |
+| 409 | `stale_seq` | `seq` nhỏ hơn `seq` mẫu cuối của phiên. |
 | 413 | `too_large` | Body quá 4096 byte. |
 | 503 | `pose_unavailable` | Pi chưa gắn bộ nhận pose. |
 
-Mẫu bị từ chối **không** thay mẫu đang giữ.
+Mẫu bị từ chối **không** thay mẫu đang giữ và không làm mới tuổi mẫu.
+
+### Quy tắc phiên camera
+
+- Pi chỉ giữ **một** phiên hoạt động. Mẫu đầu tiên của một `camera_session_id` mà Pi chưa biết thay phiên hiện tại và tăng `camera_session_epoch` (kể cả khi phiên hiện tại đã `ENDED`). Một phiên có thể bắt đầu ở `seq` bất kỳ ≥ 1.
+- Pi nhớ 64 phiên bị thay gần nhất để từ chối gói đến muộn của chúng. Pi khởi động lại thì quên danh sách này và không có phiên nào.
+- Trong phiên hoạt động: `seq` bằng `seq` cuối thì bỏ qua (200); nhỏ hơn thì 409; lớn hơn thì nhận, kể cả khi có khoảng trống.
+- Phiên `ENDED` không tự hoạt động lại; chỉ một `camera_session_id` mới mới mở phiên mới.
+
+## `POST /v1/pose/end`
+
+PC gọi khi đóng camera. Body: `{"camera_session_id": "..."}` (cùng định dạng id như trên, cùng giới hạn 4096 byte).
+
+| Mã | `error` | Khi nào |
+| --- | --- | --- |
+| 200 | — | `{"ended": true}`: phiên hoạt động chuyển sang `ENDED`. Kết thúc lại phiên đã `ENDED` cũng trả 200 và không đổi gì. |
+| 400 | `invalid_json`, `non_finite`, `invalid_schema` | Như `POST /v1/pose`. |
+| 401 | `unauthorized` | Thiếu hoặc sai token. |
+| 409 | `session_superseded` | `camera_session_id` không phải phiên hiện tại (đã bị thay, chưa từng thấy, hoặc Pi chưa có phiên nào). |
+| 503 | `pose_unavailable` | Pi chưa gắn bộ nhận pose. |
+
+Mẫu cuối của phiên vẫn được giữ sau khi kết thúc.
 
 ## `GET /v1/pose`
 
@@ -49,10 +73,16 @@ Trả 200 với `Cache-Control: no-store`:
 {
   "state": "ACTIVE",
   "camera_session_id": "cam-1",
+  "camera_session_epoch": 1,
+  "session_changed_at": 1700000000000,
   "latest": {"seq": 1, "status": "VALID", "quality": 0.9,
              "pose": {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5}},
   "sample_age_ms": 250
 }
 ```
 
-Trước mẫu đầu tiên: `state = NO_SESSION`, `latest` và `sample_age_ms` là `null`. `sample_age_ms` là thời gian từ lúc Pi nhận mẫu mới nhất, đo bằng đồng hồ monotonic của Pi.
+- `state`: `NO_SESSION`, `ACTIVE` hoặc `ENDED`.
+- `camera_session_epoch`: số lần phiên hoạt động đổi kể từ lúc Pi khởi động (0 khi chưa có phiên). Bộ bám đường hay mission sau này so sánh giá trị này để biết phiên đã đổi.
+- `session_changed_at`: lúc phiên hoạt động đổi lần cuối, theo giờ hệ thống của Pi (mili giây Unix); `null` khi chưa có phiên.
+- Trước mẫu đầu tiên: `latest` và `sample_age_ms` là `null`.
+- `sample_age_ms`: thời gian từ lúc Pi nhận mẫu mới nhất, đo bằng đồng hồ monotonic của Pi.

@@ -110,10 +110,11 @@ class SampleValidationTest(unittest.TestCase):
         self.assertEqual(self.intake.snapshot()["latest"]["seq"], 1)
 
     def test_status_other_than_valid_may_carry_no_pose(self):
-        for status in ("MARKER_MISSING", "OUTLIER_REJECTED", "POSE_LOST",
-                       "UNCALIBRATED", "INVALID_GEOMETRY", "CAMERA_OFFLINE"):
+        statuses = ("MARKER_MISSING", "OUTLIER_REJECTED", "POSE_LOST",
+                    "UNCALIBRATED", "INVALID_GEOMETRY", "CAMERA_OFFLINE")
+        for seq, status in enumerate(statuses, start=1):
             with self.subTest(status):
-                self.intake.submit(sample(status=status, pose=None, quality=0.0))
+                self.intake.submit(sample(seq=seq, status=status, pose=None, quality=0.0))
                 latest = self.intake.snapshot()["latest"]
                 self.assertEqual(latest["status"], status)
                 self.assertIsNone(latest["pose"])
@@ -122,12 +123,141 @@ class SampleValidationTest(unittest.TestCase):
         cases = [(0.0, 0.0), (math.pi, math.pi), (-math.pi, math.pi),
                  (3 * math.pi / 2, -math.pi / 2), (-3 * math.pi / 2, math.pi / 2),
                  (7.0, 7.0 - 2 * math.pi), (-7.0, -7.0 + 2 * math.pi)]
-        for given, expected in cases:
+        for seq, (given, expected) in enumerate(cases, start=1):
             with self.subTest(given):
                 self.intake.submit(sample(
-                    pose={"x_m": 0.0, "y_m": 0.0, "heading_rad": given}))
+                    seq=seq, pose={"x_m": 0.0, "y_m": 0.0, "heading_rad": given}))
                 stored = self.intake.snapshot()["latest"]["pose"]["heading_rad"]
                 self.assertAlmostEqual(stored, expected, places=9)
+
+
+class CameraSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.wall = FakeClock(1_700_000_000.0)
+        self.intake = PoseIntake(clock=self.clock, wall_clock=self.wall)
+
+    def assertRejected(self, payload, code, status=409):
+        with self.assertRaises(PoseRejected) as caught:
+            self.intake.submit(payload)
+        self.assertEqual((caught.exception.status, caught.exception.code), (status, code))
+
+    def test_first_session_is_epoch_one_and_the_same_session_keeps_it(self):
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["camera_session_epoch"], 0)
+        self.assertIsNone(snapshot["session_changed_at"])
+        self.intake.submit(sample(seq=1))
+        self.wall.now += 5
+        self.intake.submit(sample(seq=2))
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["camera_session_epoch"], 1)
+        self.assertEqual(snapshot["session_changed_at"], 1_700_000_000_000)
+
+    def test_a_new_session_replaces_the_active_one(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.wall.now += 10
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["state"], "ACTIVE")
+        self.assertEqual(snapshot["camera_session_id"], "cam-2")
+        self.assertEqual(snapshot["camera_session_epoch"], 2)
+        self.assertEqual(snapshot["session_changed_at"], 1_700_000_010_000)
+
+    def test_late_packets_of_a_replaced_session_are_refused(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        self.assertRejected(sample(camera_session_id="cam-1", seq=2), "session_superseded")
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["camera_session_id"], "cam-2")
+        self.assertEqual(snapshot["camera_session_epoch"], 2)
+        self.intake.submit(sample(camera_session_id="cam-2", seq=2))
+        self.assertEqual(self.intake.snapshot()["latest"]["seq"], 2)
+
+    def test_a_repeated_seq_is_ignored_without_refreshing_the_sample(self):
+        self.intake.submit(sample(seq=1))
+        self.clock.now += 1.0
+        result = self.intake.submit(sample(seq=1, status="MARKER_MISSING", pose=None))
+        self.assertTrue(result["duplicate"])
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["latest"]["status"], "VALID")
+        self.assertEqual(snapshot["sample_age_ms"], 1000)
+
+    def test_an_older_seq_is_refused_and_does_not_replace_the_sample(self):
+        self.intake.submit(sample(seq=5))
+        self.assertRejected(sample(seq=4, status="POSE_LOST", pose=None), "stale_seq")
+        self.assertEqual(self.intake.snapshot()["latest"]["seq"], 5)
+
+    def test_a_newer_seq_is_accepted_even_with_a_gap(self):
+        self.intake.submit(sample(seq=1))
+        result = self.intake.submit(sample(seq=9))
+        self.assertFalse(result["duplicate"])
+        self.assertEqual(self.intake.snapshot()["latest"]["seq"], 9)
+
+    def test_a_session_may_start_at_any_seq(self):
+        self.intake.submit(sample(seq=7))
+        self.assertEqual(self.intake.snapshot()["latest"]["seq"], 7)
+
+
+class EndSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.intake = PoseIntake(clock=FakeClock(), wall_clock=FakeClock(1_700_000_000.0))
+
+    def end(self, session_id):
+        return self.intake.end({"camera_session_id": session_id})
+
+    def assertEndRejected(self, payload, code, status):
+        with self.assertRaises(PoseRejected) as caught:
+            self.intake.end(payload)
+        self.assertEqual((caught.exception.status, caught.exception.code), (status, code))
+
+    def test_ending_the_active_session_keeps_its_last_sample(self):
+        self.intake.submit(sample(seq=1))
+        self.end("cam-1")
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["state"], "ENDED")
+        self.assertEqual(snapshot["camera_session_id"], "cam-1")
+        self.assertEqual(snapshot["latest"]["seq"], 1)
+        self.assertEqual(snapshot["camera_session_epoch"], 1)
+
+    def test_samples_after_the_end_are_refused_and_never_resume_it(self):
+        self.intake.submit(sample(seq=1))
+        self.end("cam-1")
+        with self.assertRaises(PoseRejected) as caught:
+            self.intake.submit(sample(seq=2))
+        self.assertEqual((caught.exception.status, caught.exception.code),
+                         (409, "session_ended"))
+        self.assertEqual(self.intake.snapshot()["state"], "ENDED")
+
+    def test_ending_twice_is_harmless(self):
+        self.intake.submit(sample(seq=1))
+        self.end("cam-1")
+        self.end("cam-1")
+        self.assertEqual(self.intake.snapshot()["state"], "ENDED")
+
+    def test_ending_a_session_that_is_not_the_active_one_is_refused(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        self.assertEndRejected({"camera_session_id": "cam-1"}, "session_superseded", 409)
+        self.assertEqual(self.intake.snapshot()["state"], "ACTIVE")
+        self.assertEqual(self.intake.snapshot()["camera_session_id"], "cam-2")
+
+    def test_ending_when_nothing_is_active_is_refused(self):
+        self.assertEndRejected({"camera_session_id": "cam-1"}, "session_superseded", 409)
+        self.assertEqual(self.intake.snapshot()["state"], "NO_SESSION")
+
+    def test_a_new_session_after_the_end_starts_a_new_epoch(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.end("cam-1")
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        snapshot = self.intake.snapshot()
+        self.assertEqual((snapshot["state"], snapshot["camera_session_id"],
+                          snapshot["camera_session_epoch"]), ("ACTIVE", "cam-2", 2))
+
+    def test_the_end_request_must_name_a_valid_session(self):
+        for payload in ({}, [], {"camera_session_id": 7}, {"camera_session_id": ""},
+                        {"camera_session_id": "../x"}):
+            with self.subTest(payload):
+                self.assertEndRejected(payload, "invalid_schema", 400)
 
 
 if __name__ == "__main__":

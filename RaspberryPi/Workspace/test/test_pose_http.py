@@ -128,6 +128,59 @@ class PoseHttpTest(unittest.TestCase):
         status, body = self.call("POST", "/v1/pose", sample(), port=port)
         self.assertEqual((status, body["error"]), (503, "pose_unavailable"))
 
+    def test_camera_session_rules_are_visible_over_http(self):
+        status, body = self.call("POST", "/v1/pose", sample(seq=1))
+        self.assertEqual((status, body), (200, {"accepted": True}))
+        status, body = self.call("POST", "/v1/pose", sample(seq=1))
+        self.assertEqual((status, body), (200, {"accepted": True, "duplicate": True}))
+        status, body = self.call("POST", "/v1/pose", sample(seq=3))
+        self.assertEqual(status, 200)
+        status, body = self.call("POST", "/v1/pose", sample(seq=2))
+        self.assertEqual((status, body["error"]), (409, "stale_seq"))
+
+        status, _ = self.call("POST", "/v1/pose", sample(camera_session_id="cam-2", seq=1))
+        self.assertEqual(status, 200)
+        status, body = self.call("POST", "/v1/pose", sample(camera_session_id="cam-1", seq=4))
+        self.assertEqual((status, body["error"]), (409, "session_superseded"))
+
+        status, body = self.call("GET", "/v1/pose")
+        self.assertEqual(body["camera_session_id"], "cam-2")
+        self.assertEqual(body["camera_session_epoch"], 2)
+        self.assertIsInstance(body["session_changed_at"], int)
+        self.assertEqual(body["latest"]["seq"], 1)
+
+    def test_ending_a_session_over_http(self):
+        self.call("POST", "/v1/pose", sample(seq=1))
+        status, body = self.call("POST", "/v1/pose/end", {"camera_session_id": "cam-1"})
+        self.assertEqual((status, body), (200, {"ended": True}))
+        self.assertEqual(self.call("GET", "/v1/pose")[1]["state"], "ENDED")
+        status, body = self.call("POST", "/v1/pose", sample(seq=2))
+        self.assertEqual((status, body["error"]), (409, "session_ended"))
+        status, body = self.call("POST", "/v1/pose/end", {"camera_session_id": "cam-1"})
+        self.assertEqual(status, 200)
+        status, body = self.call("POST", "/v1/pose/end", {"camera_session_id": "other"})
+        self.assertEqual((status, body["error"]), (409, "session_superseded"))
+
+    def test_end_request_errors_and_authentication(self):
+        self.assertEqual(self.call("POST", "/v1/pose/end", {"camera_session_id": "cam-1"},
+                                   token=None)[0], 401)
+        self.assertEqual(self.call("POST", "/v1/pose/end", {"camera_session_id": "cam-1"},
+                                   token="wrong")[0], 401)
+        cases = [
+            ("not json", b"{nope", 400, "invalid_json"),
+            ("no session id", b"{}", 400, "invalid_schema"),
+            ("unsafe id", b'{"camera_session_id": "../x"}', 400, "invalid_schema"),
+            ("oversized", b" " * 5000, 413, "too_large"),
+        ]
+        for name, body, status, code in cases:
+            with self.subTest(name):
+                got_status, got_body = self.call("POST", "/v1/pose/end", body)
+                self.assertEqual((got_status, got_body["error"]), (status, code))
+        port = self.start_server(None)
+        status, body = self.call("POST", "/v1/pose/end", {"camera_session_id": "cam-1"},
+                                 port=port)
+        self.assertEqual((status, body["error"]), (503, "pose_unavailable"))
+
     def test_existing_routes_are_unchanged(self):
         status, body = self.call("GET", "/v1/ping", token=None)
         self.assertEqual((status, body["ok"]), (200, True))
