@@ -45,9 +45,28 @@ class MarkerObservation:
         return Pose(x, y, math.atan2(front_y - y, front_x - x), timestamp_ms)
 
 
+@dataclass(frozen=True)
+class DetectedMarker:
+    """Any ArUco marker found in a frame (the vehicle marker or not)."""
+
+    marker_id: int
+    corners: np.ndarray    # 4x2, in the order OpenCV reports them
+
+
+@dataclass(frozen=True)
+class MarkerSearch:
+    vehicle: MarkerObservation | None
+    markers: tuple[DetectedMarker, ...] = ()
+
+
 def find_vehicle_marker(
     frame: np.ndarray, marker_id: int, dictionary_name: str
 ) -> MarkerObservation | None:
+    return find_markers(frame, marker_id, dictionary_name).vehicle
+
+
+def find_markers(frame: np.ndarray, marker_id: int, dictionary_name: str) -> MarkerSearch:
+    """One detection pass: every marker in view, and the observation of the vehicle marker."""
     dictionary_id = getattr(cv2.aruco, dictionary_name, None)
     if dictionary_id is None:
         raise ValueError(f"Unknown ArUco dictionary: {dictionary_name}")
@@ -55,15 +74,21 @@ def find_vehicle_marker(
     detector = cv2.aruco.ArucoDetector(dictionary)
     corners, ids, _ = detector.detectMarkers(frame)
     if ids is None:
-        return None
-    for marker_corners, detected_id in zip(corners, ids.flatten()):
-        if int(detected_id) == marker_id:
-            points = marker_corners.reshape(4, 2)
+        return MarkerSearch(None)
+    detected = tuple(
+        DetectedMarker(int(detected_id), marker_corners.reshape(4, 2))
+        for marker_corners, detected_id in zip(corners, ids.flatten())
+    )
+    vehicle = None
+    for marker in detected:
+        if marker.marker_id == marker_id:
+            points = marker.corners
             center = points.mean(axis=0)
             forward = (points[0] + points[1]) / 2
-            return MarkerObservation(
+            vehicle = MarkerObservation(
                 points,
                 (float(center[0]), float(center[1])),
                 (float(forward[0]), float(forward[1])),
             )
-    return None
+            break
+    return MarkerSearch(vehicle, detected)

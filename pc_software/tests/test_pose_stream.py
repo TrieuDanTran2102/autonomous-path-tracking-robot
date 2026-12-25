@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from autonomous_robot_pc.camera.aruco_localizer import MarkerObservation
+from autonomous_robot_pc.camera.aruco_localizer import MarkerObservation, MarkerSearch
 from autonomous_robot_pc.camera.calibration import FloorCalibration
 from autonomous_robot_pc.camera.aruco_localizer import MarkerOffset
 from autonomous_robot_pc.camera.frame import CapturedFrame
@@ -102,8 +102,8 @@ def test_estimator_rejects_jump_but_accepts_next_plausible_marker(monkeypatch) -
 
     detections = iter((observation(100), observation(200), observation(102)))
     monkeypatch.setattr(
-        "autonomous_robot_pc.camera.pose_stream.find_vehicle_marker",
-        lambda *_: next(detections),
+        "autonomous_robot_pc.camera.pose_stream.find_markers",
+        lambda *_: MarkerSearch(next(detections)),
     )
     frame = np.zeros((240, 240, 3), np.uint8)
     first = estimator.estimate(CapturedFrame(frame, 1000, 1_000_000_000)).sample
@@ -150,3 +150,39 @@ def test_pose_stream_is_bounded_and_rate_uses_delivered_samples() -> None:
     assert stream.drain() == []
     assert stream.latest() is not None
     assert rate.metrics(now_ns=7_000_000_000).valid_hz == 0.0
+
+
+def two_marker_frame() -> np.ndarray:
+    """Vehicle marker 2 on the left, another marker 5 on the right."""
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    frame = np.full((240, 480, 3), 255, dtype=np.uint8)
+    for marker_id, left in ((2, 40), (5, 280)):
+        marker = cv2.aruco.generateImageMarker(dictionary, marker_id, 160)
+        frame[40:200, left:left + 160] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
+    return frame
+
+
+def test_every_marker_in_view_is_reported_but_only_the_vehicle_marker_gives_the_pose() -> None:
+    calibration = FloorCalibration.from_corners(
+        [(0, 0), (480, 0), (480, 240), (0, 240)], 4.8, 2.4
+    )
+    estimator = PoseEstimator(2, "DICT_4X4_50", calibration)
+    estimate = estimator.estimate(CapturedFrame(two_marker_frame(), 1000, 1_000_000_000))
+    assert sorted(marker.marker_id for marker in estimate.markers) == [2, 5]
+    assert estimate.sample.valid and estimate.observation is not None
+    assert estimate.observation.center_px[0] < 240                 # the left one, marker 2
+    assert all(marker.corners.shape == (4, 2) for marker in estimate.markers)
+
+
+def test_other_markers_alone_do_not_make_a_pose_but_are_still_listed() -> None:
+    estimator = PoseEstimator(0, "DICT_4X4_50", None)             # vehicle marker 0 is not in view
+    estimate = estimator.estimate(CapturedFrame(two_marker_frame(), 1000, 1_000_000_000))
+    assert estimate.observation is None
+    assert estimate.sample.status is PoseStatus.MARKER_MISSING
+    assert sorted(marker.marker_id for marker in estimate.markers) == [2, 5]
+
+
+def test_a_frame_without_markers_lists_none() -> None:
+    estimate = PoseEstimator(2, "DICT_4X4_50", None).estimate(
+        CapturedFrame(np.full((240, 240, 3), 255, np.uint8), 1000, 1_000_000_000))
+    assert estimate.markers == ()

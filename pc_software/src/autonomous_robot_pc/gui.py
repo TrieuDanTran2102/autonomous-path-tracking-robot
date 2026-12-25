@@ -488,6 +488,24 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_view = CameraView()
         self.camera_view.clicked.connect(self._on_preview_click)
         layout.addWidget(self.camera_view, 1)
+        self.marker_strip = QtWidgets.QFrame()
+        self.marker_strip.setObjectName("panel")
+        strip_row = QtWidgets.QHBoxLayout(self.marker_strip)
+        strip_text = QtWidgets.QVBoxLayout()
+        strip_title = QtWidgets.QLabel("MARKERS IN VIEW")
+        strip_title.setObjectName("sectionTitle")
+        self.marker_detail = QtWidgets.QLabel("No marker in view.")
+        self.marker_detail.setObjectName("muted")
+        self.marker_detail.setWordWrap(True)
+        strip_text.addWidget(strip_title)
+        strip_text.addWidget(self.marker_detail)
+        strip_row.addLayout(strip_text, 1)
+        self.marker_chips_layout = QtWidgets.QHBoxLayout()
+        self.marker_chips: list[QtWidgets.QLabel] = []
+        self._marker_key: tuple | None = None
+        strip_row.addLayout(self.marker_chips_layout)
+        self.marker_strip.hide()
+        layout.addWidget(self.marker_strip)
         self.pose_label = QtWidgets.QLabel("POSE  —  waiting for camera")
         self.pose_label.setObjectName("value")
         self.pose_label.setWordWrap(True)
@@ -507,6 +525,51 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_log_label.setWordWrap(True)
         layout.addWidget(self.pose_log_label)
         return panel
+
+    _CHIP_STYLE = {
+        True: "background: #103328; border: 1px solid #2ecc71; border-radius: 6px; "
+              "color: #b8f4d0; font: 700 19px Consolas;",
+        False: "background: #33290b; border: 1px solid #f5c518; border-radius: 6px; "
+               "color: #f7e3a1; font: 700 19px Consolas;",
+    }
+
+    def _show_markers(self, markers, vehicle_id: int) -> None:
+        """Liệt kê mọi marker đang thấy; chỉ dựng lại khi danh sách đổi (khung đến ~30 Hz)."""
+        key = (vehicle_id, tuple(sorted(marker.marker_id for marker in markers)))
+        if key == self._marker_key:
+            return
+        self._marker_key = key
+        while self.marker_chips_layout.count():
+            item = self.marker_chips_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.marker_chips = []
+        for marker_id in key[1]:
+            chip = QtWidgets.QLabel(f"{marker_id:02d}")
+            chip.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            chip.setFixedSize(51, 39)
+            is_vehicle = marker_id == vehicle_id
+            chip.setProperty("vehicle", is_vehicle)
+            chip.setStyleSheet(self._CHIP_STYLE[is_vehicle])
+            self.marker_chips_layout.addWidget(chip)
+            self.marker_chips.append(chip)
+        ids = key[1]
+        if not ids:
+            self.marker_detail.setText("No marker in view.")
+        elif vehicle_id in ids:
+            others = len(ids) - 1
+            self.marker_detail.setText(
+                f"Vehicle marker {vehicle_id} in view (green)"
+                + (f"; {others} other marker(s) in amber." if others else "."))
+        else:
+            self.marker_detail.setText(
+                f"Vehicle marker {vehicle_id} not in view; {len(ids)} other marker(s) in amber.")
+
+    def _clear_markers(self) -> None:
+        self._marker_key = None
+        self._show_markers((), self.pose_estimator.marker_id)
+        self._marker_key = None
+        self.marker_strip.hide()
 
     def _build_motor_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QFrame()
@@ -987,6 +1050,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_phase = "opening"
         self.camera_opened_at = time.monotonic()
         self._set_camera_state("LOCAL CAMERA OPENING", "#f5c518")
+        self.marker_strip.show()
         self.demo_button.setEnabled(False)
         self.open_camera_button.setEnabled(False)
         self._set_status(f"Opening local camera {self.local_device}…")
@@ -1020,6 +1084,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("DEMO STARTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
+        self.marker_strip.show()
         self.demo_button.setEnabled(False)
         self.open_camera_button.setEnabled(False)
         self.hide_marker_checkbox.setEnabled(True)
@@ -1072,6 +1137,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_phase = "offline"
         self.camera_source = None
         self.camera_view.clear_frame()
+        self._clear_markers()
         self.camera_state.setText("CAMERA OFFLINE")
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
         self.pose_label.setText("POSE  —  camera closed")
@@ -1179,6 +1245,7 @@ class RobotApp(QtWidgets.QMainWindow):
             elif event.state in (CameraState.LOST, CameraState.REOPENING):
                 self.camera_phase = "reconnecting"
                 self.camera_view.clear_frame()
+                self._show_markers((), self.pose_estimator.marker_id)
                 if event.state is CameraState.LOST:
                     self.pose_label.setText(f"POSE  —  camera lost: {event.detail}")
                     self.motor_pose.setText("Camera pose: camera lost")
@@ -1223,6 +1290,14 @@ class RobotApp(QtWidgets.QMainWindow):
             self.pose_event_label.setText(f"LAST POSE EVENT  /  {sample.status.value}")
         frame = captured.image
         self._draw_waypoints(frame)
+        vehicle_id = self.pose_estimator.marker_id
+        self._show_markers(estimate.markers, vehicle_id)
+        for marker in estimate.markers:
+            if marker.marker_id != vehicle_id:
+                corners = marker.corners.astype("int32")
+                cv2.polylines(frame, [corners], True, (0, 190, 255), 3)
+                cv2.putText(frame, str(marker.marker_id), tuple(int(v) for v in corners[0]),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 190, 255), 2)
         if observation is None:
             if sample.status is PoseStatus.POSE_LOST:
                 self.pose_label.setText("POSE LOST  —  marker absent beyond timeout")

@@ -12,9 +12,10 @@ from enum import Enum
 import numpy as np
 
 from autonomous_robot_pc.camera.aruco_localizer import (
+    DetectedMarker,
     MarkerObservation,
     MarkerOffset,
-    find_vehicle_marker,
+    find_markers,
 )
 from autonomous_robot_pc.camera.calibration import FloorCalibration
 from autonomous_robot_pc.camera.frame import CapturedFrame
@@ -48,7 +49,8 @@ class PoseSample:
 @dataclass(frozen=True, slots=True)
 class PoseEstimate:
     sample: PoseSample
-    observation: MarkerObservation | None
+    observation: MarkerObservation | None       # only the vehicle marker gives the pose
+    markers: tuple[DetectedMarker, ...] = ()    # every marker in view, for display
 
 
 def marker_quality(observation: MarkerObservation) -> float:
@@ -99,12 +101,11 @@ class PoseEstimator:
     def estimate(self, captured: CapturedFrame) -> PoseEstimate:
         if self._tracking_start_ns is None:
             self.start_tracking(captured.monotonic_ns)
-        observation = find_vehicle_marker(
-            captured.image, self.marker_id, self.dictionary_name
-        )
+        search = find_markers(captured.image, self.marker_id, self.dictionary_name)
+        observation, markers = search.vehicle, search.markers
         if observation is None:
             status = self._status_for_gap(captured.monotonic_ns, PoseStatus.MARKER_MISSING)
-            return PoseEstimate(self._sample(captured, None, status, 0.0), None)
+            return PoseEstimate(self._sample(captured, None, status, 0.0), None, markers)
 
         if self._is_lost(captured.monotonic_ns):
             self._enter_lost()
@@ -115,11 +116,11 @@ class PoseEstimator:
         if quality == 0.0:
             status = self._status_for_gap(captured.monotonic_ns, PoseStatus.INVALID_GEOMETRY)
             return PoseEstimate(
-                self._sample(captured, None, status, 0.0), observation
+                self._sample(captured, None, status, 0.0), observation, markers
             )
         if self.calibration is None:
             return PoseEstimate(
-                self._sample(captured, None, PoseStatus.UNCALIBRATED, quality), observation
+                self._sample(captured, None, PoseStatus.UNCALIBRATED, quality), observation, markers
             )
 
         marker_pose = observation.world_pose(self.calibration, captured.timestamp_ms)
@@ -127,14 +128,14 @@ class PoseEstimator:
         if not all(math.isfinite(value) for value in (pose.x_m, pose.y_m, pose.heading_rad)):
             status = self._status_for_gap(captured.monotonic_ns, PoseStatus.INVALID_GEOMETRY)
             return PoseEstimate(
-                self._sample(captured, None, status, 0.0), observation
+                self._sample(captured, None, status, 0.0), observation, markers
             )
         filtered = self.filter.update(pose, captured.monotonic_ns)
         if filtered is None:
             status = self._status_for_gap(captured.monotonic_ns, PoseStatus.OUTLIER_REJECTED)
-            return PoseEstimate(self._sample(captured, None, status, quality), observation)
+            return PoseEstimate(self._sample(captured, None, status, quality), observation, markers)
         return PoseEstimate(
-            self._sample(captured, filtered, PoseStatus.VALID, quality), observation
+            self._sample(captured, filtered, PoseStatus.VALID, quality), observation, markers
         )
 
     def _is_lost(self, monotonic_ns: int) -> bool:
