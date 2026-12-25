@@ -63,7 +63,7 @@ Các mục này chưa được duyệt; chỉ ghi để vòng 2 và P0 xét lạ
 
 ## Ticket (đã chốt: 6 ticket)
 
-Xem [spec.md](spec.md), [issues/](issues/) và [workflow.md](workflow.md). Thứ tự: 01 Pi nhận pose → 02 Pi lưu pose → 03 PC gửi pose và bộ giả lập; 04 PC camera cục bộ (song song); 05 chuyển hẳn sang đường pose mới (sau 03 và 04); 06 đồng bộ tài liệu (sau 05). Ticket 1 của phương án 5 ticket được tách làm 01 và 02 theo yêu cầu.
+Xem [spec.md](spec.md), [issues/](issues/) và [workflow.md](workflow.md). Thứ tự: 01 Pi nhận pose → 02 Pi lưu pose → 03 PC gửi pose và bộ giả lập; 04 PC camera cục bộ (song song); 05 chuyển hẳn sang đường pose mới (sau 03 và 04); 06 đồng bộ tài liệu (sau 05). Ticket 1 của phương án 5 ticket được tách làm 01 và 02 theo yêu cầu. Sau đó ticket 01 được tách tiếp thành ba lát cắt dọc 01a → 01b → 01c (chuỗi tuyến tính); 01 giữ vai trò ticket cha và "Blocked by: 01" nghĩa là cả ba lát đã xong. Mẫu không hợp lệ được gộp vào 01a theo yêu cầu.
 
 ## Hệ quả với tài liệu
 

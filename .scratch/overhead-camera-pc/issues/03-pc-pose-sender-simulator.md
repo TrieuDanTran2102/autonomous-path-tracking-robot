@@ -2,7 +2,7 @@
 
 **What to build:** PC có thành phần `PoseSender` gửi **Pose xe** về Pi theo từng **Phiên camera** và xử lý đúng khi Pi từ chối hay mất kết nối. Kèm một bộ giả lập phát pose có lỗi chủ ý, chạy được với Pi thật hoặc với `PiHttpServer` trong tiến trình, dùng làm bài nghiệm thu phía Pi mà không cần camera.
 
-**Blocked by:** 01 — Pi nhận pose theo phiên camera; 02 — Pi lưu pose theo phiên camera.
+**Blocked by:** 01 — Pi nhận pose theo phiên camera (cả 01a, 01b và 01c); 02 — Pi lưu pose theo phiên camera.
 
 **Status:** ready-for-agent
 

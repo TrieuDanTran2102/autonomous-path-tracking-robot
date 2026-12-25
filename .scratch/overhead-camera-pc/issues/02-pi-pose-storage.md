@@ -2,7 +2,7 @@
 
 **What to build:** Mỗi mẫu pose Pi nhận được ghi vào thư mục dữ liệu cục bộ theo từng **Phiên camera**, để sau này điều tra hoặc phát lại. Dữ liệu nằm ngoài repo như ảnh hiệu chuẩn. Lỗi ghi file không bao giờ làm Pi từ chối pose.
 
-**Blocked by:** 01 — Pi nhận pose theo phiên camera.
+**Blocked by:** 01 — Pi nhận pose theo phiên camera (cả 01a, 01b và 01c).
 
 **Status:** ready-for-agent
 

@@ -3,7 +3,7 @@
 Tài liệu này nối **thứ tự, đầu vào, đầu ra và việc người vận hành cần làm** cho sáu ticket của [spec.md](spec.md). Tại thời điểm viết, **chưa có ticket nào được triển khai**: mọi mô tả bên dưới là kế hoạch. Không có lệnh nào được bịa cho phần chưa có mã; lệnh thật sẽ được ghi vào ticket tương ứng khi nó hoàn tất. Quyết định gốc ở [decisions.md](decisions.md), các việc hoãn ở [deferred-work.md](deferred-work.md).
 
 ```text
-01 Pi nhận pose ──→ 02 Pi lưu pose ──→ 03 PC gửi pose + bộ giả lập ──┐
+01a ─→ 01b ─→ 01c (= ticket 01) ──→ 02 Pi lưu pose ──→ 03 PC gửi pose + bộ giả lập ──┐
                                                                       ├──→ 05 Chuyển hẳn ──→ 06 Tài liệu
 04 PC dùng camera cục bộ ─────────────────────────────────────────────┘
 ```
@@ -14,15 +14,21 @@ Pose lưu trên Pi nằm dưới `~/.local/share/robot-pi/aruco/pose_sessions/` 
 
 ## Ticket 01 — Pi nhận pose theo phiên camera
 
-[Ticket 01](issues/01-pi-pose-intake.md)
+[Ticket 01 (cha)](issues/01-pi-pose-intake.md), làm theo ba lát cắt: [01a](issues/01a-pi-pose-first-sample.md) → [01b](issues/01b-pi-pose-camera-session.md) → [01c](issues/01c-pi-pose-freshness.md). "Blocked by: 01" ở các ticket khác nghĩa là cả ba lát đã xong.
 
 **Đầu vào:** `PiHttpServer` hiện có, token Bearer hiện có, hợp đồng gói pose D19.
 
 **Đầu ra:** `POST /v1/pose`, `POST /v1/pose/end`, `GET /v1/pose` trên Pi; máy trạng thái phiên camera; hai ngưỡng nạp từ biến môi trường; tài liệu route trong `RaspberryPi/Workspace/docs/`; `.gitignore` không còn chặn test mới.
 
-**Bạn làm sau khi có mã:** đọc tài liệu route, xem danh sách trường có hợp lý không (hợp đồng là bản tạm, đây là lúc sửa tên trường rẻ nhất), và chạy bộ test Pi.
+**Theo từng lát:**
 
-**Check trước khi sang ticket 02:** test thuần và test HTTP của ticket qua, các test Pi cũ vẫn qua, và bạn đồng ý với danh sách trường trong `GET /v1/pose`.
+- **01a:** nhận và kiểm tra một mẫu, đọc lại bằng `GET /v1/pose`, component `pose_intake`, bỏ ignore test. Pi giữ mẫu mới nhất bất kể phiên.
+- **01b:** một phiên hoạt động, `camera_session_epoch`, `seq` trùng/cũ, `/v1/pose/end`.
+- **01c:** hai ngưỡng thời gian, `usable`, tuổi pose, phiên hết hạn và quay lại cùng phiên.
+
+**Bạn làm sau khi có mã:** đọc tài liệu route, xem danh sách trường có hợp lý không (hợp đồng là bản tạm, đây là lúc sửa tên trường rẻ nhất), và chạy bộ test Pi sau mỗi lát.
+
+**Check trước khi sang ticket 02:** test của cả ba lát qua cùng nhau, các test Pi cũ vẫn qua, và bạn đồng ý với danh sách trường trong `GET /v1/pose`.
 
 ## Ticket 02 — Pi lưu pose theo phiên camera
 
