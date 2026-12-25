@@ -82,33 +82,6 @@ class DeadHttpThread:
 
 
 class ShutdownTest(unittest.TestCase):
-    def setUp(self):
-        class FakeCameraFeed:
-            def __init__(self, _config):
-                self.config = _config
-
-            def start(self):
-                pass
-
-            def stop(self):
-                pass
-
-            def failure(self):
-                return None
-
-            def status(self):
-                return {"online": False, "frame_id": None, "frame_age_ms": None}
-
-            def latest(self):
-                return None
-
-            def latest_raw(self):
-                return None
-
-        patcher = patch.object(pi_service, "CameraFeed", FakeCameraFeed)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def make_uart(self, mode):
         serial = FakeSerial(mode)
         uart = UartProtocol(serial_factory=lambda *args, **kwargs: serial)
@@ -461,8 +434,7 @@ class ShutdownTest(unittest.TestCase):
                                                shutdown_log=path,
                                                extra_components=(ModelWorker(),))
                 self.assertEqual([part.name for part in service._components],
-                                 ["led", "uart_task", "camera_task", "pose_intake",
-                                  "model", "http_task"])
+                                 ["led", "uart_task", "pose_intake", "model", "http_task"])
                 service.start()
                 with self.assertRaisesRegex(RuntimeError, "model failed: stalled"):
                     service.wait()

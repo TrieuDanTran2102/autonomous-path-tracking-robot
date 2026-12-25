@@ -6,7 +6,6 @@ import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from robot_pi.camera.capture_archive import CaptureError
 from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
 from robot_pi.pose.pose_intake import PoseRejected
 
@@ -16,13 +15,8 @@ MAX_BODY = 4096
 MOTOR_LINK_MAX_ACK_AGE_MS = 500
 COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
-CAPTURE_ROUTE = "/v1/camera/captures"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
-
-
-def _capture_unavailable(*_args):
-    raise CaptureError("camera_unavailable", 503)
 
 
 class _NonFiniteConstant(ValueError):
@@ -82,54 +76,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"motor_link": {
                 "online": heartbeat_online(age_ms),
                 "heartbeat_ack_age_ms": age_ms,
-            }, "camera_link": self.server.camera_status()})
-        elif self.path == "/v1/camera/frame":
-            if not self._auth_ok():
-                return self._send(401, {"error": "unauthorized"})
-            if not self.server.camera_enabled:
-                return self._send(503, {"error": "camera_disabled"})
-            frame = self.server.read_camera_frame()
-            if frame is None:
-                self.send_response(204)
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(frame.jpeg)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Id", str(frame.frame_id))
-            self.send_header("X-Frame-Age-Ms", str(max(0, int(
-                (time.monotonic() - frame.captured_at) * 1000))))
-            self.send_header("X-Capture-Time-Ms", str(frame.capture_time_ms))
-            self.end_headers()
-            self.wfile.write(frame.jpeg)
-        elif self.path == "/v1/camera/aruco":
-            if not self._auth_ok():
-                return self._send(401, {"error": "unauthorized"})
-            if not self.server.camera_enabled:
-                return self._send(503, {"error": "camera_disabled"})
-            self._send(200, self.server.read_aruco_observations(), no_store=True)
-        elif self.path.startswith(CAPTURE_ROUTE + "/") and self.path.endswith("/image"):
-            if not self._auth_ok():
-                return self._send(401, {"error": "unauthorized"})
-            if not self.server.camera_enabled:
-                return self._send(503, {"error": "camera_disabled"})
-            segments = self.path.split("/")
-            if len(segments) != 7:
-                return self._send(404, {"error": "not_found"})
-            try:
-                png = self.server.read_captured_image(segments[4], segments[5])
-            except CaptureError as exc:
-                return self._send(exc.status, {"error": exc.code})
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(png)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(png)
+            }})
         elif self.path == POSE_ROUTE:
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -157,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands", CAPTURE_ROUTE,
+        if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands",
                              POSE_ROUTE, POSE_END_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
@@ -188,18 +135,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._command(raw)
         if self.path in (POSE_ROUTE, POSE_END_ROUTE):
             return self._pose(raw, ending=self.path == POSE_END_ROUTE)
-        if self.path == CAPTURE_ROUTE:
-            if not self.server.camera_enabled:
-                return self._send(503, {"error": "camera_disabled"})
-            try:
-                payload = json.loads(raw)
-            except (ValueError, RecursionError):
-                return self._send(400, {"error": "invalid_json"})
-            try:
-                record = self.server.capture_image(payload)
-            except CaptureError as exc:
-                return self._send(exc.status, {"error": exc.code})
-            return self._send(200, record, no_store=True)
         try:
             text = str(json.loads(raw)["text"])
         except (ValueError, KeyError, TypeError, RecursionError):
@@ -278,13 +213,8 @@ class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
                  read_command_result=None, simulated=False,
-                 camera_status=lambda: {"online": False, "frame_id": None,
-                                        "frame_age_ms": None},
-                 read_camera_frame=lambda: None, read_aruco_observations=lambda: {},
-                 capture_image=None, read_captured_image=None, pose_intake=None,
-                 camera_enabled=True):
+                 pose_intake=None):
         self.token = token
-        self.camera_enabled = camera_enabled
         self.pose_intake = pose_intake
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
@@ -292,11 +222,6 @@ class PiHttpServer(ThreadingHTTPServer):
         self.read_motor_telemetry = read_motor_telemetry
         self.read_command_result = read_command_result
         self.simulated = simulated
-        self.camera_status = camera_status
-        self.read_camera_frame = read_camera_frame
-        self.read_aruco_observations = read_aruco_observations
-        self.capture_image = capture_image or _capture_unavailable
-        self.read_captured_image = read_captured_image or _capture_unavailable
         super().__init__(address, Handler)
 
 

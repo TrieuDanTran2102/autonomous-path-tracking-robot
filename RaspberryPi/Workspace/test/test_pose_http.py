@@ -93,6 +93,18 @@ class PoseHttpTest(PoseServerCase):
                          {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5})
         self.assertEqual(body["sample_age_ms"], 500)
 
+    def test_the_removed_pi_camera_routes_are_not_found(self):
+        for method, path in (("GET", "/v1/camera/frame"), ("GET", "/v1/camera/aruco"),
+                             ("GET", "/v1/camera/captures/s/c/image"),
+                             ("POST", "/v1/camera/captures")):
+            with self.subTest(path):
+                self.assertEqual(self.call(method, path, {} if method == "POST" else None)[0], 404)
+
+    def test_status_reports_only_the_motor_link(self):
+        status, body = self.call("GET", "/v1/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {"motor_link"})
+
     def test_pose_routes_require_the_bearer_token(self):
         for token in (None, "wrong"):
             with self.subTest(token):

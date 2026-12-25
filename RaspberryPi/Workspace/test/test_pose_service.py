@@ -43,29 +43,6 @@ class FakeLed:
         pass
 
 
-class FakeCameraFeed:
-    def __init__(self, config):
-        self.config = config
-
-    def start(self):
-        pass
-
-    def stop(self):
-        pass
-
-    def failure(self):
-        return None
-
-    def status(self):
-        return {"online": False, "frame_id": None, "frame_age_ms": None}
-
-    def latest(self):
-        return None
-
-    def latest_raw(self):
-        return None
-
-
 class PoseServiceTest(unittest.TestCase):
     def make_service(self, directory):
         FakeServer.instances = []
@@ -78,8 +55,7 @@ class PoseServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(pi_service, "UartProtocol", side_effect=OSError("no_uart")), \
              patch.object(pi_service, "PiHttpServer", FakeServer), \
-             patch.object(pi_service, "StatusLED", FakeLed), \
-             patch.object(pi_service, "CameraFeed", FakeCameraFeed):
+             patch.object(pi_service, "StatusLED", FakeLed):
             service = self.make_service(directory)
             names = [component.name for component in service._components]
             self.assertLess(names.index("pose_intake"), names.index("http_task"))

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
-import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +12,6 @@ from secrets import randbelow
 from typing import Protocol
 
 from robot_pi.diagnostics.bench_console import run_bench_console
-from robot_pi.camera.camera_service import CameraConfig, CameraFeed
-from robot_pi.camera.capture_archive import CaptureArchive, CaptureError
-from robot_pi.vision.aruco_observations import ArucoObservationFeed
 from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
 from robot_pi.mission.mission_store import MissionStore, default_mission_directory
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
@@ -111,137 +106,8 @@ class UartComponent:
         self._stack.close()
 
 
-CAMERA_ENABLED_ENV = "PI_CAMERA_ENABLED"
-_TRUE = frozenset(("1", "true", "yes", "on"))
-_FALSE = frozenset(("", "0", "false", "no", "off"))
-
-
-def camera_enabled_from_env() -> tuple[bool, str | None]:
-    """The Pi camera path is off unless `PI_CAMERA_ENABLED=1`; a bad value keeps it off."""
-    raw = os.environ.get(CAMERA_ENABLED_ENV)
-    if raw is None:
-        return False, None
-    value = raw.strip().lower()
-    if value in _TRUE:
-        return True, None
-    if value in _FALSE:
-        return False, None
-    return False, f"{CAMERA_ENABLED_ENV} must be 0 or 1, got {raw!r}"
-
-
-class CameraComponent:
-    """The Pi's own camera (legacy path): off by default now that the PC owns the camera.
-
-    The code stays; with the flag off no `CameraFeed` or `ArucoObservationFeed` is created."""
-
-    name = "camera_task"
-    depends_on = ()
-    before = ("http_task",)
-
-    def __init__(self, feed: CameraFeed | None = None):
-        self.feed = feed
-        self.enabled = feed is not None   # an injected feed is an explicit opt-in
-        self.session_id = uuid.uuid4().hex
-        self.aruco: ArucoObservationFeed | None = None
-        self.archive: CaptureArchive | None = None
-        self._config_error: str | None = None
-
-    def start(self, service: PiService) -> None:
-        if self.feed is None:
-            enabled, flag_error = camera_enabled_from_env()
-            if flag_error is not None:
-                self._config_error = flag_error
-                log.warning("Pi camera stays disabled: %s", flag_error)
-                return
-            if not enabled:
-                log.info("Pi camera disabled (set %s=1 to enable it)", CAMERA_ENABLED_ENV)
-                return
-            self.enabled = True
-            try:
-                self.feed = CameraFeed(CameraConfig.from_env())
-            except ValueError as exc:
-                self._config_error = str(exc)
-                log.warning("Camera configuration invalid: %s", exc)
-                return
-        self.feed.start()
-        try:
-            self.archive = CaptureArchive(self.feed, self.session_id, aruco_data_directory())
-        except ValueError as exc:
-            log.warning("Capture storage unavailable: %s", exc)
-        pose_recorder = None
-        intrinsics_file = os.environ.get("PI_ARUCO_POSE_INTRINSICS")
-        marker_map_file = os.environ.get("PI_ARUCO_MARKER_MAP")
-        if intrinsics_file and marker_map_file and self.archive is not None:
-            from robot_pi.vision.aruco_pose_log import ArucoPoseRecorder
-
-            pose_recorder = ArucoPoseRecorder(
-                root=self.archive.data_root, camera_config=self.feed.config,
-                session_id=self.session_id,
-                intrinsics_path=Path(intrinsics_file).expanduser(),
-                marker_map_path=Path(marker_map_file).expanduser())
-        elif intrinsics_file or marker_map_file:
-            log.warning("Live ArUco pose requires both PI_ARUCO_POSE_INTRINSICS and PI_ARUCO_MARKER_MAP")
-        self.aruco = ArucoObservationFeed(self.feed, session_id=self.session_id,
-                                          pose_recorder=pose_recorder)
-        self.aruco.start()
-
-    def health(self) -> ComponentHealth:
-        failure = self._config_error or (self.feed.failure() if self.feed else None)
-        return ComponentHealth(failure)
-
-    def essential_when(self, service: PiService) -> bool:
-        return False
-
-    def status(self) -> dict:
-        if not self.enabled:
-            return {"online": False, "enabled": False}
-        status = self.feed.status() if self.feed else {
-            "online": False, "frame_id": None, "frame_age_ms": None,
-        }
-        raw = self.feed.latest_raw() if self.feed else None
-        if raw is not None:
-            height, width = raw.image.shape[:2]
-        else:
-            width = height = None
-        config = self.feed.config if self.feed else None
-        return {**status, "camera_session_id": self.session_id,
-                "frame_width_px": width, "frame_height_px": height,
-                "camera_mode": None if config is None else {
-                    "device": str(config.device), "width_px": config.width_px,
-                    "height_px": config.height_px, "fps": config.fps}}
-
-    def latest(self):
-        return self.feed.latest() if self.feed else None
-
-    def aruco_latest(self) -> dict:
-        if self.aruco is not None:
-            return self.aruco.latest()
-        return {
-            "status": "WAITING_FOR_SCAN", "camera_session_id": self.session_id,
-            "frame_id": None, "capture_time_ms": None, "age_ms": None,
-            "dictionary": "DICT_4X4_50", "frame_width_px": None,
-            "frame_height_px": None, "observations": [],
-        }
-
-    def capture(self, payload: object) -> dict:
-        if self.archive is None:
-            raise CaptureError("capture_storage_failed", 500)
-        return self.archive.capture(payload)
-
-    def read_captured_image(self, session_id: str, capture_id: str) -> bytes:
-        if self.archive is None:
-            raise CaptureError("capture_storage_failed", 500)
-        return self.archive.read_image(session_id, capture_id)
-
-    def stop(self) -> None:
-        if self.aruco is not None:
-            self.aruco.stop()
-        if self.feed is not None:
-            self.feed.stop()
-
-
 class PoseComponent:
-    """Holds the vehicle pose the PC sends and records it; independent of camera and motors."""
+    """Holds the vehicle pose the PC sends and records it; independent of motors."""
 
     name = "pose_intake"
     depends_on = ()
@@ -289,7 +155,7 @@ class PoseComponent:
 
 class HttpComponent:
     name = "http_task"
-    depends_on = ("uart_task", "camera_task")
+    depends_on = ("uart_task",)
 
     def __init__(self):
         self._stack = ExitStack()
@@ -305,12 +171,6 @@ class HttpComponent:
         self.server.mission_store = MissionStore(default_mission_directory())
         self.server.command_backend = lambda command: robot_command(uart, command)
         self.server.pose_intake = service.pose.intake
-        self.server.camera_enabled = service.camera.enabled
-        self.server.camera_status = service.camera.status
-        self.server.read_camera_frame = service.camera.latest
-        self.server.read_aruco_observations = service.camera.aruco_latest
-        self.server.capture_image = service.camera.capture
-        self.server.read_captured_image = service.camera.read_captured_image
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (
@@ -379,12 +239,10 @@ class PiService:
         self._stopped = False
         self._started = False
         self._uart_component = UartComponent()
-        self._camera_component = CameraComponent()
         self._pose_component = PoseComponent(pose_thresholds)
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
-                                             self._camera_component, self._pose_component,
-                                             self._http_component]
+                                             self._pose_component, self._http_component]
         if bench:
             self._components.append(BenchComponent())
         self._components.extend(extra_components)
@@ -425,10 +283,6 @@ class PiService:
     @property
     def uart(self):
         return self._uart_component.uart
-
-    @property
-    def camera(self) -> CameraComponent:
-        return self._camera_component
 
     @property
     def pose(self) -> PoseComponent:
