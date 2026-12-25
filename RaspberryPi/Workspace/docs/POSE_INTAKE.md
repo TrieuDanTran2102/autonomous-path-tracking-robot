@@ -2,7 +2,7 @@
 
 Pi nhận **Pose xe** do PC tính từ camera trên cao, giữ mẫu mới nhất trong bộ nhớ và cho đọc lại. Thiết kế nằm ở [ADR 0004](../../../docs/adr/0004-overhead-camera-pc-computes-pose.md) và [spec](../../../.scratch/overhead-camera-pc/spec.md).
 
-> **Hợp đồng này là bản tạm** (D19 trong `decisions.md`): tên trường có thể đổi khi triển khai các ticket sau. Các ngưỡng thời gian là giá trị chưa đo.
+> **Gói `POST /v1/pose` là bản tạm** (D19 trong `decisions.md`): tên trường có thể đổi khi chạy với camera thật. Danh sách trường của `GET /v1/pose` đã được duyệt nguyên trạng (2026-12-25). Các ngưỡng thời gian là giá trị chưa đo.
 
 ## Tình trạng triển khai
 
