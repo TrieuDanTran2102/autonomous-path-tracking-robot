@@ -19,3 +19,9 @@ pose_filter:
   max_position_jump_m: 0.25
   max_heading_jump_rad: 1.57
   lost_timeout_ms: 300
+# Camera USB nối trực tiếp với PC (nguồn LOCAL CAMERA trong dashboard).
+local_camera:
+  device: 0              # chỉ số camera theo hệ điều hành
+  frame_timeout_s: 2.0   # không có khung hình quá lâu thì coi là LOST
+  reopen_interval_s: 1.0 # chờ giữa hai lần thử mở lại; mỗi lần mở là một Phiên camera mới
+  lock_exposure_gain: true

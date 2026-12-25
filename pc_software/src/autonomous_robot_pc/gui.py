@@ -22,9 +22,15 @@ from autonomous_robot_pc.camera.calibration import (
 )
 from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.demo_camera import DemoCamera
+from autonomous_robot_pc.camera.local_camera import (
+    CameraState,
+    LocalCameraWorker,
+    default_capture_factory,
+)
 from autonomous_robot_pc.camera.pi_camera import PiCameraWorker
 from autonomous_robot_pc.camera.pi_aruco import PiArucoWorker
 from autonomous_robot_pc.camera.pose_filter import PoseFilterConfig
+from autonomous_robot_pc.camera.pose_processor import PoseProcessor
 from autonomous_robot_pc.camera.pose_stream import (
     PoseEstimator,
     PoseRateTracker,
@@ -158,9 +164,9 @@ class RobotApp(QtWidgets.QMainWindow):
         with (config_dir / "camera.yaml").open(encoding="utf-8") as stream:
             camera_config = yaml.safe_load(stream)
         marker = camera_config["aruco"]
-        self.camera_worker: PiCameraWorker | DemoCamera | None = None
+        self.camera_worker: PiCameraWorker | DemoCamera | LocalCameraWorker | None = None
         self.aruco_worker: PiArucoWorker | None = None
-        self.retiring_workers: list[PiCameraWorker] = []
+        self.retiring_workers: list[PiCameraWorker | LocalCameraWorker] = []
         self.demo_source: DemoCamera | None = None
         self.demo_mode = False
         self._real_pi_token: str | None = None
@@ -191,6 +197,14 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_estimator = PoseEstimator(
             self.marker_id, self.dictionary, self.calibration, self.marker_offset, filter_config
         )
+        local_config = camera_config.get("local_camera") or {}
+        self.local_device = int(local_config.get("device", 0))
+        self.local_frame_timeout_s = float(local_config.get("frame_timeout_s", 2.0))
+        self.local_reopen_interval_s = float(local_config.get("reopen_interval_s", 1.0))
+        self.local_lock_exposure_gain = bool(local_config.get("lock_exposure_gain", True))
+        self.local_capture_factory = default_capture_factory   # tests thay bằng capture giả
+        self.local_worker: LocalCameraWorker | None = None
+        self.local_processor: PoseProcessor | None = None
         self.pose_stream = PoseStream()
         self.pose_rate = PoseRateTracker()
         self.pose_logger: PoseCsvLogger | None = None
@@ -351,6 +365,16 @@ class RobotApp(QtWidgets.QMainWindow):
         demo_row.addWidget(self.hide_marker_checkbox)
         demo_row.addWidget(self.jump_button)
         camera_layout.addLayout(demo_row)
+        local_row = QtWidgets.QHBoxLayout()
+        self.local_device_spin = QtWidgets.QSpinBox()
+        self.local_device_spin.setRange(0, 9)
+        self.local_device_spin.setValue(self.local_device)
+        self.local_device_spin.setPrefix("device ")
+        self.open_local_button = QtWidgets.QPushButton("Open LOCAL CAMERA")
+        self.open_local_button.clicked.connect(self.open_local_camera)
+        local_row.addWidget(self.local_device_spin)
+        local_row.addWidget(self.open_local_button, 1)
+        camera_layout.addLayout(local_row)
         layout.addWidget(camera_box)
 
         self.pi_link = ConnectionPanel(self.connection_service)
@@ -1057,6 +1081,45 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_worker.start()
         self.aruco_worker.start()
 
+    def open_local_camera(self) -> None:
+        if self.camera_phase != "offline":
+            return
+        self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
+        if self.retiring_workers:
+            self._set_status("Previous camera connection is still closing. Please wait.")
+            return
+        self.local_device = self.local_device_spin.value()
+        worker = LocalCameraWorker(
+            self.local_device,
+            capture_factory=self.local_capture_factory,
+            frame_timeout_s=self.local_frame_timeout_s,
+            reopen_interval_s=self.local_reopen_interval_s,
+            lock_exposure_gain=self.local_lock_exposure_gain,
+        )
+        processor = PoseProcessor(worker, self.pose_estimator)
+        self.local_worker, self.local_processor = worker, processor
+        self.camera_worker = worker
+        self.camera_source = "LOCAL CAMERA"
+        self.pose_stream = PoseStream()
+        self.pose_rate = PoseRateTracker()
+        self.pose_event_label.setText("LAST POSE EVENT  /  —")
+        self.pose_log_label.setText("POSE LOG  /  waiting for LOCAL CAMERA")
+        self.pose_label.setText("POSE  —  opening LOCAL CAMERA")
+        self.camera_phase = "opening"
+        self.camera_opened_at = time.monotonic()
+        self._set_camera_state("LOCAL CAMERA OPENING", "#f5c518")
+        self.open_pi_button.setEnabled(False)
+        self.demo_button.setEnabled(False)
+        self.open_local_button.setEnabled(False)
+        self.local_device_spin.setEnabled(False)
+        self._set_status(f"Opening local camera {self.local_device}…")
+        worker.start()
+        processor.start()
+
+    def _set_camera_state(self, text: str, color: str) -> None:
+        self.camera_state.setText(text)
+        self.camera_state.setStyleSheet(f"color: {color}; font-weight: 700;")
+
     def start_demo(self) -> None:
         if self.camera_phase != "offline":
             return
@@ -1079,6 +1142,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_state.setText("DEMO STARTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
         self.demo_button.setEnabled(False)
+        self.open_local_button.setEnabled(False)
         self.hide_marker_checkbox.setEnabled(True)
         self.jump_button.setEnabled(True)
         self._set_status("Starting synthetic camera demo. No USB camera is used.")
@@ -1100,6 +1164,11 @@ class RobotApp(QtWidgets.QMainWindow):
         self.corner_clicks.clear()
         was_active = self.camera_phase != "offline"
         was_demo = self.demo_mode
+        was_local = self.local_worker is not None
+        processor = self.local_processor
+        self.local_worker = self.local_processor = None
+        if processor is not None:
+            processor.stop()
         worker = self.camera_worker
         self.camera_worker = None
         aruco_worker = self.aruco_worker
@@ -1110,7 +1179,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.aruco_strip.hide()
         if worker is not None:
             worker.stop()
-            if isinstance(worker, PiCameraWorker) and worker.is_alive():
+            if isinstance(worker, (PiCameraWorker, LocalCameraWorker)) and worker.is_alive():
                 self.retiring_workers.append(worker)
         if self.demo_mode:
             self.calibration = self._real_calibration
@@ -1125,6 +1194,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.hide_marker_checkbox.setEnabled(False)
         self.jump_button.setEnabled(False)
         self.demo_button.setEnabled(True)
+        self.open_local_button.setEnabled(True)
+        self.local_device_spin.setEnabled(True)
         self.camera_phase = "offline"
         self.camera_source = None
         self.camera_view.clear_frame()
@@ -1133,7 +1204,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
         self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
-        if was_active and was_demo:
+        if was_active and (was_demo or was_local):
             now_ns = time.monotonic_ns()
             self._record_pose(
                 PoseSample(
@@ -1155,9 +1226,13 @@ class RobotApp(QtWidgets.QMainWindow):
         if self.camera_phase == "offline":
             self.open_pi_button.setEnabled(self._pi_connected and not self.retiring_workers)
             self.demo_button.setEnabled(True)
+            self.open_local_button.setEnabled(not self.retiring_workers)
             return
         worker = self.camera_worker
         if worker is None:
+            return
+        if self.camera_source == "LOCAL CAMERA":
+            self._poll_local_camera()
             return
         self._poll_aruco()
         for event, detail in worker.take_events():
@@ -1215,6 +1290,53 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_pose.setText("Camera pose: lost")
             self._refresh_pose_metrics()
 
+    _LOCAL_STATE_STYLE = {
+        CameraState.OPENING: ("LOCAL CAMERA OPENING", "#f5c518"),
+        CameraState.LIVE: ("LOCAL CAMERA LIVE", "#2ecc71"),
+        CameraState.LOST: ("LOCAL CAMERA LOST", "#e5484d"),
+        CameraState.REOPENING: ("LOCAL CAMERA REOPENING", "#f5c518"),
+    }
+
+    def _poll_local_camera(self) -> None:
+        worker, processor = self.local_worker, self.local_processor
+        if worker is None or processor is None:
+            return
+        for event in worker.take_events():
+            if event.kind != "state" or event.state is CameraState.CLOSED:
+                continue
+            text, color = self._LOCAL_STATE_STYLE[event.state]
+            self._set_camera_state(text, color)
+            if event.state is CameraState.LIVE:
+                self.camera_phase = "live"
+                if self.pose_logger is None:
+                    self._start_pose_log()
+                self._set_status(f"Local camera live. {event.detail}")
+            elif event.state in (CameraState.LOST, CameraState.REOPENING):
+                self.camera_phase = "reconnecting"
+                self.camera_view.clear_frame()
+                if event.state is CameraState.LOST:
+                    self.pose_label.setText(f"POSE  —  camera lost: {event.detail}")
+                    self.motor_pose.setText("Camera pose: camera lost")
+                    self._set_status(f"Local camera lost: {event.detail}. Reopening automatically.")
+        for item in processor.drain_samples():
+            self._record_pose(item.sample, has_frame=item.has_frame)
+            self.pose_rate.add(item.sample)
+            if item.sample.status is PoseStatus.POSE_LOST and not item.has_frame:
+                self.pose_event_label.setText("LAST POSE EVENT  /  POSE_LOST")
+        result = processor.take_result()
+        if result is not None and worker.state is CameraState.LIVE:
+            self._show_estimate(result.captured, result.estimate, record=False)
+        self._refresh_pose_metrics()
+
+    def _apply_calibration_to_estimator(self, calibration: FloorCalibration | None) -> None:
+        """Đổi hiệu chuẩn của estimator; khi LOCAL CAMERA chạy thì đi qua luồng xử lý."""
+        processor = self.local_processor
+        if processor is not None:
+            processor.configure(lambda estimator: setattr(estimator, "calibration", calibration))
+            return
+        self.pose_estimator.calibration = calibration
+        self.pose_estimator.start_tracking(time.monotonic_ns())
+
     def _update_frame(self, captured: CapturedFrame) -> None:
         if self.camera_source == "PI CAMERA":
             frame = captured.image
@@ -1227,10 +1349,16 @@ class RobotApp(QtWidgets.QMainWindow):
             self.close_camera()
             self._set_status(f"Camera processing error: {exc}")
             return
+        self._show_estimate(captured, estimate, record=True)
+
+    def _show_estimate(self, captured: CapturedFrame, estimate, *, record: bool) -> None:
+        """Vẽ và hiển thị một kết quả ước lượng. `record=False` khi mẫu đã được ghi riêng
+        (LOCAL CAMERA: PoseProcessor giữ mọi mẫu, kể cả khi GUI bỏ qua khung hình)."""
         sample = estimate.sample
         observation = estimate.observation
-        self._record_pose(sample, has_frame=True)
-        self.pose_rate.add(sample)
+        if record:
+            self._record_pose(sample, has_frame=True)
+            self.pose_rate.add(sample)
         if not sample.valid:
             self.pose_event_label.setText(f"LAST POSE EVENT  /  {sample.status.value}")
         frame = captured.image
@@ -1447,8 +1575,7 @@ class RobotApp(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.critical(self, "Calibration", str(exc))
             else:
                 self.calibration = calibration
-                self.pose_estimator.calibration = calibration
-                self.pose_estimator.start_tracking(time.monotonic_ns())
+                self._apply_calibration_to_estimator(calibration)
                 self.check_points.clear()
                 self._refresh_calibration_report()
                 self._set_status(f"Calibration saved to {self.calibration_path}")
