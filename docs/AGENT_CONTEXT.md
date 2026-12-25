@@ -1,11 +1,11 @@
 # Bối cảnh nhanh cho agent mới
 
-> Ảnh chụp ngữ cảnh ngày 2026-12-24, theo `feature/path-tracking` tại HEAD `16870e8ff2997e1f3592b2c57ce64dd6f36087ae`. Đây là điểm bắt đầu để chọn đúng nguồn đọc, không thay thế việc kiểm tra HEAD và working tree ở phiên làm việc mới.
+> Ảnh chụp ngữ cảnh ngày 2026-12-24, theo `feature/path-tracking` tại HEAD `16870e8ff2997e1f3592b2c57ce64dd6f36087ae`. **Cập nhật 2026-12-25 trên `feature/overhead-camera-pc`:** bảng "Trạng thái đã kiểm tra" và "Chọn nguồn" đã sửa theo nhánh này (camera nối PC, Pi chỉ nhận pose); các câu nhắc `16870e8` bên dưới là lịch sử của nhánh cũ. Đây là điểm bắt đầu để chọn đúng nguồn đọc, không thay thế việc kiểm tra HEAD và working tree ở phiên làm việc mới.
 
 ## Đọc lần đầu, theo thứ tự
 
-1. Chạy `git status --short --branch`, `git log -1 --oneline` và `git show --stat --oneline HEAD`. Xác nhận đang ở `feature/path-tracking`; nếu commit đã đổi, ưu tiên thay đổi mới hơn nội dung file này. Tại thời điểm kiểm tra cuối, working tree sạch và HEAD là `16870e8`.
-2. Đọc [AGENTS.md](../AGENTS.md) và [SOURCE_MAP.md](../SOURCE_MAP.md). Source map là **mục lục chọn lát cắt**, không phải bằng chứng rằng code ở HEAD vẫn giống sơ đồ. Các sơ đồ tổng quát ghim ở `0364f44`; sơ đồ thu ảnh ghim ở `3a4856a`, cũ hơn HEAD hiện tại.
+1. Chạy `git status --short --branch`, `git log -1 --oneline` và `git show --stat --oneline HEAD`. Xác nhận đang ở nhánh bạn định làm (`feature/overhead-camera-pc` hoặc `feature/path-tracking`); nếu commit đã đổi, ưu tiên thay đổi mới hơn nội dung file này. Tại thời điểm kiểm tra cuối, working tree sạch và HEAD là `16870e8`.
+2. Đọc [AGENTS.md](../AGENTS.md) và [SOURCE_MAP.md](../SOURCE_MAP.md). Source map là **mục lục chọn lát cắt**, không phải bằng chứng rằng code ở HEAD vẫn giống sơ đồ. Sơ đồ tổng quan, PC, Pi và giao tiếp ghim ở `52788c5`, sơ đồ STM32 ở `0364f44`; sơ đồ thu ảnh (hoãn, mã đã xóa) ghim ở `3a4856a`.
 3. Đọc hai quyết định [camera trên xe](adr/0001-onboard-camera-floor-aruco.md) và [Pi sở hữu pose ArUco](adr/0002-pi-owns-aruco-pose.md), rồi [việc để sau](feature-path-tracking/deferred-work.md). Ba file ngắn này chốt hướng đi và giới hạn phạm vi rõ hơn các tài liệu kiến trúc cũ.
 4. Nếu task thuộc ArUco giai đoạn 1, đọc [kế hoạch trước/sau khi gắn camera](feature-path-tracking/aruco-stage1-before-after-mount.md) và **chỉ issue liên quan** dưới `.scratch/aruco-stage1/issues/`. Với thu ảnh, bắt đầu từ [issue 01](../.scratch/aruco-stage1/issues/01-traceable-image-capture.md); mở [spec giai đoạn 1](../.scratch/aruco-stage1/spec.md) khi cần hợp đồng hoặc tiêu chí đầy đủ.
 5. Chọn hàng đúng task trong `SOURCE_MAP.md`, sau đó mới mở vài file thực thi và test liên quan. Đối chiếu code tại HEAD trước khi sửa. Không đọc đệ quy toàn bộ `pc_software/`, `RaspberryPi/` hoặc `stm32_cube_test/` trong lượt đầu.
