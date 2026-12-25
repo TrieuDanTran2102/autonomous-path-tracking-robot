@@ -2,7 +2,7 @@
 
 Hai quyết định trước đây đặt camera trên xe ([ADR 0001](0001-onboard-camera-floor-aruco.md)) và để Pi tính pose ArUco ([ADR 0002](0002-pi-owns-aruco-pose.md)). Nhóm đổi hướng: camera gắn cố định trên cao và nối trực tiếp với PC; marker gắn trên xe (**Marker xe**) cùng các **Mốc ArUco** trên sân cùng nằm trong ảnh. PC chạy thuật toán ArUco để tính **Pose xe** rồi gửi về Pi qua HTTP hiện có. Pi không còn nhận hay gửi ảnh; Pi nhận pose theo từng **Phiên camera** và giữ **Bộ lập đường** cùng **Bộ bám đường** ([ADR 0003](0003-pi-runs-path-tracker.md) giữ nguyên). STM32 vẫn là nơi duy nhất cấp PWM.
 
-Quyết định này thay thế ADR 0001 và 0002. Mã camera, ArUco giai đoạn 0/1 trên Pi và các module camera Pi bên PC được giữ làm nguồn tham khảo, tắt mặc định, không xóa.
+Quyết định này thay thế ADR 0001 và 0002. Mã camera Pi, đường ArUco giai đoạn 0 trên Pi, công cụ thu ảnh và các module camera Pi bên PC đã được xóa (quyết định D25 trong `.scratch/overhead-camera-pc/decisions.md`; mã cũ ở tag `pre-prune-pi-camera`). Chỉ giữ công cụ ngoại tuyến hiệu chuẩn nội tại và pose camera từ mốc làm tham chiếu.
 
 ## Considered Options
 

@@ -22,9 +22,9 @@ Map dùng hệ tọa độ dự kiến: gốc góc trái dưới, `x` sang phả
 
 | Lát cắt | Trạng thái tại HEAD | Nguồn xem nhanh |
 | --- | --- | --- |
-| Quan sát ArUco giai đoạn 0 | Pi quét ID/góc ảnh; PC có thể xem quan sát khi dùng `PI CAMERA`. Chưa phải pose xe. | [Pi camera](../RaspberryPi/Workspace/docs/CAMERA.md), [ADR pose](adr/0002-pi-owns-aruco-pose.md) |
-| Thu ảnh giai đoạn 1, lát cắt đầu | Đã có công cụ PC riêng `autonomous-robot-capture`, yêu cầu chụp có token, PNG nguồn và JSON trên Pi, đọc lại ảnh theo ID. Commit `3a4856a` thêm luồng; `74fb04b` chuyển giải mã ảnh đã lưu khỏi UI thread. | [Sơ đồ thu ảnh](../documents/diagrams/source_map/capture.architecture.json), [Pi camera](../RaspberryPi/Workspace/docs/CAMERA.md) |
-| Hiệu chuẩn nội tại, PnP, pose tâm xe | Vẫn là bước thiết kế/kiểm chứng tiếp theo. HEAD chưa có module `camera_intrinsics.py`, `marker_catalog.py` hay `aruco_pose.py` trong Pi Workspace. Thu ảnh không tự tạo pose. | [Thiết kế giai đoạn 1](feature-path-tracking/aruco-stage1-codebase-design.md), [kế hoạch thử](feature-path-tracking/aruco-test-stages.md) |
+| Pose xe từ camera nối PC | PC mở camera USB, tìm marker, tính Pose xe và gửi `POST /v1/pose` (không gửi ảnh); Pi nhận, kiểm tra và lưu theo phiên camera. Đã kiểm bằng test và bộ giả lập; chưa thử Wi-Fi/hiệu chuẩn sân thật. Camera Pi đã bị gỡ. | [Nhận pose trên Pi](../RaspberryPi/Workspace/docs/POSE_INTAKE.md), [ADR 0004](adr/0004-overhead-camera-pc-computes-pose.md) |
+| Thu ảnh giai đoạn 1 | Đã xóa cùng camera Pi (quyết định D25). Sơ đồ thu ảnh chỉ còn giá trị lịch sử. Mã cũ ở tag `pre-prune-pi-camera`. | [Sơ đồ thu ảnh](../documents/diagrams/source_map/capture.architecture.json) |
+| Hiệu chuẩn nội tại, PnP, pose tâm xe | Vẫn là bước thiết kế/kiểm chứng tiếp theo, hoãn đến khi bốn điều kiện mở lại trong `.scratch/overhead-camera-pc/decisions.md` đạt. Pi Workspace giữ các công cụ ngoại tuyến `vision/camera_intrinsics.py`, `camera_pose.py` và `marker_map.py` chỉ để tham chiếu. | [Thiết kế giai đoạn 1](feature-path-tracking/aruco-stage1-codebase-design.md), [kế hoạch thử](feature-path-tracking/aruco-test-stages.md) |
 | Mission, path tracking, EKF, tránh vật cản | Mục tiêu về sau; không suy ra đã tích hợp chỉ vì có endpoint mission hoặc nút trên dashboard. | [Ý tưởng và quyết định dần](feature-path-tracking/idea.md), [việc để sau](feature-path-tracking/deferred-work.md) |
 
 `HEAD` hiện tại `16870e8` chỉ ngừng theo dõi một ghi chú bench giai đoạn 0; xem thêm `git log -4 --stat` để thấy lát cắt tính năng và bản sửa gần nhất. Các checklist trong `.scratch` có thể vẫn để `ready-for-agent` hoặc ô chưa tick dù một phần đã được code ở HEAD triển khai. `.scratch/` và `GLOSSARY.md` bị ignore khỏi Git, vì vậy hãy dùng chúng như ghi chú làm việc cục bộ, không coi chúng là bằng chứng của HEAD.
@@ -34,9 +34,8 @@ Map dùng hệ tọa độ dự kiến: gốc góc trái dưới, `x` sang phả
 | Cần hiểu | Mở trước |
 | --- | --- |
 | Kiến trúc, phạm vi PC–Pi–STM32 | `SOURCE_MAP.md` và sơ đồ **JSON** tương ứng trong `documents/diagrams/source_map/`; chỉ mở HTML khi muốn xem tương tác trực quan. |
-| Giao diện dashboard, PI LINK, preview/ArUco | Hàng PC và giao tiếp trong `SOURCE_MAP.md`; tiếp đến `pc_software/src/autonomous_robot_pc/gui.py`, `camera/pi_camera.py`, `camera/pi_aruco.py`, `communication/http_client.py`. |
-| Công cụ thu ảnh và lỗi UI | `pc_software/src/autonomous_robot_pc/capture_main.py`, `capture_window.py`, rồi `tests/test_capture_window.py`. |
-| Camera, lưu ảnh và HTTP Pi | `RaspberryPi/Workspace/robot_pi/app/pi_service.py`, `camera/camera_service.py`, `camera/capture_archive.py`, `api/http_server.py`, rồi `test/test_camera_http.py`. |
+| Giao diện dashboard, PI LINK, POSE LINK, camera cục bộ | Hàng PC và giao tiếp trong `SOURCE_MAP.md`; tiếp đến `pc_software/src/autonomous_robot_pc/gui.py`, `camera/local_camera.py`, `camera/pose_processor.py`, `communication/pose_uplink.py`, `communication/http_client.py`. |
+| Nhận pose và HTTP Pi | `RaspberryPi/Workspace/robot_pi/app/pi_service.py`, `pose/pose_intake.py`, `pose/pose_store.py`, `api/http_server.py`, rồi `test/test_pose_http.py`. |
 | UART, motor, an toàn STM32 | Hàng Pi UART và STM32 trong `SOURCE_MAP.md`; mở `stm32_cube_test/App/` theo chính câu hỏi, không suy từ tài liệu ESP32 cũ. |
 | Quyết định, ticket, test thực địa | `docs/adr/`, `docs/feature-path-tracking/`, `.scratch/<feature>/spec.md` và issue liên quan. Phân biệt **đã thiết kế**, **đã có code**, **đã thử trên phần cứng**. |
 

@@ -1,7 +1,7 @@
 schema_version: 1
 aruco:
   dictionary: DICT_4X4_50
-  vehicle_marker_id: 2   # marker xe: RaspberryPi/Workspace/markers/aruco_4x4_50_id02.png
+  vehicle_marker_id: 2   # marker xe: pc_software/markers/aruco_4x4_50_id02.png
   marker_size_m: 0.10
   # From marker centre to robot centre; marker's top edge points forward.
   marker_to_robot_center:

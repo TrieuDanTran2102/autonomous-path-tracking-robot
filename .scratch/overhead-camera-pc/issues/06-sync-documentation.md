@@ -6,14 +6,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] `SOURCE_MAP.md`: sửa bảng "Chọn file theo task" (ảnh và ArUco từ Pi, công cụ thu ảnh, pose PC, HTTP/camera Pi, thêm dòng cho pose intake trên Pi, camera cục bộ và bộ giả lập trên PC), phần "Ranh giới cần giữ đúng" (camera Pi tắt mặc định, đóng băng; Pi nhận pose thay vì ảnh) và ghi commit ghim mới chỉ khi dẫn chứng đã được xác minh trên commit đó.
+- [ ] `SOURCE_MAP.md`: sửa bảng "Chọn file theo task" (ảnh và ArUco từ Pi, công cụ thu ảnh, pose PC, HTTP/camera Pi, thêm dòng cho pose intake trên Pi, camera cục bộ và bộ giả lập trên PC), phần "Ranh giới cần giữ đúng" (camera Pi **đã bị xóa** theo D25, không còn tắt/đóng băng; Pi nhận pose thay vì ảnh) và ghi commit ghim mới chỉ khi dẫn chứng đã được xác minh trên commit đó.
 - [ ] Cập nhật JSON và HTML Archify trong `documents/diagrams/source_map/` cho các vùng bị ảnh hưởng: tổng quan, PC, Pi, giao tiếp, và sơ đồ thu ảnh (đánh dấu là hoãn). Chỉ vẽ mũi tên có dẫn chứng trong mã đã commit; không gắn dẫn chứng của `HEAD` cho mã chưa commit.
 - [ ] `config/README.md` bỏ câu "Camera USB được mở trên Pi" và mô tả đúng nguồn ảnh mới; `config/camera.yaml` ghi chú `pi_homography_file` và hiệu chuẩn thuộc camera trên cao; `config/safety.yaml` có `pose_timeout_ms` và `pose_session_expiry_ms` kèm ghi chú "chưa đo".
 - [ ] Đánh dấu stage0 và stage1 là **hoãn** ở đầu `.scratch/aruco-stage0-dashboard/spec.md`, `.scratch/aruco-stage1/spec.md` và `ARUCO_STAGE1_WORKFLOW.md`, kèm liên kết tới [decisions.md](decisions.md) và bốn điều kiện mở lại. Không sửa nội dung ticket cũ.
 - [ ] Dòng `POST /v1/mission/pose` trong `docs/feature-path-tracking/deferred-work.md` được ghi là bị thay bằng `POST /v1/pose`; thêm con trỏ tới `.scratch/overhead-camera-pc/deferred-work.md`.
-- [ ] README của `pc_software` và của Pi Workspace nói đúng cách chạy dashboard với camera cục bộ, cờ `PI_CAMERA_ENABLED`, và lệnh bộ giả lập thật đã có sau ticket 03. Không ghi lệnh chưa tồn tại.
+- [ ] README của `pc_software` và của Pi Workspace nói đúng cách chạy dashboard với camera cục bộ và lệnh bộ giả lập thật đã có sau ticket 03. Cờ `PI_CAMERA_ENABLED` không còn (D25); README ghi `main.env` cũ vẫn nạp được. (README hai bên đã được viết lại khi dọn mã camera Pi; ticket này kiểm lại và thêm liên kết tới hai file endpoint.) Không ghi lệnh chưa tồn tại.
 - [ ] Có một file tổng hợp endpoint cho mỗi phía, kiểm tra lại với mã tại thời điểm viết (không chép từ tài liệu cũ):
-  - Pi: `RaspberryPi/Workspace/docs/ENDPOINTS.md` có bảng method, route, có cần token không, mã lỗi chính và trạng thái (đang dùng / legacy / tạm). Route camera ghi là legacy, tắt bằng `PI_CAMERA_ENABLED`; route pose ghi là hợp đồng tạm. Có liên kết tới `POSE_INTAKE.md`, `CAMERA.md`, `SIMULATOR.md`.
+  - Pi: `RaspberryPi/Workspace/docs/ENDPOINTS.md` có bảng method, route, có cần token không, mã lỗi chính và trạng thái (đang dùng / legacy / tạm). Route camera không còn (trả 404, ghi một dòng về D25); route pose ghi là hợp đồng tạm. Có liên kết tới `POSE_INTAKE.md`, `CAMERA.md`, `SIMULATOR.md`.
   - PC: `pc_software/docs/PI_CLIENT_ENDPOINTS.md` ghi PC gọi route nào trên Pi, hàm client nào gọi, và `PoseSender` (ticket 03) gọi gì.
   - README của Pi Workspace và của `pc_software` liên kết tới hai file này.
   - Một test hoặc script nhỏ so danh sách route trong `ENDPOINTS.md` với route khai báo trong `http_server.py`, để file không lệch khi thêm route.
