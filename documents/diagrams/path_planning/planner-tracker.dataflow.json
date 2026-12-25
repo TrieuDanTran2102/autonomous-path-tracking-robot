@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Bộ lập đường và Bộ bám đường: input / output",
+    "locale": "vi",
+    "output": ".archify/dataflow-planner-tracker-20261225-120000/planner-tracker.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "emphasis": {
+          "label": "Luồng chính của phiên này"
+        },
+        "default": {
+          "label": "Dữ liệu phụ của phiên này"
+        },
+        "dashed": {
+          "label": "Đợt sau, chưa triển khai"
+        }
+      }
+    }
+  },
+  "stages": [
+    {
+      "label": "Đầu vào"
+    },
+    {
+      "label": "Bộ lập đường"
+    },
+    {
+      "label": "Trạng thái"
+    },
+    {
+      "label": "Bộ bám đường"
+    },
+    {
+      "label": "STM32"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "dash",
+      "type": "frontend",
+      "label": "PC Dashboard",
+      "sublabel": "người dùng vẽ đường",
+      "tag": "phiên này",
+      "stage": 0,
+      "detail": "Người dùng vẽ Đường tham chiếu trên map, gửi bằng POST /v1/mission, và đọc kết quả kiểm tra."
+    },
+    {
+      "id": "map",
+      "type": "database",
+      "label": "Bản đồ",
+      "sublabel": "đa giác, có phiên bản",
+      "tag": "phiên này",
+      "stage": 0,
+      "detail": "Bản đồ điều hướng là file cục bộ trên Pi: vùng đi được trừ vùng cấm, dạng đa giác. Kích thước xe và khoảng đệm là tham số cấu hình."
+    },
+    {
+      "id": "ekf",
+      "type": "backend",
+      "label": "EKF",
+      "sublabel": "hợp nhất cảm biến",
+      "tag": "đợt sau",
+      "stage": 0,
+      "detail": "Input: pose ArUco từ camera, odometry bánh từ encoder STM32, IMU. Output: Pose xe (x, y, θ) trong hệ tọa độ map kèm thời điểm, hợp nhất từ cả ba nguồn, không chỉ từ ArUco. Chưa thuộc phiên ArUco hiện tại; nguồn nối IMU và nơi chạy EKF chưa chốt."
+    },
+    {
+      "id": "tof",
+      "type": "external",
+      "label": "Cảm biến ToF",
+      "sublabel": "vật cản hình tùy ý",
+      "tag": "đợt sau",
+      "stage": 0,
+      "detail": "Vật cản có hình dạng không biết trước, đến liên tục. Biểu diễn, tần số và cách quy về hệ map chưa chốt."
+    },
+    {
+      "id": "validate",
+      "type": "backend",
+      "label": "Kiểm tra + làm mịn",
+      "sublabel": "Bộ lập đường",
+      "tag": "phiên này",
+      "stage": 1,
+      "detail": "Input: Đường tham chiếu (các điểm x, y theo mét) và Bản đồ điều hướng. Output: VALID hoặc INVALID kèm lý do, và đường đã làm mịn cùng phiên bản."
+    },
+    {
+      "id": "replan",
+      "type": "backend",
+      "label": "Tính Đường thay thế",
+      "sublabel": "Bộ lập đường",
+      "tag": "chỉ giao diện",
+      "stage": 1,
+      "detail": "Phiên này chỉ khai báo giao diện và kiểu kết quả; thân hàm trả NOT_IMPLEMENTED. Input: Bản đồ, Đường đang bám, Pose xe (từ EKF), tập Vật cản. Output: PROPOSED kèm đường đề xuất, hoặc BLOCKED kèm lý do."
+    },
+    {
+      "id": "session",
+      "type": "database",
+      "label": "Phiên mission",
+      "sublabel": "Đường đang bám, tiến độ s",
+      "tag": "phiên này",
+      "stage": 2,
+      "detail": "Lớp phiên mỏng giữ trạng thái: Đường đang bám, phiên bản và tiến độ trên đường (độ dài cung s). Lõi thuật toán của Bộ lập đường là hàm thuần. Đường thay thế chỉ đề xuất; Đường đang bám đổi khi có thao tác chấp nhận kèm phiên bản."
+    },
+    {
+      "id": "tracker",
+      "type": "backend",
+      "label": "Bộ bám đường",
+      "sublabel": "chạy trên Pi",
+      "tag": "đợt sau",
+      "stage": 3,
+      "detail": "Input: Đường đang bám và Pose xe từ EKF. Output: vận tốc thân xe (v, ω) gửi định kỳ. Hướng, độ cong và giới hạn tốc độ tự suy ra từ đường. Quyết định Pi chạy Bộ bám đường có thể đổi (ADR 0003)."
+    },
+    {
+      "id": "stm32",
+      "type": "security",
+      "label": "STM32",
+      "sublabel": "PID, PWM, watchdog",
+      "tag": "giữ PWM",
+      "stage": 4,
+      "detail": "Đổi (v, ω) sang tốc độ bánh, chạy PID, là nơi duy nhất cấp PWM. Dừng nếu quá hạn không nhận lệnh mới. Telemetry tốc độ bánh sau (RL, RR) tính bằng m/s, khoảng mỗi 200 ms; là nguồn odometry bánh cho EKF."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f-ref",
+      "from": "dash",
+      "to": "validate",
+      "label": "Đường tham chiếu",
+      "classification": "POST /v1/mission",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-map",
+      "from": "map",
+      "to": "validate",
+      "label": "vùng đi được",
+      "variant": "default"
+    },
+    {
+      "id": "f-valid",
+      "from": "validate",
+      "to": "session",
+      "label": "đường + phiên bản",
+      "classification": "Đường đang bám",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-result",
+      "from": "validate",
+      "to": "dash",
+      "label": "VALID / INVALID",
+      "classification": "kèm lý do",
+      "variant": "default"
+    },
+    {
+      "id": "f-pose-plan",
+      "from": "ekf",
+      "to": "replan",
+      "label": "Pose xe",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-obs",
+      "from": "tof",
+      "to": "replan",
+      "label": "Vật cản",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-map-plan",
+      "from": "map",
+      "to": "replan",
+      "label": "bản đồ",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-cur-plan",
+      "from": "session",
+      "to": "replan",
+      "label": "Đường đang bám",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-alt",
+      "from": "replan",
+      "to": "session",
+      "label": "đề xuất thay thế",
+      "classification": "PROPOSED / BLOCKED",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-path-track",
+      "from": "session",
+      "to": "tracker",
+      "label": "Đường đang bám",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-pose-track",
+      "from": "ekf",
+      "to": "tracker",
+      "label": "Pose xe (x, y, θ)",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-cmd",
+      "from": "tracker",
+      "to": "stm32",
+      "label": "(v, ω) định kỳ",
+      "classification": "UART",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-wheel",
+      "from": "stm32",
+      "to": "ekf",
+      "label": "odometry bánh m/s",
+      "classification": "telemetry",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Bộ lập đường: input → output",
+      "items": [
+        "Input: Đường tham chiếu (x, y) từ dashboard, Bản đồ điều hướng. Đợt sau thêm Pose xe (từ EKF) và Vật cản.",
+        "Output: VALID hoặc INVALID kèm lý do và cảnh báo, Đường đang bám kèm phiên bản. Đợt sau thêm Đường thay thế đề xuất hoặc BLOCKED.",
+        "Không phát lệnh chuyển động."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Bộ bám đường: input → output",
+      "items": [
+        "Input: Đường đang bám và Pose xe (x, y, θ) kèm thời điểm từ EKF.",
+        "Output: vận tốc thân xe (v, ω) gửi định kỳ xuống STM32. Tần số và timeout chốt sau khi đo.",
+        "Không quyết định đường nào được đi."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "EKF: input → output",
+      "items": [
+        "Input: pose ArUco từ camera, odometry bánh (m/s) từ STM32, IMU.",
+        "Output: Pose xe (x, y, θ) kèm thời điểm, dùng chung cho Bộ lập đường và Bộ bám đường.",
+        "Đợt sau; phiên ArUco chỉ tạo phép đo ArUco làm đầu vào cho EKF."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Ranh giới an toàn",
+      "items": [
+        "STM32 là nơi duy nhất cấp PWM và dừng khi quá hạn không nhận lệnh mới.",
+        "Đường thay thế chỉ đề xuất; Đường đang bám chỉ đổi khi có thao tác chấp nhận.",
+        "Nét đứt là phần để sau; phiên này chỉ làm nét liền."
+      ]
+    }
+  ]
+}
