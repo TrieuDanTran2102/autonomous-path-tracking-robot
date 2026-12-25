@@ -1,6 +1,6 @@
 {
   "name": "bad_token",
-  "description": "Sai token: mọi gói bị 401, PoseSender dừng ở UNAUTHORIZED, Pi không có phiên nào.",
+  "description": "Sai token: gói bị 401 và Pi không mở phiên nào (epoch không đổi).",
   "sessions": {
     "A": "sim-a"
   },
@@ -18,8 +18,9 @@
     {
       "do": "expect",
       "pose": {
-        "state": "NO_SESSION",
-        "latest": null
+        "camera_session_epoch": {
+          "delta": 0
+        }
       }
     }
   ]

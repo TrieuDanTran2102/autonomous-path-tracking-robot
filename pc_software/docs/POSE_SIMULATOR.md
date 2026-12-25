@@ -46,7 +46,7 @@ File JSON trong [pose_scenarios/](../pose_scenarios/). Mỗi kịch bản gồm 
 | `wait` | `seconds` | Cho thời gian trôi. |
 | `network` | `up` | Mất hoặc có mạng (chỉ trong test tự động; kịch bản phải khai báo `requires`). |
 | `restart_pi` | | Pi khởi động lại (như trên). |
-| `expect` | `pose`, `sender`, `files` | `pose`: so với `GET /v1/pose`, khóa dạng `latest.seq`, giá trị có thể là `{"min": …, "max": …}`. `sender`: trạng thái POSE LINK của từng phiên. `files`: `lines` và các trường của `session.json`. |
+| `expect` | `pose`, `sender`, `files` | `pose`: so với `GET /v1/pose`, khóa dạng `latest.seq`, giá trị có thể là `{"min": …, "max": …}` hoặc `{"delta": n}` (giá trị lúc bắt đầu kịch bản cộng n; dùng cho `camera_session_epoch` vì Pi không nhất thiết vừa khởi động). `sender`: trạng thái POSE LINK của từng phiên. `files`: `lines` và các trường của `session.json`. |
 
 `motion` là `stationary` (`x_m`, `y_m`, `heading_rad`), `line` (thêm `speed_mps`) hoặc `circle` (`cx_m`, `cy_m`, `radius_m`, `speed_mps`, `angle0_rad`).
 
@@ -60,7 +60,7 @@ File JSON trong [pose_scenarios/](../pose_scenarios/). Mỗi kịch bản gồm 
 | `silence_expires` | Hết `usable` sau 300 ms, `EXPIRED` sau 2 s, quay lại cùng phiên không tăng epoch. |
 | `network_loss` | POSE LINK `RETRYING` rồi `SENDING`, cùng phiên, `seq` có khoảng trống. |
 | `pi_restart` | Pi mất phiên, PC gửi tiếp cùng id thì phiên mở lại, file ghi nối. |
-| `bad_token` | 401, Pi không có phiên. |
+| `bad_token` | 401 và Pi không mở phiên nào (epoch không đổi). |
 | `malformed_bodies` | Body quá lớn, JSON hỏng, `NaN`, `Infinity`, `1e999`, schema lạ, status lạ. |
 
 Các kịch bản thời gian (`wait`, hết hạn) nhắm vào ngưỡng mặc định `pose_timeout_ms` = 300 và `pose_session_expiry_ms` = 2000. Nếu Pi đổi hai ngưỡng này, sửa lại các số trong kịch bản.

@@ -40,7 +40,9 @@
       "do": "expect",
       "pose": {
         "camera_session_id": "$B",
-        "camera_session_epoch": 2,
+        "camera_session_epoch": {
+          "delta": 2
+        },
         "usable": true
       }
     },
@@ -68,7 +70,9 @@
       },
       "pose": {
         "camera_session_id": "$B",
-        "camera_session_epoch": 2,
+        "camera_session_epoch": {
+          "delta": 2
+        },
         "latest.seq": 5
       },
       "files": [

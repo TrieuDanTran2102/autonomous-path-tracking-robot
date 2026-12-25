@@ -17,7 +17,9 @@ Mỗi bước có `do` là một trong:
   lại. Hai bước sau chỉ chạy được khi môi trường có móc tương ứng (test trong tiến trình).
   Kịch bản dùng chúng khai báo `"requires": ["set_network"]` hoặc `["restart_pi"]` để bị
   bỏ qua nguyên kịch bản (`SKIP`) với Pi thật, thay vì chạy dở và báo FAIL oan.
-- `expect` (`pose`, `sender`, `files`): so `GET /v1/pose` (khóa có thể có dạng `latest.seq`),
+- `expect` (`pose`, `sender`, `files`): so `GET /v1/pose` (khóa có thể có dạng `latest.seq`;
+  giá trị `{"delta": n}` nghĩa là giá trị lúc bắt đầu kịch bản cộng n, dùng cho
+  `camera_session_epoch` vì Pi không nhất thiết vừa khởi động),
   trạng thái POSE LINK của từng `PoseSender`, và nội dung `pose_sessions/<id>/` (chỉ khi có
   `--data-root`).
 
@@ -184,10 +186,22 @@ def _lookup(data: object, dotted: str):
     return data
 
 
-def _mismatches(actual: dict, expected: dict, lookup: bool = True) -> list[str]:
+def _mismatches(actual: dict, expected: dict, lookup: bool = True,
+                baseline: dict | None = None) -> list[str]:
+    """So `actual` với `expected`. Giá trị mong đợi có thể là `{"min", "max"}` (khoảng) hoặc
+    `{"delta": n}` (bằng giá trị lúc bắt đầu kịch bản cộng n; Pi không nhất thiết còn mới)."""
     problems = []
     for key, want in expected.items():
         got = _lookup(actual, key) if lookup else actual.get(key)
+        if isinstance(want, dict) and set(want) == {"delta"}:
+            start = _lookup(baseline, key) if baseline else None
+            if type(start) is not int:
+                problems.append(f"{key}: no starting value to add {want['delta']} to")
+                continue
+            if got != start + want["delta"]:
+                problems.append(f"{key}: expected {start} + {want['delta']} = "
+                                f"{start + want['delta']}, got {got!r}")
+            continue
         if isinstance(want, dict) and want and want.keys() <= {"min", "max"}:
             fits = isinstance(got, (int, float)) and want.get("min", -math.inf) <= got <= want.get(
                 "max", math.inf)
@@ -209,6 +223,7 @@ class _Run:
         self.elapsed: dict[str, float] = {}
         self.clients: dict[str | None, PiHttpClient] = {}
         self.sender_clients: list[PiHttpClient] = []
+        self.baseline: dict | None = None
 
     def client(self, token: str | None = None) -> PiHttpClient:
         if token not in self.clients:
@@ -231,6 +246,10 @@ class _Run:
 
     def execute(self, steps: list[dict]) -> Report:
         try:
+            try:   # trạng thái Pi lúc bắt đầu, để so các giá trị tương đối (`delta`)
+                self.baseline = self.client().read_pose().data
+            except PiError:
+                self.baseline = None
             for index, step in enumerate(steps):
                 do = step["do"]
                 step = _resolve(step, self.session_ids)
@@ -355,7 +374,7 @@ class _Run:
         problems, notes = [], []
         if "pose" in step:
             snapshot = self.client().read_pose().data
-            problems += _mismatches(snapshot, step["pose"])
+            problems += _mismatches(snapshot, step["pose"], baseline=self.baseline)
         for name, want in step.get("sender", {}).items():
             got = self.sender(name).state.value
             if got != want:

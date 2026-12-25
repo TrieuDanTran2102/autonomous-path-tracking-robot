@@ -125,6 +125,33 @@ def test_acceptance_scenario_passes(pi, path):
     assert not any(step.skipped for step in report.steps), describe(report)
 
 
+def test_the_whole_set_passes_back_to_back_on_one_pi(pi):
+    """What an operator does: every scenario in one command against a Pi that is not fresh."""
+    from autonomous_robot_pc.pose_simulator import with_unique_session_ids
+
+    environment = pi.environment()
+    for path in SCENARIOS * 2:                      # twice, so nothing relies on a fresh Pi
+        scenario = with_unique_session_ids(json.loads(path.read_text(encoding="utf-8")))
+        report = run_scenario(scenario, environment)
+        assert report.ok, f"{path.stem}\n{describe(report)}"
+
+
+def test_epoch_expectations_are_relative_to_where_the_pi_started(pi):
+    pi.intake.submit({"schema_version": 1, "camera_session_id": "earlier", "seq": 1,
+                      "capture_time_ms": 1, "status": "MARKER_MISSING", "pose": None,
+                      "quality": 0.0})
+    scenario = {"name": "delta", "sessions": {"A": "sim-a"}, "steps": [
+        {"do": "expect", "pose": {"camera_session_epoch": {"delta": 0}}},
+        {"do": "open", "session": "A"},
+        {"do": "send", "session": "A", "count": 1, "rate_hz": 30},
+        {"do": "expect", "pose": {"camera_session_epoch": {"delta": 1}}},
+        {"do": "expect", "pose": {"camera_session_epoch": {"delta": 2}}},
+    ]}
+    report = run_scenario(scenario, pi.environment())
+    assert [step.ok for step in report.steps] == [True, True, True, True, False]
+    assert "camera_session_epoch" in report.steps[-1].detail
+
+
 def test_a_wrong_expectation_is_reported_not_swallowed(pi):
     scenario = {"name": "wrong", "sessions": {"A": "sim-a"}, "steps": [
         {"do": "open", "session": "A"},

@@ -29,7 +29,9 @@
         "usable": true,
         "storage_ok": true,
         "camera_session_id": "$A",
-        "camera_session_epoch": 1,
+        "camera_session_epoch": {
+          "delta": 1
+        },
         "latest.seq": 60,
         "latest.status": "VALID",
         "sample_age_ms": {
