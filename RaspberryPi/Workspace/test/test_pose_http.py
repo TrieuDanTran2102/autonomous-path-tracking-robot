@@ -181,6 +181,31 @@ class PoseHttpTest(unittest.TestCase):
                                  port=port)
         self.assertEqual((status, body["error"]), (503, "pose_unavailable"))
 
+    def test_freshness_fields_follow_the_pi_clock_over_http(self):
+        self.call("POST", "/v1/pose", sample(seq=1))
+        body = self.call("GET", "/v1/pose")[1]
+        self.assertEqual((body["usable"], body["pose_age_ms"], body["state"]),
+                         (True, 0, "ACTIVE"))
+
+        self.clock.now = 100.5
+        body = self.call("GET", "/v1/pose")[1]
+        self.assertEqual((body["usable"], body["pose_age_ms"]), (False, 500))
+
+        self.call("POST", "/v1/pose", sample(seq=2))
+        self.assertTrue(self.call("GET", "/v1/pose")[1]["usable"])
+        self.call("POST", "/v1/pose", sample(seq=3, status="MARKER_MISSING", pose=None))
+        self.assertFalse(self.call("GET", "/v1/pose")[1]["usable"])
+
+        self.clock.now = 105.0
+        body = self.call("GET", "/v1/pose")[1]
+        self.assertEqual((body["state"], body["usable"]), ("EXPIRED", False))
+        self.assertEqual(body["camera_session_id"], "cam-1")
+
+        self.call("POST", "/v1/pose", sample(seq=4))
+        body = self.call("GET", "/v1/pose")[1]
+        self.assertEqual((body["state"], body["usable"], body["camera_session_epoch"]),
+                         ("ACTIVE", True, 1))
+
     def test_existing_routes_are_unchanged(self):
         status, body = self.call("GET", "/v1/ping", token=None)
         self.assertEqual((status, body["ok"]), (200, True))

@@ -18,6 +18,6 @@ Ticket này đã được tách thành ba lát cắt dọc. **Làm theo thứ t�
 
 ## Hoàn tất khi
 
-- [ ] 01a, 01b và 01c đều hoàn tất và test của cả ba qua cùng nhau.
-- [ ] Các test Pi hiện có vẫn qua.
+- [x] 01a, 01b và 01c đều hoàn tất và test của cả ba qua cùng nhau.
+- [x] Các test Pi hiện có vẫn qua.
 - [ ] Bạn đã xem danh sách trường trong `GET /v1/pose` (hợp đồng D19 là bản tạm) và đồng ý hoặc đã yêu cầu đổi tên trường trước khi ticket 02 và 03 dựa vào chúng.

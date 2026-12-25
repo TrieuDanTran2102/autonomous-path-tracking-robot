@@ -8,7 +8,8 @@ Pi nhận **Pose xe** do PC tính từ camera trên cao, giữ mẫu mới nhấ
 
 - **Đã có (01a):** `POST /v1/pose`, `GET /v1/pose`, kiểm tra mẫu, tuổi mẫu theo đồng hồ Pi.
 - **Đã có (01b):** một **Phiên camera** hoạt động, `seq`, `POST /v1/pose/end`, `camera_session_epoch`.
-- **Chưa có:** ngưỡng thời gian, `usable` và phiên hết hạn (01c); ghi file (ticket 02).
+- **Đã có (01c):** hai ngưỡng thời gian, `usable`, tuổi pose, phiên `EXPIRED` và quay lại cùng phiên.
+- **Chưa có:** ghi file theo phiên (ticket 02).
 
 Mọi route cần `Authorization: Bearer <PI_API_TOKEN>`. Pi dùng HTTP/1.0, mỗi request một kết nối.
 
@@ -77,12 +78,31 @@ Trả 200 với `Cache-Control: no-store`:
   "session_changed_at": 1700000000000,
   "latest": {"seq": 1, "status": "VALID", "quality": 0.9,
              "pose": {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5}},
-  "sample_age_ms": 250
+  "sample_age_ms": 250,
+  "pose_age_ms": 250,
+  "usable": true
 }
 ```
 
-- `state`: `NO_SESSION`, `ACTIVE` hoặc `ENDED`.
+- `state`: `NO_SESSION`, `ACTIVE`, `EXPIRED` hoặc `ENDED`.
 - `camera_session_epoch`: số lần phiên hoạt động đổi kể từ lúc Pi khởi động (0 khi chưa có phiên). Bộ bám đường hay mission sau này so sánh giá trị này để biết phiên đã đổi.
 - `session_changed_at`: lúc phiên hoạt động đổi lần cuối, theo giờ hệ thống của Pi (mili giây Unix); `null` khi chưa có phiên.
 - Trước mẫu đầu tiên: `latest` và `sample_age_ms` là `null`.
 - `sample_age_ms`: thời gian từ lúc Pi nhận mẫu mới nhất, đo bằng đồng hồ monotonic của Pi.
+- `pose_age_ms`: thời gian từ lúc Pi nhận mẫu `VALID` gần nhất **trong phiên hiện tại**; `null` nếu phiên chưa có mẫu `VALID`. Một mẫu `MARKER_MISSING` không làm số này về 0.
+- `usable`: chỉ đúng khi `state = ACTIVE`, mẫu mới nhất là `VALID` có pose **và** `sample_age_ms` ≤ `pose_timeout_ms`. Mẫu `MARKER_MISSING`, `POSE_LOST`, `CAMERA_OFFLINE`… làm nó sai ngay, dù trước đó có pose `VALID` còn nằm trong bộ nhớ. Phiên `ENDED` hay `EXPIRED` không bao giờ usable. Người dùng pose nên dựa vào `usable` thay vì tự suy từ `latest`.
+
+### Hết hạn và quay lại
+
+- Phiên `ACTIVE` mà mẫu mới nhất cũ hơn `pose_session_expiry_ms` được báo `EXPIRED` (trạng thái tính khi đọc, không có luồng nền).
+- Cùng `camera_session_id` gửi lại thì về `ACTIVE`, **không** tăng `camera_session_epoch`; các quy tắc `seq` vẫn áp dụng. `camera_session_id` khác thì thay phiên như bình thường.
+- Gói trùng `seq` bị bỏ qua nên không làm mới phiên. Phiên `ENDED` không hết hạn.
+
+### Ngưỡng thời gian (giá trị tạm, chưa đo)
+
+| Biến môi trường (`main.env`) | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `PI_POSE_TIMEOUT_MS` | 300 | Mẫu mới nhất phải trẻ hơn hoặc bằng giá trị này thì `usable`. Ghi trong `config/safety.yaml` là `pose_timeout_ms`. |
+| `PI_POSE_SESSION_EXPIRY_MS` | 2000 | Phiên im lặng quá giá trị này thì `EXPIRED`. Ghi trong `config/safety.yaml` là `pose_session_expiry_ms`. |
+
+Giá trị không phải số nguyên dương làm `main.py` thoát với `Pi configuration error: …` và tên biến. Code Pi trong `Workspace/` không đọc YAML, nên `safety.yaml` chỉ ghi giá trị chuẩn và một test kiểm tra mặc định khớp với nó.

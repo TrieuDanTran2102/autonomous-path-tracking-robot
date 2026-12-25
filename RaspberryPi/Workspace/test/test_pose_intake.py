@@ -3,6 +3,7 @@
 import math
 import unittest
 
+from robot_pi.pose.pose_config import PoseThresholds
 from robot_pi.pose.pose_intake import PoseIntake, PoseRejected
 
 
@@ -258,6 +259,106 @@ class EndSessionTest(unittest.TestCase):
                         {"camera_session_id": "../x"}):
             with self.subTest(payload):
                 self.assertEndRejected(payload, "invalid_schema", 400)
+
+
+class FreshnessTest(unittest.TestCase):
+    """Timeout 250 ms and expiry 2 s; ages use binary-exact seconds for exact edges."""
+
+    def setUp(self):
+        self.clock = FakeClock(100.0)
+        self.intake = PoseIntake(
+            clock=self.clock, wall_clock=FakeClock(1_700_000_000.0),
+            thresholds=PoseThresholds(pose_timeout_ms=250, session_expiry_ms=2000))
+
+    def test_a_fresh_valid_sample_is_usable_up_to_the_timeout_inclusive(self):
+        self.intake.submit(sample(seq=1))
+        self.clock.now = 100.25
+        snapshot = self.intake.snapshot()
+        self.assertTrue(snapshot["usable"])
+        self.assertEqual(snapshot["pose_age_ms"], 250)
+        self.clock.now = 100.5
+        snapshot = self.intake.snapshot()
+        self.assertFalse(snapshot["usable"])
+        self.assertEqual(snapshot["pose_age_ms"], 500)
+        self.assertEqual(snapshot["state"], "ACTIVE")
+
+    def test_nothing_is_usable_before_any_sample(self):
+        snapshot = self.intake.snapshot()
+        self.assertFalse(snapshot["usable"])
+        self.assertIsNone(snapshot["pose_age_ms"])
+
+    def test_a_sample_without_a_pose_makes_it_unusable_at_once(self):
+        for seq, status in enumerate(("MARKER_MISSING", "OUTLIER_REJECTED", "POSE_LOST",
+                                      "UNCALIBRATED", "INVALID_GEOMETRY", "CAMERA_OFFLINE"),
+                                     start=2):
+            with self.subTest(status):
+                self.intake.submit(sample(seq=seq * 2 - 1))
+                self.assertTrue(self.intake.snapshot()["usable"])
+                self.intake.submit(sample(seq=seq * 2, status=status, pose=None, quality=0.0))
+                self.assertFalse(self.intake.snapshot()["usable"])
+
+    def test_pose_age_keeps_counting_from_the_last_valid_pose(self):
+        self.intake.submit(sample(seq=1))
+        self.clock.now = 100.5
+        self.intake.submit(sample(seq=2, status="MARKER_MISSING", pose=None))
+        self.clock.now = 100.75
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["pose_age_ms"], 750)
+        self.assertEqual(snapshot["sample_age_ms"], 250)
+
+    def test_a_session_whose_first_sample_has_no_pose_has_no_pose_age(self):
+        self.intake.submit(sample(seq=1, status="MARKER_MISSING", pose=None))
+        self.assertIsNone(self.intake.snapshot()["pose_age_ms"])
+
+    def test_a_new_session_does_not_inherit_the_old_pose_age(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1,
+                                  status="MARKER_MISSING", pose=None))
+        self.assertIsNone(self.intake.snapshot()["pose_age_ms"])
+
+    def test_a_silent_session_expires_only_after_the_limit(self):
+        self.intake.submit(sample(seq=1))
+        self.clock.now = 102.0
+        self.assertEqual(self.intake.snapshot()["state"], "ACTIVE")
+        self.clock.now = 102.25
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["state"], "EXPIRED")
+        self.assertFalse(snapshot["usable"])
+        self.assertEqual(snapshot["camera_session_id"], "cam-1")
+        self.assertEqual(snapshot["latest"]["seq"], 1)
+
+    def test_the_same_session_resumes_after_expiry_without_a_new_epoch(self):
+        self.intake.submit(sample(seq=1))
+        self.clock.now = 105.0
+        self.assertEqual(self.intake.snapshot()["state"], "EXPIRED")
+        self.intake.submit(sample(seq=2))
+        snapshot = self.intake.snapshot()
+        self.assertEqual(snapshot["state"], "ACTIVE")
+        self.assertEqual(snapshot["camera_session_epoch"], 1)
+        self.assertTrue(snapshot["usable"])
+
+    def test_seq_rules_still_apply_when_a_session_resumes(self):
+        self.intake.submit(sample(seq=5))
+        self.clock.now = 105.0
+        with self.assertRaises(PoseRejected) as caught:
+            self.intake.submit(sample(seq=4))
+        self.assertEqual(caught.exception.code, "stale_seq")
+        self.assertEqual(self.intake.snapshot()["state"], "EXPIRED")
+
+    def test_another_session_replaces_an_expired_one(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.clock.now = 105.0
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        snapshot = self.intake.snapshot()
+        self.assertEqual((snapshot["state"], snapshot["camera_session_id"],
+                          snapshot["camera_session_epoch"]), ("ACTIVE", "cam-2", 2))
+
+    def test_an_ended_session_is_never_usable_and_never_expires(self):
+        self.intake.submit(sample(seq=1))
+        self.intake.end({"camera_session_id": "cam-1"})
+        self.assertFalse(self.intake.snapshot()["usable"])
+        self.clock.now = 200.0
+        self.assertEqual(self.intake.snapshot()["state"], "ENDED")
 
 
 if __name__ == "__main__":

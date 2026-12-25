@@ -9,6 +9,8 @@ import time
 from collections import OrderedDict
 from typing import Callable
 
+from robot_pi.pose.pose_config import PoseThresholds
+
 SCHEMA_VERSION = 1
 MAX_REMEMBERED_SESSIONS = 64
 STATUSES = frozenset((
@@ -112,9 +114,12 @@ class PoseIntake:
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic,
-                 wall_clock: Callable[[], float] = time.time):
+                 wall_clock: Callable[[], float] = time.time,
+                 thresholds: PoseThresholds | None = None):
         self._clock = clock
         self._wall_clock = wall_clock
+        self._thresholds = thresholds or PoseThresholds()
+        self._last_valid_at: float | None = None
         self._lock = threading.Lock()
         self._state = "NO_SESSION"
         self._session_id: str | None = None
@@ -142,6 +147,8 @@ class PoseIntake:
             self._last_seq = seq
             self._latest = {key: sample[key] for key in ("seq", "status", "quality", "pose")}
             self._received_at = self._clock()
+            if sample["status"] == "VALID":
+                self._last_valid_at = self._received_at
             return {"duplicate": False}
 
     def end(self, payload: object) -> None:
@@ -161,17 +168,28 @@ class PoseIntake:
         self._epoch += 1
         self._changed_at = int(self._wall_clock() * 1000)
         self._last_seq = None
+        self._last_valid_at = None
 
     def snapshot(self) -> dict:
+        """Current state; ages and EXPIRED are derived from the clock at call time."""
         with self._lock:
-            age = None
-            if self._received_at is not None:
-                age = int((self._clock() - self._received_at) * 1000)
+            now = self._clock()
+            sample_ms = None if self._received_at is None else (now - self._received_at) * 1000
+            pose_ms = None if self._last_valid_at is None else (now - self._last_valid_at) * 1000
+            state = self._state
+            if (state == "ACTIVE" and sample_ms is not None
+                    and sample_ms > self._thresholds.session_expiry_ms):
+                state = "EXPIRED"
+            usable = bool(state == "ACTIVE" and self._latest is not None
+                          and self._latest["status"] == "VALID"
+                          and sample_ms <= self._thresholds.pose_timeout_ms)
             return {
-                "state": self._state,
+                "state": state,
                 "camera_session_id": self._session_id,
                 "camera_session_epoch": self._epoch,
                 "session_changed_at": self._changed_at,
                 "latest": self._latest,
-                "sample_age_ms": age,
+                "sample_age_ms": None if sample_ms is None else int(sample_ms),
+                "pose_age_ms": None if pose_ms is None else int(pose_ms),
+                "usable": usable,
             }

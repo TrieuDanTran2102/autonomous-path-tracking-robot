@@ -22,6 +22,7 @@ from robot_pi.mission.mission_store import MissionStore, default_mission_directo
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
 from robot_pi.app.paths import aruco_data_directory
+from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.hardware.status_led import StatusLED
 from robot_pi.uart.uart_protocol import UartProtocol
@@ -211,8 +212,9 @@ class PoseComponent:
     depends_on = ()
     before = ("http_task",)
 
-    def __init__(self):
-        self.intake = PoseIntake()
+    def __init__(self, thresholds: PoseThresholds | None = None):
+        # A bad PI_POSE_* value raises ValueError here, before anything is started.
+        self.intake = PoseIntake(thresholds=thresholds or load_pose_thresholds())
 
     def start(self, service: PiService) -> None:
         pass
@@ -308,7 +310,8 @@ class PiService:
 
     def __init__(self, stop_event: threading.Event, report: ShutdownReport, *,
                  token: str, bench: bool = False, shutdown_log: Path = DEFAULT_LOG,
-                 extra_components: tuple[Component, ...] = ()):
+                 extra_components: tuple[Component, ...] = (),
+                 pose_thresholds: PoseThresholds | None = None):
         self.stop_event = stop_event
         self.report = report
         self.token = token
@@ -318,7 +321,7 @@ class PiService:
         self._started = False
         self._uart_component = UartComponent()
         self._camera_component = CameraComponent()
-        self._pose_component = PoseComponent()
+        self._pose_component = PoseComponent(pose_thresholds)
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
                                              self._camera_component, self._pose_component,
