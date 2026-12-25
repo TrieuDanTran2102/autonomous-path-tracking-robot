@@ -215,6 +215,37 @@ def test_a_malformed_scenario_is_a_scenario_error(pi, scenario):
         run_scenario(scenario, pi.environment())
 
 
+def test_every_client_the_run_created_is_closed(pi):
+    created = []
+
+    class Counting(PiHttpClient):
+        closed = 0
+
+        def close(self):
+            type(self).closed += 1
+            super().close()
+
+    environment = pi.environment()
+    make = environment.client_factory
+
+    def factory(token=None):
+        client = make(token)
+        counting = Counting("127.0.0.1", pi.port, TOKEN, transport=pi._transport)
+        client.close()
+        created.append(counting)
+        return counting
+
+    environment.client_factory = factory
+    scenario = {"name": "clients", "sessions": {"A": "sim-a"}, "steps": [
+        {"do": "open", "session": "A"},
+        {"do": "send", "session": "A", "count": 2, "rate_hz": 30},
+        {"do": "post", "session": "A", "seq": "last", "expect": {"ok": True}},
+        {"do": "expect", "pose": {"state": "ACTIVE"}}]}
+    Counting.closed = 0
+    assert run_scenario(scenario, environment).ok
+    assert len(created) >= 2 and Counting.closed == len(created)
+
+
 def test_the_report_carries_latency_statistics_and_dropped_samples(pi):
     scenario = {"name": "stats", "sessions": {"A": "sim-a"}, "steps": [
         {"do": "open", "session": "A"},

@@ -259,6 +259,37 @@ def test_a_faulty_state_callback_cannot_stop_sending(senders):
     assert len(transport.posts) == 2
 
 
+def test_a_request_finishing_after_close_cannot_reopen_the_link_state(senders, monkeypatch):
+    monkeypatch.setattr("autonomous_robot_pc.communication.pose_sender.CLOSE_JOIN_TIMEOUT_S", 0.05)
+    release, entered = threading.Event(), threading.Event()
+
+    def stuck_first(number, *_):
+        if number == 1:
+            entered.set()
+            release.wait(2)
+        return 200, {"accepted": True}
+
+    transport = ScriptedTransport(stuck_first)
+    sender, states = senders(transport)
+    sender.submit(valid())
+    assert entered.wait(2)
+    sender.close()                                  # the join gives up while the POST is stuck
+    release.set()
+    assert wait_until(lambda: not sender._thread.is_alive())
+    assert sender.state is PoseLinkState.CLOSED
+    assert states[-1] is PoseLinkState.CLOSED
+
+
+def test_latency_history_is_bounded(senders, monkeypatch):
+    monkeypatch.setattr("autonomous_robot_pc.communication.pose_sender.MAX_LATENCY_SAMPLES", 5)
+    sender, _ = senders(ScriptedTransport())
+    for index in range(8):
+        sender.submit(valid(float(index), 1000 + index))
+        assert sender.drain()
+    stats = sender.stats()
+    assert stats["sent"] == 8 and len(stats["latencies_ms"]) == 5
+
+
 def test_round_trip_latencies_are_collected(senders):
     transport = ScriptedTransport()
     sender, _ = senders(transport)

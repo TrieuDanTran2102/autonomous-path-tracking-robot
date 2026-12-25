@@ -12,6 +12,7 @@ import math
 import statistics
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from enum import Enum
 
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 OFFLINE_INTERVAL_S = 0.2
 CLOSE_JOIN_TIMEOUT_S = 3.0
+MAX_LATENCY_SAMPLES = 20_000     # đủ cho hàng chục phút ở 30 Hz; không để bộ nhớ tăng vô hạn
 _RETRY_KINDS = frozenset(("timeout", "unreachable", "server_error"))
 _REFUSED_KINDS = frozenset(("session_superseded", "session_ended", "stale_seq"))
 
@@ -74,7 +76,7 @@ class PoseSender:
         self._stopping = False
         self._ended = False
         self._counters = {"sent": 0, "failed": 0, "rejected": 0, "dropped": 0}
-        self._latencies_ms: list[float] = []
+        self._latencies_ms: deque[float] = deque(maxlen=MAX_LATENCY_SAMPLES)
         self.last_error: PiError | None = None
 
     @property
@@ -228,8 +230,8 @@ class PoseSender:
 
     def _set_state(self, state: PoseLinkState) -> None:
         with self._cond:
-            if state is self._state:
-                return
+            if state is self._state or self._state is PoseLinkState.CLOSED:
+                return   # một request còn dở sau close() không được mở lại trạng thái
             self._state = state
         if self._on_state is not None:
             try:

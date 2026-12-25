@@ -179,6 +179,7 @@ class _Run:
         self.senders: dict[str, PoseSender] = {}
         self.elapsed: dict[str, float] = {}
         self.clients: dict[str | None, PiHttpClient] = {}
+        self.sender_clients: list[PiHttpClient] = []
 
     def client(self, token: str | None = None) -> PiHttpClient:
         if token not in self.clients:
@@ -219,7 +220,7 @@ class _Run:
             stats = sender.stats()
             latencies += stats["latencies_ms"]
             dropped += stats["dropped"]
-        for client in self.clients.values():
+        for client in [*self.clients.values(), *self.sender_clients]:
             client.close()
         self.report.latency = summarize_latency_ms(latencies)
         self.report.dropped = dropped
@@ -230,7 +231,9 @@ class _Run:
         name = step.get("session", "A")
         if name in self.senders:
             raise ScenarioError(f"session {name!r} is already open")
-        sender = PoseSender(self.env.client_factory(), self.session_id(name))
+        client = self.env.client_factory()
+        self.sender_clients.append(client)
+        sender = PoseSender(client, self.session_id(name))
         sender.start()
         self.senders[name] = sender
         self.elapsed[name] = 0.0
