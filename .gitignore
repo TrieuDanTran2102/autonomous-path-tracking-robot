@@ -65,3 +65,17 @@ config/secrets*.yaml
 
 # Local agent tooling cache
 .archify
+
+# Local KiCad settings, editor history and drawing backups
+/hardware/**/*.kicad_prl
+/hardware/**/fp-info-cache
+/hardware/**/*-backups/
+/hardware/**/.history/
+/hardware/**/*.drawio.bkp
+/hardware/**/~*.lck
+
+# STM32 Makefile build variants, compiler reports and host test binaries
+/stm32_cube_test/build_*/
+/stm32_cube_test/*_test.exe
+/stm32_cube_test/**/*.su
+/stm32_cube_test/**/*.cyclo
