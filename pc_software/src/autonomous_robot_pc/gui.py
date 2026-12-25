@@ -1169,6 +1169,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.local_worker = self.local_processor = None
         if processor is not None:
             processor.stop()
+            processor.join(0.5)    # estimator dùng chung với DEMO/hiệu chuẩn: đợi nó thôi dùng
         worker = self.camera_worker
         self.camera_worker = None
         aruco_worker = self.aruco_worker

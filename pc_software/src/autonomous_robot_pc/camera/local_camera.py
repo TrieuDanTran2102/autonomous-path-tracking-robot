@@ -179,7 +179,13 @@ class LocalCameraWorker:
         if self._stop.is_set():
             self._release(capture)
             return None
-        if not capture.isOpened():
+        try:
+            opened = capture.isOpened()
+        except Exception as exc:  # noqa: BLE001 - driver lỗi chỉ là một camera mất
+            self._release(capture)
+            self._set_state(CameraState.LOST, f"cannot open camera {self.device}: {exc}")
+            return None
+        if not opened:
             self._release(capture)
             self._set_state(CameraState.LOST, f"cannot open camera {self.device}")
             return None

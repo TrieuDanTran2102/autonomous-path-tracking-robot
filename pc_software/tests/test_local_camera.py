@@ -260,3 +260,15 @@ def test_locking_can_be_switched_off(workers):
     worker.start()
     assert wait_for(lambda: worker.state is CameraState.LIVE)
     assert capture.set_calls == [] and "left automatic" in worker.detail
+
+
+def test_a_driver_that_raises_from_isopened_is_a_lost_camera_not_a_dead_thread(workers):
+    class Broken(FakeCapture):
+        def isOpened(self):
+            raise OSError("driver exploded")
+
+    broken, good = Broken(), FakeCapture()
+    worker = workers(Factory(broken, good), reopen_interval_s=0.05)
+    worker.start()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)    # lần mở thứ hai thành công
+    assert worker.is_alive() and broken.released.is_set()
