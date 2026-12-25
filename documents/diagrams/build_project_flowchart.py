@@ -212,7 +212,7 @@ table(p, 54, 602, [120, 275, 335], [
 note(p, 792, 96, 353, 150, "ĐÍCH CỦA HỆ THỐNG",
      "Xe bốn bánh tự đi theo waypoint sau Start, tự hiệu chỉnh theo pose và encoder, dừng khi đến đích hoặc gặp lỗi/vật cản. Không dùng ROS 2, SLAM hay LiDAR ở phạm vi cơ sở.")
 note(p, 792, 263, 353, 154, "TRẠNG THÁI THỰC TẾ",
-     "PC đã có GUI/camera local/ArUco/CSV. STM32 test có motor, encoder, P tốc độ. Pi chưa có chương trình; camera->Pi, Wi-Fi, UART command và Pure Pursuit chưa tích hợp end-to-end.")
+     "PC đã có GUI/camera local/ArUco/CSV. STM32 test có motor, encoder, P tốc độ và parser CRC16. Pi có codec UART thử nghiệm; camera->Pi, Wi-Fi, lệnh motor và Pure Pursuit chưa nối end-to-end.")
 note(p, 792, 434, 353, 147, "MÔ HÌNH NHẬN DẠNG",
      "PDF Pi có flow xử lý ảnh và model nhưng repo chưa có weights/dataset. Nhánh model là tùy chọn, không thay ToF hoặc quyền dừng an toàn STM32.")
 note(p, 792, 598, 353, 162, "MỤC TIÊU ĐỊNH LƯỢNG",
@@ -226,7 +226,7 @@ section(p, 45, 84, "CÁC KHỐI NGUỒN VÀ TÀI LIỆU")
 table(p, 45, 117, [255, 425, 430], [
     ("Thư mục / tài liệu", "Nội dung tìm thấy", "Cách dùng sau khi đổi sang Pi"),
     ("pc_software/", "Qt GUI; camera local ArUco, homography, pose/CSV, waypoint, test", "Giữ để thử thuật toán; cần client Pi/preview/telemetry"),
-    ("raspberry_pi_software/", "README kiến trúc đích; chưa có runtime/model", "Triển khai capture, pose, API PC, UART STM32"),
+    ("RaspberryPi/, raspberry_pi_software/", "Setup + codec UART 8 byte/CRC16; README kiến trúc đích", "Bổ sung capture, pose, API PC và dispatch lệnh"),
     ("stm32_cube_test/", "HAL/FreeRTOS, motor, encoder, P tốc độ, console; UART3 parser thử", "Nối UART command, safety, Pure Pursuit, ToF"),
     ("stm32_firmware/", "API skeleton cho motor, PID, ToF, Pure Pursuit, safety", "Không nhầm skeleton với firmware đã chạy"),
     ("esp32_firmware/, esp32_test/", "ESP-IDF gateway và UART thử nghiệm cũ", "Lưu lịch sử; không port nguyên mã ESP-IDF sang Pi"),
@@ -236,7 +236,7 @@ table(p, 45, 117, [255, 425, 430], [
     ("Mili/, .vscode/, M0 .docx", "Ghi chú IDE/Obsidian và đặc tả M0 gốc", "Giữ làm môi trường làm việc và baseline lịch sử"),
 ], row_h=64, font_size=10.3)
 text(p, 46, 774, 1097, 25,
-     "Có file hoặc sơ đồ không đồng nghĩa đã chạy. Phần đã tích hợp cần test và log phần cứng; Pi hiện là thiết kế.",
+    "Có file hoặc sơ đồ không đồng nghĩa đã chạy. UART Pi–STM32 đã có codec mẫu; toàn hệ thống vẫn cần tích hợp và thử trên phần cứng.",
      size=10.5, color=MUTED)
 
 
@@ -397,7 +397,7 @@ note(p, 601, 635, 538, 145, "LOG POSE TRÊN PC",
 
 # S8: Network and UART protocol.
 p = base("S8: Giao tiếp PC - Pi 4 - STM32",
-         "Wi-Fi API và UART frame phải chốt trước khi mở lệnh ARM/START; ba format hiện không tương thích", 8)
+        "Cần chốt API PC–Pi và kiểm thử UART 8 byte trên phần cứng trước khi cho phép ARM/START", 8)
 section(p, 47, 84, "ĐƯỜNG ĐI THÔNG ĐIỆP ĐÍCH")
 box(p, 52, 129, 258, 105, "PC\nWaypoint / ARM / START / STOP\nNhận pose / telemetry / fault", fill=BLUE)
 box(p, 459, 129, 258, 105, "PI 4\nKiểm API, sequence, timeout\nĐóng gói / giải gói UART", fill=PURPLE)
@@ -406,12 +406,12 @@ arrow(p, 310, 168, 459, 168, color=BLUE, label="Wi-Fi / HTTP đề xuất", lx=3
 arrow(p, 459, 203, 310, 203, color=BLUE, label="telemetry", lx=348, ly=213)
 arrow(p, 717, 168, 866, 168, color=RED, label="UART3 115200 8N1", lx=730, ly=143)
 arrow(p, 866, 203, 717, 203, color=RED, label="status/fault", lx=747, ly=213)
-section(p, 47, 277, "BA MÔ TẢ PACKET KHÁC NHAU - CHƯA DÙNG ĐỂ ĐIỀU KHIỂN")
+section(p, 47, 277, "PROTOTYPE UART HIỆN CÓ VÀ TÀI LIỆU CŨ")
 table(p, 47, 313, [246, 406, 442], [
     ("Nguồn", "Frame/checksum", "Tình trạng"),
-    ("Tài liệu cũ", "SOF A5, sequence, length, CRC16/MODBUS", "Đề xuất cho PC-ESP, chưa có parser STM32 tương ứng"),
-    ("PDF Raspberry Pi", "AA ... 55, ID_CMD, Data_len, Data, Checksum", "Sơ đồ ví dụ; ID_CMD và format chưa hoàn thiện"),
-    ("stm32_cube_test", "Frame cố định 8 byte, checksum cộng, USART3", "Parser nhận/kiểm; command handler bị comment, feedback TODO"),
+    ("Tài liệu cũ", "SOF A5, sequence, length, CRC16/MODBUS", "Đề xuất lịch sử, khác prototype Pi/STM32"),
+    ("PDF Raspberry Pi", "AA ... 55, ID_CMD, Data_len, Data, Checksum", "Sơ đồ ví dụ, checksum chưa chốt byte-level"),
+    ("Mã Pi + STM32", "8 byte AA | cmd | 02 | uint16 LE | CRC16 LE | 55", "Codec/parser có; STM32 chưa dispatch lệnh motor"),
 ], row_h=58, font_size=10.6)
 box(p, 75, 581, 452, 98,
     "CHỐT CONTRACT CHUNG\nHeader/version/length/endian, type + payload,\nCRC/checksum, sequence, ACK và timeout", fill=PURPLE, size=12)
@@ -419,7 +419,7 @@ box(p, 625, 581, 452, 98,
     "TEST TRƯỚC TÍCH HỢP\nTest vector Pi/STM32, loopback, sai byte/CRC,\nmất gói, mất link, bánh nâng khỏi sàn", fill=GREEN, size=12)
 arrow(p, 527, 630, 625, 630)
 note(p, 75, 706, 1002, 83, "CẦN NHỚ",
-     "`pc_software` chỉ có enum message type, CRC helper và TCP client stub. `network.yaml` còn null host/port/device/frame. Nút lệnh đang khóa; không có PC-Pi hoặc Pi-STM32 runtime hoạt động.", body_size=11.3)
+     "Pi và STM32 có codec/parser UART CRC16 thử nghiệm; `pc_software` vẫn chỉ có TCP client stub. `network.yaml` còn null host/port/device/frame. Nút lệnh khóa; chưa truyền pose/waypoint hoặc điều khiển motor qua Pi.", body_size=11.3)
 
 
 # S9: STM32 motion control.
@@ -529,9 +529,9 @@ arrow(p, 294, 562, 294, 584)
 box(p, 49, 584, 490, 70, "M6 - Bench -> sân thật -> nghiệm thu\nVideo, CSV, sai số, vật cản, 10 lượt chạy", fill=NAVY)
 section(p, 592, 84, "CÁC KHOẢNG TRỐNG PHẢI ĐÓNG")
 note(p, 592, 127, 552, 124, "1. PHẦN MỀM PI",
-     "Hiện chỉ có README. Chưa có capture service, ArUco port, model runtime, HTTP API, UART driver, log hoặc deployment trên Pi.", body_size=11.4)
+     "Đã có setup và module UART 8 byte/CRC16; main.py còn trống. Chưa có capture service, ArUco port, model runtime, HTTP API, log hoặc deployment trên Pi.", body_size=11.4)
 note(p, 592, 269, 552, 128, "2. GIAO THỨC",
-     "A5/CRC16, AA...55 và parser 8 byte checksum cộng không tương thích. Chốt một frame, payload/ACK/sequence/timeout trước khi mở lệnh motor.", body_size=11.4)
+     "Mã Pi/STM32 cùng dùng prototype AA...55/CRC16; tài liệu A5 là phương án cũ. Prototype chưa chứa pose/waypoint, sequence, heartbeat hoặc command dispatch motor.", body_size=11.4)
 note(p, 592, 415, 552, 130, "3. AN TOÀN / ĐIỀU KHIỂN",
      "STM32 test mới có motor/encoder/P; Pure Pursuit, ToF, safety pose/link và UART command path chưa hoạt động end-to-end. GUI PC đang khóa lệnh.", body_size=11.4)
 note(p, 592, 563, 552, 141, "4. BẰNG CHỨNG THẬT",

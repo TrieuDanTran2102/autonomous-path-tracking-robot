@@ -23,7 +23,7 @@ STM32 <── encoder, ToF, E-stop, nguồn/pin
 | Pi - định vị | Frame, camera config, homography, offset | ArUco, tâm/hướng, tọa độ sân, lọc, LOST | Pose `(x, y, heading, timestamp, quality, status)` | Thuật toán tương ứng hiện ở PC; chưa port/chạy trên Pi |
 | Pi - model tùy chọn | Frame đã crop/resize/normalize | Suy luận TFLite/ONNX/OpenCV DNN, hậu xử lý | Nhãn/hộp phát hiện/giới hạn tốc độ đề xuất | PDF mô tả ý tưởng; repo chưa có model/weights/dataset/inference code |
 | PC | Người dùng, waypoint CSV, pose/telemetry tương lai | Hiệu chuẩn/giám sát, dựng đường, log | Waypoint/lệnh cấp cao, báo cáo | GUI camera/waypoint/CSV có; Wi-Fi client chưa có |
-| Pi - cầu nối | Bản tin từ PC và STM32 | Kiểm tra phiên bản, sequence, timeout, framing | UART tới STM32; dữ liệu phản hồi về PC | Chưa có ứng dụng Pi |
+| Pi - cầu nối | Bản tin từ PC và STM32 | Kiểm tra phiên bản, sequence, timeout, framing | UART tới STM32; dữ liệu phản hồi về PC | Có module UART 8 byte/CRC16 thử nghiệm trong `RaspberryPi/`; chưa có app tích hợp |
 | STM32 | Pose/waypoint/lệnh, encoder, ToF, E-stop | Safety, Pure Pursuit, tốc độ bánh, PWM | Motor PWM, telemetry, fault | `stm32_cube_test` có motor/encoder/P tốc độ; tự hành và UART frame chưa nối hoàn chỉnh |
 
 ## Nối phần cứng được PDF đề xuất
@@ -40,14 +40,14 @@ USART3 trong `stm32_cube_test` đang cấu hình **115200 baud, 8N1**. USART1 l�
 
 PDF Pi gợi ý PC-Pi qua Wi-Fi/HTTP nhưng ghi rõ phần này đang nghiên cứu. Tài liệu cũ lại đề xuất TCP PC-ESP32. Không coi endpoint, payload, ACK, timeout hay cơ chế xác thực PC-Pi là đã triển khai.
 
-Trên UART, tài liệu cũ đề xuất frame `0xA5` + CRC16/MODBUS; PDF Pi minh họa frame `AA ... 55`; mã `stm32_cube_test` có frame cố định 8 byte và checksum cộng. **Ba mô tả chưa tương thích**. Phải thống nhất một đặc tả byte-level (header, length, endian, command ID, CRC/checksum, sequence, ACK, error, heartbeat) và test vector chung trước khi gửi lệnh motor. Parser STM32 hiện nhận/kiểm gói nhưng phần gọi command handler vẫn bị comment, phản hồi chưa hoàn chỉnh.
+Trên UART, mã `RaspberryPi/Workspace_WIN/uart_protocol.py` và `stm32_cube_test` cùng dùng **prototype 8 byte**: `AA | command | 02 | data uint16 LE | CRC16/MODBUS LE | 55`. CRC tính trên `command`, `length`, `data`. Tài liệu cũ đề xuất frame `0xA5` khác format; PDF Pi chỉ minh họa `AA…55` và chưa chốt checksum. Prototype hiện chỉ có lệnh/dữ liệu 16 bit, **chưa chứa pose/waypoint, sequence hay heartbeat**. Parser STM32 nhận/kiểm CRC nhưng phần gọi command handler vẫn bị comment; phản hồi và kiểm thử phần cứng chưa hoàn chỉnh. Cần chốt contract byte-level và test vector chung trước khi cho xe nhận lệnh chạy.
 
 ## Trình tự di chuyển
 
 1. Lắp Pi 4 và camera USB lên sơ đồ nguồn; đo dòng Pi/camera cùng motor và xác nhận UART TTL 3,3 V, GND chung.
 2. Tạo ứng dụng Pi: camera capture, timestamp, localizer từ logic đã kiểm thử ở PC, cấu hình và log; kiểm thử pose/LOST trên Pi trước khi nối STM32.
 3. Nếu cần model, thu thập dữ liệu và chọn runtime/weights. PDF minh họa tensor RGB `64 x 64 x 3`, float32, `[0,1]`; đây **không phải contract đã chốt**. Kết quả model chỉ là dữ liệu cảm nhận/cấp cao, không trực tiếp điều khiển PWM.
-4. Chốt PC-Pi API và UART protocol; viết parser và test vector hai đầu. Thử Pi-STM32 bằng loopback và bánh nâng khỏi sàn.
+4. Chốt PC-Pi API và mở rộng prototype UART hiện có cho pose/waypoint, ACK/sequence/heartbeat; thử test vector, loopback và bánh nâng khỏi sàn.
 5. Bổ sung pose/waypoint/telemetry trên PC, heartbeat và fail-safe trên STM32; xác minh mất Pi, mất Wi-Fi, pose cũ và CRC sai đều dừng an toàn.
 6. Chạy thử sân, ghi CSV/video và nghiệm thu theo `documents/testing/acceptance_criteria.md`.
 

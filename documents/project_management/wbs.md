@@ -59,7 +59,7 @@
   - **Output:** protocol versioned, parser hai đầu cho cùng kết quả.
 - 4.2 UART STM32–Pi 4
   - Đối chiếu Pi GPIO14/15 với STM32 PB11/PB10, 115200 baud 8N1; kiểm mức 3,3 V và GND chung.
-  - Chốt một frame duy nhất thay cho ba mô tả đang khác nhau; tạo RX buffer và parser không blocking, nối command handler và ACK.
+  - Dùng prototype `AA…55`/CRC16 hai đầu làm điểm xuất phát; chốt payload đích, RX parser, command handler, ACK/sequence và timeout.
   - Test loopback, CRC sai, mất byte và tải liên tục.
   - **Output:** telemetry/lệnh đi hai chiều không treo vòng điều khiển.
 - 4.3 Wi-Fi Pi 4–PC

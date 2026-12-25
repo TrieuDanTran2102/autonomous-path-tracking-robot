@@ -9,6 +9,7 @@ autonomous-path-tracking-robot/
 │   ├── Core/Src             # CubeMX/CubeIDE generated sources
 │   ├── Drivers              # HAL/CMSIS hoặc driver ngoài
 │   └── tests                # Unit/HIL test cho STM32
+├── RaspberryPi/             # Setup và codec/queue UART thử nghiệm trên Pi
 ├── raspberry_pi_software/   # Thiết kế app Pi 4: camera, pose, model, bridge
 ├── esp32_firmware/          # Mã gateway ESP-IDF cũ - lưu để đối chiếu
 ├── esp32_test/              # Thử nghiệm ESP32 cũ - không phải kiến trúc đích
@@ -36,7 +37,7 @@ autonomous-path-tracking-robot/
 ## Ranh giới trách nhiệm
 
 - PC không phát PWM và không đóng vòng điều khiển motor.
-- Raspberry Pi 4 nhận camera, tính pose và làm cầu nối; nhánh model là tùy chọn. Ứng dụng Pi chưa được triển khai trong repo.
+- Raspberry Pi 4 sẽ nhận camera, tính pose và làm cầu nối; nhánh model là tùy chọn. `RaspberryPi/` đã có module UART thử nghiệm nhưng chưa có ứng dụng camera/pose hoặc API PC–Pi tích hợp.
 - `pc_software` đang xử lý camera trên PC và chuẩn bị waypoint; chưa giao tiếp với Pi. Phải port hoặc chia sẻ localizer trước khi nối hệ thống thật.
 - STM32 là nơi duy nhất ra lệnh motor và thực thi dừng khẩn cấp.
 - Tham số dùng khi chạy phải lấy từ `config/` hoặc được ghi lại cùng log thử nghiệm.

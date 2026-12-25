@@ -10,5 +10,5 @@ uart_raspberry_pi_to_stm32:
   data_bits: 8
   parity: none
   stop_bits: 1
-  frame_format: null # A5/CRC16 proposal and AA..55 STM32 test are incompatible
-  checksum: null
+  frame_format: null # Existing AA..55 8-byte UART prototype cannot carry target pose/path yet
+  checksum: null # Prototype uses CRC16/MODBUS; finalize payload and safety contract first

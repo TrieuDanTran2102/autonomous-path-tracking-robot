@@ -15,7 +15,7 @@ Kiến trúc đích thay gateway ESP32 bằng Raspberry Pi 4 theo `output/pdf/Ra
 1. Người dùng vẽ đường trên PC; PC chuyển điểm ảnh sang waypoint theo mét khi có hiệu chuẩn. Hiện chỉ lưu/nạp CSV, chưa gửi.
 2. Kiến trúc đích: camera USB vào Pi; Pi nhận marker, tính pose với timestamp/chất lượng, phát trạng thái mất marker. Mã tương ứng hiện chạy trên PC, chưa port lên Pi.
 3. PC và Pi trao đổi waypoint/lệnh, pose/preview/telemetry qua Wi-Fi. PDF tham khảo gợi ý HTTP; endpoint và payload chưa chốt.
-4. Pi kiểm tra dữ liệu và chuyển qua UART3 115200 8N1 tới STM32. Frame/CRC/ACK/heartbeat phải thống nhất trước khi triển khai; parser STM32 hiện chưa gọi command handler.
+4. Prototype Pi/STM32 hiện dùng frame UART3 8 byte `AA…55`/CRC16 ở 115200 8N1. Chưa có payload pose/waypoint, sequence hay heartbeat; parser STM32 chưa gọi command handler, nên luồng điều khiển đích chưa hoạt động.
 5. STM32 chọn điểm lookahead, tính vận tốc Pure Pursuit, chuyển sang tốc độ bánh và chạy PID.
 6. Encoder đóng vòng tốc độ; ToF và safety manager có quyền ghi đè lệnh thành STOP.
 7. Telemetry/fault dự kiến từ STM32 qua Pi về PC. Hiện GUI motor vẫn hiển thị `No telemetry`.
@@ -41,5 +41,5 @@ BOOT -> SAFE_IDLE -> ARMED -> RUNNING -> GOAL_REACHED
 ## Ranh giới an toàn và module model
 
 - STM32 là nơi duy nhất cấp PWM, thực hiện timeout và dừng khẩn. Pi không tự phát lệnh chuyển động khi PC mất kết nối; kết quả model cũng không vượt quyền dừng của STM32.
-- PDF Pi minh họa preprocessing, tensor `64 x 64 x 3`, inference và hậu xử lý. Repo chưa có model weights, runtime hay dữ liệu đánh giá. Đây là nhánh tùy chọn, không được mô tả như bộ né vật cản đã hoạt động.
+- PDF Pi minh họa preprocessing, tensor `64 x 64 x 3`, inference và hậu xử lý. Repo chưa có model weights, **runtime suy luận** hay dữ liệu đánh giá. Đây là nhánh tùy chọn, không được mô tả như bộ né vật cản đã hoạt động.
 - `stm32_firmware/` là bộ khung; `stm32_cube_test/` có điều khiển motor/encoder/P tốc độ thử nghiệm. Pure Pursuit, ToF, UART command path và tích hợp Pi cần hoàn thiện riêng.

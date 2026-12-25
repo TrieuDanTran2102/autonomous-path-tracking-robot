@@ -32,4 +32,4 @@ Firmware cho STM32F407VET6, chịu trách nhiệm điều khiển thời gian th
 
 Các file `.c/.h` hiện chỉ là API skeleton; chưa chứa driver HAL theo pin thực tế.
 
-`stm32_cube_test/` có firmware thử nghiệm motor/encoder/P tốc độ và USART3 PB10 TX/PB11 RX ở 115200 8N1. Parser frame ở đó chưa nối command handler; không xem phần mềm Pi–STM32 đã điều khiển xe. Format UART cần chốt theo `documents/interfaces/communication_protocol.md`.
+`stm32_cube_test/` có firmware thử nghiệm motor/encoder/P tốc độ và USART3 PB10 TX/PB11 RX ở 115200 8N1. Parser prototype `AA…55`/CRC16 chưa nối command handler; không xem phần mềm Pi–STM32 đã điều khiển xe. Payload pose/waypoint, ACK/sequence và timeout cần chốt theo `documents/interfaces/communication_protocol.md`.
