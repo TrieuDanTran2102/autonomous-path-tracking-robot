@@ -12,4 +12,9 @@
 - [ ] Đánh dấu stage0 và stage1 là **hoãn** ở đầu `.scratch/aruco-stage0-dashboard/spec.md`, `.scratch/aruco-stage1/spec.md` và `ARUCO_STAGE1_WORKFLOW.md`, kèm liên kết tới [decisions.md](decisions.md) và bốn điều kiện mở lại. Không sửa nội dung ticket cũ.
 - [ ] Dòng `POST /v1/mission/pose` trong `docs/feature-path-tracking/deferred-work.md` được ghi là bị thay bằng `POST /v1/pose`; thêm con trỏ tới `.scratch/overhead-camera-pc/deferred-work.md`.
 - [ ] README của `pc_software` và của Pi Workspace nói đúng cách chạy dashboard với camera cục bộ, cờ `PI_CAMERA_ENABLED`, và lệnh bộ giả lập thật đã có sau ticket 03. Không ghi lệnh chưa tồn tại.
+- [ ] Có một file tổng hợp endpoint cho mỗi phía, kiểm tra lại với mã tại thời điểm viết (không chép từ tài liệu cũ):
+  - Pi: `RaspberryPi/Workspace/docs/ENDPOINTS.md` có bảng method, route, có cần token không, mã lỗi chính và trạng thái (đang dùng / legacy / tạm). Route camera ghi là legacy, tắt bằng `PI_CAMERA_ENABLED`; route pose ghi là hợp đồng tạm. Có liên kết tới `POSE_INTAKE.md`, `CAMERA.md`, `SIMULATOR.md`.
+  - PC: `pc_software/docs/PI_CLIENT_ENDPOINTS.md` ghi PC gọi route nào trên Pi, hàm client nào gọi, và `PoseSender` (ticket 03) gọi gì.
+  - README của Pi Workspace và của `pc_software` liên kết tới hai file này.
+  - Một test hoặc script nhỏ so danh sách route trong `ENDPOINTS.md` với route khai báo trong `http_server.py`, để file không lệch khi thêm route.
 - [ ] Đối chiếu bốn điều kiện mở lại stage0/stage1 trong `decisions.md` với kết quả thật của ticket 01–05 và ghi lại điều kiện nào đã đạt bằng test tự động, điều kiện nào còn chờ kiểm tra bằng phần cứng.
