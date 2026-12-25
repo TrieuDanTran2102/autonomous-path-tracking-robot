@@ -79,9 +79,5 @@ config/secrets*.yaml
 /pc_software/TODO.md
 /RaspberryPi/TODO.md
 
-# Local agent instructions
-/AGENTS.md
-/GLOSSARY.md
-/docs/*
-!/docs/AGENT_CONTEXT.md
-.scratch
+# Local agent tooling cache
+.archify
