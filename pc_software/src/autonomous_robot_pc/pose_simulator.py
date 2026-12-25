@@ -394,6 +394,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="gốc dữ liệu ArUco của Pi, nếu đọc được từ máy này")
     parser.add_argument("--report", type=Path, default=None, help="ghi báo cáo JSON ra file")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):   # console cp1252 trên Windows không in được tiếng Việt
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
 
     scenarios = []
     for path in args.scenario:

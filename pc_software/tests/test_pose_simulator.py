@@ -328,5 +328,25 @@ def test_cli_with_a_wrong_token_fails_the_run(pi, tmp_path, capsys):
     assert code == 1
 
 
+def test_cli_survives_a_console_that_cannot_encode_the_error_text(tmp_path, monkeypatch):
+    import io
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]            # nothing listens here
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr("sys.stdout", console)
+    scenario = tmp_path / "one_read.json"
+    scenario.write_text(json.dumps({"name": "one-read", "sessions": {"A": "sim-a"}, "steps": [
+        {"do": "expect", "pose": {"state": "NO_SESSION"}}]}), encoding="utf-8")
+    code = main(["--scenario", str(scenario), "--host", "127.0.0.1", "--port", str(closed_port),
+                 "--token", TOKEN])
+    console.flush()
+    assert code == 1
+    assert b"FAIL" in raw.getvalue()
+
+
 def test_cli_rejects_a_missing_scenario_file(tmp_path, capsys):
     assert main(["--scenario", str(tmp_path / "nope.json"), "--host", "127.0.0.1"]) == 2
