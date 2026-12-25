@@ -117,6 +117,12 @@ class PoseHttpTest(unittest.TestCase):
                 self.assertEqual((got_status, got_body["error"]), (status, code))
         self.assertEqual(self.call("GET", "/v1/pose")[1]["latest"]["seq"], 1)
 
+    def test_an_integer_too_big_for_a_float_is_a_400_and_the_server_keeps_serving(self):
+        body = json.dumps(sample()).replace('"quality": 0.9', f'"quality": {"9" * 400}')
+        status, answer = self.call("POST", "/v1/pose", body)
+        self.assertEqual((status, answer["error"]), (400, "non_finite"))
+        self.assertEqual(self.call("POST", "/v1/pose", sample(seq=2))[0], 200)
+
     def test_oversized_body_is_refused(self):
         status, body = self.call("POST", "/v1/pose", b" " * 5000)
         self.assertEqual((status, body["error"]), (413, "too_large"))

@@ -105,6 +105,17 @@ class SampleValidationTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertRejected(payload, code)
 
+    def test_integers_too_large_for_a_float_are_rejected_as_non_finite(self):
+        huge = 10 ** 400
+        valid_pose = {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5}
+        for name, payload in (
+                ("quality", sample(quality=huge)),
+                ("negative quality", sample(quality=-huge)),
+                ("x", sample(pose={**valid_pose, "x_m": huge})),
+                ("heading", sample(pose={**valid_pose, "heading_rad": -huge}))):
+            with self.subTest(name):
+                self.assertRejected(payload, "non_finite")
+
     def test_rejected_sample_does_not_replace_the_one_already_held(self):
         self.intake.submit(sample(seq=1))
         self.assertRejected(sample(seq=2, status="WHATEVER"), "invalid_schema")

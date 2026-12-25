@@ -41,9 +41,13 @@ def _is_int(value: object) -> bool:
 def _number(value: object) -> float:
     if type(value) not in (int, float):
         raise _invalid()
-    if not math.isfinite(value):
+    try:
+        number = float(value)  # a huge JSON integer overflows here, like 1e999 does
+    except OverflowError:
+        raise PoseRejected(400, "non_finite") from None
+    if not math.isfinite(number):
         raise PoseRejected(400, "non_finite")
-    return float(value)
+    return number
 
 
 def _wrap_heading(heading: float) -> float:
