@@ -29,6 +29,19 @@ MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
 CAMERA_FRAME_ROUTE = "/v1/camera/frame"
 ARUCO_OBSERVATIONS_ROUTE = "/v1/camera/aruco"
 CAPTURE_ROUTE = "/v1/camera/captures"
+POSE_ROUTE = "/v1/pose"
+POSE_END_ROUTE = "/v1/pose/end"
+# Pi error code -> PiError.kind on the pose routes only; other routes keep `bad_request`.
+POSE_ERROR_KINDS = {
+    "session_superseded": "session_superseded",
+    "session_ended": "session_ended",
+    "stale_seq": "stale_seq",
+    "invalid_json": "pose_rejected",
+    "invalid_schema": "pose_rejected",
+    "unsupported_schema": "pose_rejected",
+    "non_finite": "pose_rejected",
+    "too_large": "pose_rejected",
+}
 MAX_CAMERA_JPEG_BYTES = 8_000_000
 MAX_CAPTURE_PNG_BYTES = 32_000_000
 MAX_ARUCO_AGE_MS = 1500
@@ -44,14 +57,18 @@ class PiError(Exception):
     """Lỗi giao tiếp với Pi.
 
     kind: bad_config | unreachable | timeout | unauthorized | bad_request |
-          server_error | bad_response
+          server_error | bad_response, và trên route pose còn: session_superseded |
+          session_ended | stale_seq | pose_rejected.
+    code: mã `error` Pi trả về (nếu có), ví dụ "stale_seq".
     """
 
-    def __init__(self, kind: str, detail: str = "", *, simulated: bool = False) -> None:
+    def __init__(self, kind: str, detail: str = "", *, simulated: bool = False,
+                 code: str | None = None) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
         self.kind = kind
         self.detail = detail
         self.simulated = simulated
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -106,6 +123,15 @@ def _finite_number(value: object) -> float | None:
     except OverflowError:
         return None
     return number if math.isfinite(number) else None
+
+
+def _error_code(response: requests.Response) -> str | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error if isinstance(error, str) else None
 
 
 def _parse_motor_telemetry(data: dict, requested_at: float) -> MotorTelemetryReading:
@@ -167,7 +193,8 @@ class PiHttpClient:
 
     def _call(
         self, method: str, path: str, *, headers=None, require_json=True, allow_empty=False,
-        timeout: tuple[float, float] | None = None, command_response=False, **kwargs
+        timeout: tuple[float, float] | None = None, command_response=False,
+        error_kinds: dict[str, str] | None = None, **kwargs
     ) -> PiReply:
         started = time.perf_counter()
         try:
@@ -209,6 +236,10 @@ class PiHttpClient:
             raise PiError("unauthorized", "HTTP 401")
         if code == 403:
             raise PiError("forbidden", "HTTP 403")
+        if error_kinds is not None and code in (400, 409, 413):
+            error = _error_code(response)
+            if error in error_kinds:
+                raise PiError(error_kinds[error], f"HTTP {code}: {error}", code=error)
         if code in (400, 409, 413, 422):
             raise PiError("bad_request", detail, simulated=simulated)
         if code >= 500:
@@ -253,6 +284,30 @@ class PiHttpClient:
             ):
                 return reply
         raise PiError("bad_response", "Invalid motor link status")
+
+    def post_pose(self, sample: dict) -> PiReply:
+        """POST /v1/pose: một mẫu Pose xe. Giá trị không hữu hạn không bao giờ rời PC."""
+        try:
+            body = json.dumps(sample, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except ValueError:
+            raise PiError("pose_rejected", "non-finite value in pose sample",
+                          code="non_finite") from None
+        return self.post_pose_raw(body)
+
+    def post_pose_raw(self, body: bytes) -> PiReply:
+        """Gửi nguyên byte tới /v1/pose; dành cho bộ giả lập tiêm lỗi."""
+        return self._call("POST", POSE_ROUTE, data=body, error_kinds=POSE_ERROR_KINDS,
+                          headers={"Content-Type": "application/json"})
+
+    def end_pose_session(self, camera_session_id: str) -> PiReply:
+        """POST /v1/pose/end: PC đóng camera, Pi chuyển phiên sang ENDED."""
+        body = json.dumps({"camera_session_id": camera_session_id}).encode("utf-8")
+        return self._call("POST", POSE_END_ROUTE, data=body, error_kinds=POSE_ERROR_KINDS,
+                          headers={"Content-Type": "application/json"})
+
+    def read_pose(self) -> PiReply:
+        """GET /v1/pose: trạng thái phiên và mẫu mới nhất Pi đang giữ."""
+        return self._call("GET", POSE_ROUTE)
 
     def capture_image(self, payload: dict) -> PiReply:
         reply = self._call("POST", CAPTURE_ROUTE, json=payload,

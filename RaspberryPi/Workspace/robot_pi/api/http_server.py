@@ -167,6 +167,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "invalid_content_length"})
         limit = MAX_MISSION_BODY if self.path == "/v1/mission" else MAX_BODY
         if length > limit:
+            if self.path in (POSE_ROUTE, POSE_END_ROUTE) and self.server.pose_intake is not None:
+                self.server.pose_intake.count_rejection("too_large")
             return self._reject_large_body()
         try:
             raw = self.rfile.read(length)
@@ -204,8 +206,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(raw, parse_constant=_reject_constant)
         except _NonFiniteConstant:
+            intake.count_rejection("non_finite")
             return self._send(400, {"error": "non_finite"})
         except (ValueError, RecursionError):
+            intake.count_rejection("invalid_json")
             return self._send(400, {"error": "invalid_json"})
         try:
             if ending:

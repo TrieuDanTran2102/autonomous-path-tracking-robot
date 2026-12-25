@@ -1,0 +1,53 @@
+{
+  "name": "normal_30hz",
+  "description": "Một phiên gửi 60 mẫu VALID ở 30 Hz theo vòng tròn: Pi báo dùng được và ghi đủ 60 dòng.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 60,
+      "rate_hz": 30,
+      "motion": {
+        "type": "circle",
+        "cx_m": 2.0,
+        "cy_m": 1.0,
+        "radius_m": 0.5,
+        "speed_mps": 0.25
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true,
+        "storage_ok": true,
+        "camera_session_id": "sim-a",
+        "camera_session_epoch": 1,
+        "latest.seq": 60,
+        "latest.status": "VALID",
+        "sample_age_ms": {
+          "max": 100
+        }
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 60,
+          "samples": {
+            "VALID": 60
+          },
+          "rejected": {},
+          "end_reason": null,
+          "truncated": false
+        }
+      ]
+    }
+  ]
+}

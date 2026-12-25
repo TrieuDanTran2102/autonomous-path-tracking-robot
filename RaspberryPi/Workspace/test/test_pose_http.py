@@ -247,6 +247,26 @@ class PoseStorageHttpTest(PoseServerCase):
             store.close()   # Windows cannot remove the directory while the file is open
             self.assertTrue((Path(directory) / "pose_sessions" / "cam-1" / "pose.jsonl").exists())
 
+    def test_bodies_refused_by_the_http_layer_are_counted_like_any_other_rejection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = PoseStore(Path(directory))
+            self.port = self.serve_with(store)
+            self.call("POST", "/v1/pose", sample())
+            refused = [(b"{oops", 400, "invalid_json"),
+                       (b'{"quality": NaN}', 400, "non_finite"),
+                       (b'{"quality": Infinity}', 400, "non_finite"),
+                       (b" " * 5000, 413, "too_large")]
+            for body, status, error in refused:
+                self.assertEqual(self.call("POST", "/v1/pose", body), (status, {"error": error}))
+            self.call("POST", "/v1/pose/end", b"{oops")
+            store.flush()
+            meta = json.loads((Path(directory) / "pose_sessions" / "cam-1" / "session.json")
+                              .read_text(encoding="utf-8"))
+            store.close()
+            self.assertEqual(meta["rejected"],
+                             {"invalid_json": 2, "non_finite": 2, "too_large": 1})
+            self.assertEqual(meta["samples"], {"VALID": 1})
+
     def test_a_broken_disk_never_makes_the_pi_refuse_a_pose(self):
         self.port = self.serve_with(PoseStore(None))
         status, body = self.call("POST", "/v1/pose", sample())

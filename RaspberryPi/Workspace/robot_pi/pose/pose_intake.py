@@ -147,7 +147,7 @@ class PoseIntake:
         try:
             return self._submit(payload)
         except PoseRejected as exc:
-            self._count_rejection(exc.code)
+            self.count_rejection(exc.code)
             raise
 
     def _submit(self, payload: object) -> dict:
@@ -187,7 +187,7 @@ class PoseIntake:
                     self._state = "ENDED"
                     self._notify("end_session", "END", self._wall_ms())
         except PoseRejected as exc:
-            self._count_rejection(exc.code)
+            self.count_rejection(exc.code)
             raise
 
     def tick(self) -> None:
@@ -235,7 +235,9 @@ class PoseIntake:
         self._notify("end_session", "EXPIRED" if self._silent_for_too_long() else reason,
                      self._wall_ms())
 
-    def _count_rejection(self, code: str) -> None:
+    def count_rejection(self, code: str) -> None:
+        """Count a refused request for the running session; the HTTP layer reports the
+        ones it refuses before they reach `submit` (broken JSON, non-finite, too large)."""
         with self._lock:
             if self._session_id is not None:
                 self._notify("count_rejection", code)

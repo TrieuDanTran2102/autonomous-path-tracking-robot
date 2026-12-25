@@ -1,0 +1,86 @@
+{
+  "name": "silence_expires",
+  "description": "PC im lặng: sau 300 ms hết usable, sau 2 s phiên EXPIRED; cùng phiên gửi lại thì ACTIVE, epoch không đổi, file tiếp tục.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 3,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.5
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": false,
+        "sample_age_ms": {
+          "min": 400
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 2.0
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "EXPIRED",
+        "usable": false
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 3,
+          "end_reason": "EXPIRED"
+        }
+      ]
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 3,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true,
+        "camera_session_epoch": 1,
+        "latest.seq": 6
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 6,
+          "end_reason": null
+        }
+      ]
+    }
+  ]
+}

@@ -129,7 +129,7 @@ Mỗi mẫu được chấp nhận được ghi cục bộ, **ngoài cây mã ng
 | `EXPIRED` | Phiên im lặng quá `pose_session_expiry_ms`. Thời điểm ghi là lúc Pi phát hiện (luồng nền kiểm tra mỗi giây), không phải lúc mẫu cuối đến. Cùng id gửi lại thì `end_reason` và `ended_at_ms` về `null`. |
 | `PI_STOPPED` | Pi dừng bình thường. |
 
-Bộ đếm `rejected` tính cho phiên mà Pi đang giữ lúc mẫu bị từ chối, nên gói đến muộn của phiên cũ (`session_superseded`) nằm trong `session.json` của phiên **mới**. Chưa có phiên nào thì không có gì để đếm.
+Bộ đếm `rejected` tính cho phiên mà Pi đang giữ lúc mẫu bị từ chối, nên gói đến muộn của phiên cũ (`session_superseded`) nằm trong `session.json` của phiên **mới**. Chưa có phiên nào thì không có gì để đếm. Các gói bị chặn ngay ở tầng HTTP (`invalid_json`, `non_finite` do `NaN` hoặc `Infinity`, `too_large`) cũng được đếm theo cùng quy tắc, cả với `/v1/pose/end`.
 
 - **Flush:** ghi đệm, luồng nền flush và cập nhật `session.json` khoảng mỗi giây; Pi dừng bình thường thì flush nốt. Pi bị tắt đột ngột chỉ mất phần chưa flush.
 - **Giới hạn (giá trị tạm, chưa đo):** 50 MB mỗi phiên (`MAX_SESSION_BYTES`) và giữ 20 phiên (`MAX_SESSIONS_KEPT`), cả hai trong `robot_pi/pose/pose_store.py`. Chạm 50 MB thì ngừng ghi mẫu của phiên, đặt `truncated` và `storage_ok: false`. Khi một phiên mới bắt đầu, Pi xóa phiên cũ nhất vượt quá 20; chỉ xóa thư mục có `session.json` do chính nó ghi.

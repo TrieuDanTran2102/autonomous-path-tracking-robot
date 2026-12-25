@@ -1,0 +1,26 @@
+{
+  "name": "bad_token",
+  "description": "Sai token: mọi gói bị 401, PoseSender dừng ở UNAUTHORIZED, Pi không có phiên nào.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 1,
+      "token": "wrong",
+      "expect": {
+        "ok": false,
+        "kind": "unauthorized"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "NO_SESSION",
+        "latest": null
+      }
+    }
+  ]
+}

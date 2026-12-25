@@ -1,0 +1,92 @@
+{
+  "name": "end_of_session",
+  "description": "PC đóng phiên bằng /v1/pose/end: state ENDED, không usable, gói sau đó 409 session_ended, gọi end lần hai vẫn 200; phiên mới vẫn mở được.",
+  "sessions": {
+    "A": "sim-a",
+    "B": "sim-b"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 3,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "end",
+      "session": "A",
+      "expect": {
+        "ok": true,
+        "ended": true
+      }
+    },
+    {
+      "do": "end",
+      "session": "A",
+      "expect": {
+        "ok": true,
+        "ended": true
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ENDED",
+        "usable": false,
+        "latest.seq": 3
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 4,
+      "expect": {
+        "ok": false,
+        "error": "session_ended",
+        "kind": "session_ended"
+      }
+    },
+    {
+      "do": "expect",
+      "files": [
+        {
+          "session": "A",
+          "lines": 3,
+          "end_reason": "END",
+          "rejected": {
+            "session_ended": 1
+          }
+        }
+      ]
+    },
+    {
+      "do": "open",
+      "session": "B"
+    },
+    {
+      "do": "send",
+      "session": "B",
+      "count": 2,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true,
+        "camera_session_id": "sim-b",
+        "camera_session_epoch": 2
+      }
+    }
+  ]
+}
