@@ -24,6 +24,7 @@ from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_lo
 from robot_pi.app.paths import aruco_data_directory
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
+from robot_pi.pose.pose_store import PoseStore
 from robot_pi.hardware.status_led import StatusLED
 from robot_pi.uart.uart_protocol import UartProtocol
 
@@ -206,27 +207,50 @@ class CameraComponent:
 
 
 class PoseComponent:
-    """Holds the vehicle pose the PC sends; independent of the camera and motors."""
+    """Holds the vehicle pose the PC sends and records it; independent of camera and motors."""
 
     name = "pose_intake"
     depends_on = ()
     before = ("http_task",)
 
-    def __init__(self, thresholds: PoseThresholds | None = None):
+    def __init__(self, thresholds: PoseThresholds | None = None, *,
+                 flush_interval_s: float = 1.0):
+        try:
+            data_root = aruco_data_directory()
+        except ValueError:
+            data_root = None   # a bad data path is a storage fault; it must not stop the Pi
+        self.store = PoseStore(data_root)
         # A bad PI_POSE_* value raises ValueError here, before anything is started.
-        self.intake = PoseIntake(thresholds=thresholds or load_pose_thresholds())
+        self.intake = PoseIntake(thresholds=thresholds or load_pose_thresholds(),
+                                 recorder=self.store)
+        self._flush_interval_s = flush_interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
 
     def start(self, service: PiService) -> None:
-        pass
+        self._thread = threading.Thread(target=self._housekeeping, name="Pose recorder",
+                                        daemon=True)
+        self._thread.start()
+
+    def _housekeeping(self) -> None:
+        while not self._stop.wait(self._flush_interval_s):
+            try:
+                self.intake.tick()
+                self.store.flush()
+            except Exception:  # noqa: BLE001 - recording must never take the Pi down
+                log.exception("pose recorder housekeeping failed")
 
     def health(self) -> ComponentHealth:
-        return ComponentHealth()  # Pure in-memory state; it cannot stall the motors.
+        return ComponentHealth()  # A recording fault shows as storage_ok=false, never as a stall.
 
     def essential_when(self, service: PiService) -> bool:
         return False
 
     def stop(self) -> None:
-        pass
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self.intake.close()
 
 
 class HttpComponent:

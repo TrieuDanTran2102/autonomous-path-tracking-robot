@@ -9,7 +9,7 @@ Pi nhận **Pose xe** do PC tính từ camera trên cao, giữ mẫu mới nhấ
 - **Đã có (01a):** `POST /v1/pose`, `GET /v1/pose`, kiểm tra mẫu, tuổi mẫu theo đồng hồ Pi.
 - **Đã có (01b):** một **Phiên camera** hoạt động, `seq`, `POST /v1/pose/end`, `camera_session_epoch`.
 - **Đã có (01c):** hai ngưỡng thời gian, `usable`, tuổi pose, phiên `EXPIRED` và quay lại cùng phiên.
-- **Chưa có:** ghi file theo phiên (ticket 02).
+- **Đã có (02):** ghi mỗi mẫu được chấp nhận ra file theo phiên camera, kèm cờ `storage_ok` (xem [Ghi file theo phiên](#ghi-file-theo-phiên)).
 
 Mọi route cần `Authorization: Bearer <PI_API_TOKEN>`. Pi dùng HTTP/1.0, mỗi request một kết nối.
 
@@ -80,7 +80,8 @@ Trả 200 với `Cache-Control: no-store`:
              "pose": {"x_m": 1.0, "y_m": 2.0, "heading_rad": 0.5}},
   "sample_age_ms": 250,
   "pose_age_ms": 250,
-  "usable": true
+  "usable": true,
+  "storage_ok": true
 }
 ```
 
@@ -91,10 +92,11 @@ Trả 200 với `Cache-Control: no-store`:
 - `sample_age_ms`: thời gian từ lúc Pi nhận mẫu mới nhất, đo bằng đồng hồ monotonic của Pi.
 - `pose_age_ms`: thời gian từ lúc Pi nhận mẫu `VALID` gần nhất **trong phiên hiện tại**; `null` nếu phiên chưa có mẫu `VALID`. Một mẫu `MARKER_MISSING` không làm số này về 0.
 - `usable`: chỉ đúng khi `state = ACTIVE`, mẫu mới nhất là `VALID` có pose **và** `sample_age_ms` ≤ `pose_timeout_ms`. Mẫu `MARKER_MISSING`, `POSE_LOST`, `CAMERA_OFFLINE`… làm nó sai ngay, dù trước đó có pose `VALID` còn nằm trong bộ nhớ. Phiên `ENDED` hay `EXPIRED` không bao giờ usable. Người dùng pose nên dựa vào `usable` thay vì tự suy từ `latest`.
+- `storage_ok`: `false` khi Pi không ghi được file pose (đầy ổ, quyền, thư mục dữ liệu sai, phiên chạm giới hạn dung lượng). Chỉ là cảnh báo cho người vận hành: Pi vẫn nhận và phục vụ pose, nên `usable` không phụ thuộc vào nó.
 
 ### Hết hạn và quay lại
 
-- Phiên `ACTIVE` mà mẫu mới nhất cũ hơn `pose_session_expiry_ms` được báo `EXPIRED` (trạng thái tính khi đọc, không có luồng nền).
+- Phiên `ACTIVE` mà mẫu mới nhất cũ hơn `pose_session_expiry_ms` được báo `EXPIRED` (`state` luôn tính khi đọc; luồng ghi file chỉ dùng để ghi lý do kết thúc `EXPIRED` vào `session.json`, xem bên dưới).
 - Cùng `camera_session_id` gửi lại thì về `ACTIVE`, **không** tăng `camera_session_epoch`; các quy tắc `seq` vẫn áp dụng. `camera_session_id` khác thì thay phiên như bình thường.
 - Gói trùng `seq` bị bỏ qua nên không làm mới phiên. Phiên `ENDED` không hết hạn.
 
@@ -106,3 +108,30 @@ Trả 200 với `Cache-Control: no-store`:
 | `PI_POSE_SESSION_EXPIRY_MS` | 2000 | Phiên im lặng quá giá trị này thì `EXPIRED`. Ghi trong `config/safety.yaml` là `pose_session_expiry_ms`. |
 
 Giá trị không phải số nguyên dương làm `main.py` thoát với `Pi configuration error: …` và tên biến. Code Pi trong `Workspace/` không đọc YAML, nên `safety.yaml` chỉ ghi giá trị chuẩn và một test kiểm tra mặc định khớp với nó.
+
+## Ghi file theo phiên
+
+Mỗi mẫu được chấp nhận được ghi cục bộ, **ngoài cây mã nguồn**, để điều tra hoặc phát lại sau này. Thư mục gốc là `PI_ARUCO_DATA_DIR` (mặc định `~/.local/share/robot-pi/aruco/`), tách khỏi `sessions/` của ảnh chụp:
+
+```text
+<data_root>/pose_sessions/<camera_session_id>/pose.jsonl
+<data_root>/pose_sessions/<camera_session_id>/session.json
+```
+
+`pose.jsonl` có một dòng cho mỗi mẫu được chấp nhận, kể cả `POSE_LOST` và `CAMERA_OFFLINE`: `seq`, `status`, `pose`, `quality`, `capture_time_ms` (đồng hồ PC) và `received_at_ms` (đồng hồ Pi, Unix mili giây). Mẫu trùng `seq` và mẫu bị từ chối không có dòng.
+
+`session.json` ghi `camera_session_id`, `started_at_ms`, `ended_at_ms`, `end_reason`, bộ đếm `samples` theo từng `status` (mọi mẫu được chấp nhận, kể cả khi file đã đầy), bộ đếm `rejected` theo từng mã lỗi và cờ `truncated`.
+
+| `end_reason` | Khi nào |
+| --- | --- |
+| `END` | PC gọi `POST /v1/pose/end`. |
+| `SUPERSEDED` | Một `camera_session_id` mới thay phiên này. |
+| `EXPIRED` | Phiên im lặng quá `pose_session_expiry_ms`. Thời điểm ghi là lúc Pi phát hiện (luồng nền kiểm tra mỗi giây), không phải lúc mẫu cuối đến. Cùng id gửi lại thì `end_reason` và `ended_at_ms` về `null`. |
+| `PI_STOPPED` | Pi dừng bình thường. |
+
+Bộ đếm `rejected` tính cho phiên mà Pi đang giữ lúc mẫu bị từ chối, nên gói đến muộn của phiên cũ (`session_superseded`) nằm trong `session.json` của phiên **mới**. Chưa có phiên nào thì không có gì để đếm.
+
+- **Flush:** ghi đệm, luồng nền flush và cập nhật `session.json` khoảng mỗi giây; Pi dừng bình thường thì flush nốt. Pi bị tắt đột ngột chỉ mất phần chưa flush.
+- **Giới hạn (giá trị tạm, chưa đo):** 50 MB mỗi phiên (`MAX_SESSION_BYTES`) và giữ 20 phiên (`MAX_SESSIONS_KEPT`), cả hai trong `robot_pi/pose/pose_store.py`. Chạm 50 MB thì ngừng ghi mẫu của phiên, đặt `truncated` và `storage_ok: false`. Khi một phiên mới bắt đầu, Pi xóa phiên cũ nhất vượt quá 20; chỉ xóa thư mục có `session.json` do chính nó ghi.
+- **Lỗi ghi file:** Pi vẫn chấp nhận pose; `storage_ok: false`; một cảnh báo log cho mỗi lần chuyển trạng thái (không phải mỗi mẫu); ghi lại được thì `storage_ok` về `true`. `PI_ARUCO_DATA_DIR` không phải đường dẫn tuyệt đối cũng chỉ là lỗi lưu trữ, không làm Pi từ chối khởi động.
+- **Pi khởi động lại giữa phiên:** cùng `camera_session_id` gửi tiếp thì Pi ghi nối vào `pose.jsonl` cũ (dung lượng cũ vẫn tính vào 50 MB) nhưng `session.json` đếm lại từ đầu cho lần chạy này.

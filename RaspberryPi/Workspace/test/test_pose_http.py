@@ -2,11 +2,14 @@
 
 import http.client
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from robot_pi.api.http_server import PiHttpServer
 from robot_pi.pose.pose_intake import PoseIntake
+from robot_pi.pose.pose_store import PoseStore
 
 TOKEN = "secret"
 
@@ -33,7 +36,7 @@ def sample(**overrides):
     return payload
 
 
-class PoseHttpTest(unittest.TestCase):
+class PoseServerCase(unittest.TestCase):
     def start_server(self, intake):
         kwargs = {} if intake is None else {"pose_intake": intake}
         server = PiHttpServer(("127.0.0.1", 0), TOKEN, **kwargs)
@@ -48,10 +51,6 @@ class PoseHttpTest(unittest.TestCase):
 
         self.addCleanup(stop)
         return server.server_address[1]
-
-    def setUp(self):
-        self.clock = FakeClock()
-        self.port = self.start_server(PoseIntake(clock=self.clock))
 
     def call(self, method, path, body=None, token=TOKEN, port=None, headers=None):
         client = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=2)
@@ -69,6 +68,12 @@ class PoseHttpTest(unittest.TestCase):
             return response.status, (json.loads(raw) if raw else None)
         finally:
             client.close()
+
+
+class PoseHttpTest(PoseServerCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.port = self.start_server(PoseIntake(clock=self.clock))
 
     def test_sample_is_accepted_and_read_back_with_its_age(self):
         status, body = self.call("GET", "/v1/pose")
@@ -221,6 +226,36 @@ class PoseHttpTest(unittest.TestCase):
         status, body = self.call("POST", "/v1/echo", {"text": "hi"})
         self.assertEqual((status, body["echo"]), (200, "hi"))
         self.assertEqual(self.call("GET", "/v1/nope")[0], 404)
+
+
+class PoseStorageHttpTest(PoseServerCase):
+    """Same server, now with a recorder behind the intake."""
+
+    def serve_with(self, store):
+        self.clock = FakeClock()
+        intake = PoseIntake(clock=self.clock, recorder=store)
+        self.addCleanup(store.close)
+        return self.start_server(intake)
+
+    def test_get_pose_reports_storage_ok_and_a_working_disk_records_the_sample(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = PoseStore(Path(directory))
+            self.port = self.serve_with(store)
+            self.assertEqual(self.call("POST", "/v1/pose", sample())[0], 200)
+            status, body = self.call("GET", "/v1/pose")
+            self.assertEqual((status, body["storage_ok"]), (200, True))
+            store.close()   # Windows cannot remove the directory while the file is open
+            self.assertTrue((Path(directory) / "pose_sessions" / "cam-1" / "pose.jsonl").exists())
+
+    def test_a_broken_disk_never_makes_the_pi_refuse_a_pose(self):
+        self.port = self.serve_with(PoseStore(None))
+        status, body = self.call("POST", "/v1/pose", sample())
+        self.assertEqual((status, body), (200, {"accepted": True}))
+        status, body = self.call("GET", "/v1/pose")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["storage_ok"])
+        self.assertEqual(body["latest"]["seq"], 1)
+        self.assertTrue(body["usable"])
 
 
 if __name__ == "__main__":

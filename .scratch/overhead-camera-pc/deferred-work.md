@@ -26,5 +26,5 @@ Tài liệu này giữ các mục đã được nói rõ là **chưa làm trong 
 | Mục | Điều đã thống nhất | Dữ liệu cần có |
 | --- | --- | --- |
 | Ngưỡng thời gian | Giá trị tạm, ghi chú "chưa đo": `pose_timeout_ms: 300` (khóa đã có trong `config/safety.yaml`) và `pose_session_expiry_ms: 2000`; Pi nạp qua `PI_POSE_TIMEOUT_MS` và `PI_POSE_SESSION_EXPIRY_MS`. Tuổi pose tính theo đồng hồ Pi lúc nhận gói. | Đo độ trễ và tần số gói pose thật từ PC qua Wi-Fi tới Pi. |
-| Giới hạn lưu trữ pose trên Pi | Con số ban đầu (50 MB mỗi phiên camera, giữ 20 phiên gần nhất) là ước đoán. | Dung lượng thẻ nhớ Pi và thời lượng một buổi thử thực tế. |
+| Giới hạn lưu trữ pose trên Pi | Con số ban đầu (50 MB mỗi phiên camera, giữ 20 phiên gần nhất) là ước đoán, nằm ở hằng số `MAX_SESSION_BYTES` và `MAX_SESSIONS_KEPT` trong `pose_store.py`. | Dung lượng thẻ nhớ Pi và thời lượng một buổi thử thực tế. |
 | Tốc độ gửi và chất lượng pose | Chưa đặt ngưỡng FPS, sai số vị trí/hướng hay tỷ lệ pose hợp lệ. Trường `quality` chỉ để tham khảo, Pi không dùng nó làm ngưỡng. | Log thật từ camera trên cao, cả khi xe đứng yên và di chuyển. |
