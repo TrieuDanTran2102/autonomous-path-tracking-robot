@@ -28,12 +28,12 @@
         "state": "ACTIVE",
         "usable": true,
         "storage_ok": true,
-        "camera_session_id": "sim-a",
+        "camera_session_id": "$A",
         "camera_session_epoch": 1,
         "latest.seq": 60,
         "latest.status": "VALID",
         "sample_age_ms": {
-          "max": 100
+          "max": 250
         }
       },
       "files": [

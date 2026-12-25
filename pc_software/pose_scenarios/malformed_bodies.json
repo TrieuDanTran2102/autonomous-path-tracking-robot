@@ -42,7 +42,7 @@
     {
       "do": "post",
       "session": "A",
-      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"sim-a\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":NaN,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":NaN,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
       "expect": {
         "ok": false,
         "error": "non_finite"
@@ -51,7 +51,7 @@
     {
       "do": "post",
       "session": "A",
-      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"sim-a\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":Infinity,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":Infinity,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
       "expect": {
         "ok": false,
         "error": "non_finite"
@@ -60,7 +60,7 @@
     {
       "do": "post",
       "session": "A",
-      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"sim-a\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":1e999,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":1e999,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
       "expect": {
         "ok": false,
         "error": "non_finite"

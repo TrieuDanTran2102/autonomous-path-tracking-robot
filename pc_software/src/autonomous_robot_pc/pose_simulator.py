@@ -21,6 +21,10 @@ Mỗi bước có `do` là một trong:
   trạng thái POSE LINK của từng `PoseSender`, và nội dung `pose_sessions/<id>/` (chỉ khi có
   `--data-root`).
 
+Trong `expect`, `post.fields` và `post.body_text`, `$A`, `$B`... là camera_session_id thật của
+phiên đó. Mặc định bộ giả lập thêm hậu tố ngẫu nhiên vào mọi id (`--fixed-ids` để tắt) nên có
+thể chạy lại, hoặc chạy nhiều kịch bản liền nhau, mà không phải khởi động lại Pi.
+
 Số đo độ trễ là thời gian một lần POST (gửi → nhận phản hồi), không phải một chiều.
 """
 
@@ -147,6 +151,31 @@ def _validate(scenario: object) -> dict:
     return scenario
 
 
+def _resolve(value, session_ids: dict[str, str]):
+    """Thay `$A`, `$B`... bằng camera_session_id thật trong mọi chuỗi của bước."""
+    if isinstance(value, str):
+        for name in sorted(session_ids, key=len, reverse=True):
+            value = value.replace(f"${name}", session_ids[name])
+        return value
+    if isinstance(value, dict):
+        return {key: _resolve(item, session_ids) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve(item, session_ids) for item in value]
+    return value
+
+
+def with_unique_session_ids(scenario: dict) -> dict:
+    """Bản sao kịch bản với mọi camera_session_id thêm hậu tố ngẫu nhiên.
+
+    Pi nhớ phiên đã `ENDED` hoặc bị thay, nên chạy lại cùng id sẽ bị 409; hậu tố tránh
+    việc phải khởi động lại Pi giữa hai lần chạy."""
+    sessions = scenario.get("sessions")
+    if not isinstance(sessions, dict):
+        return scenario
+    suffix = uuid.uuid4().hex[:6]
+    return {**scenario, "sessions": {name: f"{sid}-{suffix}" for name, sid in sessions.items()}}
+
+
 def _lookup(data: object, dotted: str):
     for part in dotted.split("."):
         if not isinstance(data, dict) or part not in data:
@@ -204,6 +233,7 @@ class _Run:
         try:
             for index, step in enumerate(steps):
                 do = step["do"]
+                step = _resolve(step, self.session_ids)
                 try:
                     ok, detail, skipped = getattr(self, f"_do_{do}")(step)
                 except PiError as exc:
@@ -393,6 +423,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-root", type=Path, default=None,
                         help="gốc dữ liệu ArUco của Pi, nếu đọc được từ máy này")
     parser.add_argument("--report", type=Path, default=None, help="ghi báo cáo JSON ra file")
+    parser.add_argument("--fixed-ids", action="store_true",
+                        help="giữ nguyên camera_session_id trong kịch bản; mặc định thêm hậu tố "
+                             "ngẫu nhiên để chạy lại không đụng phiên cũ của Pi")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):   # console cp1252 trên Windows không in được tiếng Việt
         reconfigure = getattr(stream, "reconfigure", None)
@@ -414,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     reports = []
     try:
         for scenario in scenarios:
+            if not args.fixed_ids:
+                scenario = with_unique_session_ids(scenario)
             report = run_scenario(scenario, environment)
             reports.append(report)
             _print_report(report)

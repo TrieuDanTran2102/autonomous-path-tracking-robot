@@ -294,7 +294,7 @@ def tiny_scenario(path: Path) -> Path:
          "motion": {"type": "circle", "cx_m": 1.0, "cy_m": 1.0, "radius_m": 0.4,
                     "speed_mps": 0.2}},
         {"do": "expect", "pose": {"state": "ACTIVE", "usable": True,
-                                  "camera_session_id": "sim-cli", "latest.seq": 5}},
+                                  "camera_session_id": "$A", "latest.seq": 5}},
     ]}), encoding="utf-8")
     return path
 
@@ -309,6 +309,47 @@ def test_cli_runs_a_scenario_and_writes_the_report(pi, tmp_path, capsys):
     assert "tiny" in output and "PASS" in output and "median" in output
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["ok"] is True and report["scenarios"][0]["latency"]["count"] == 5
+
+
+def test_the_same_scenario_can_be_run_twice_against_the_same_pi(pi, tmp_path):
+    scenario = tiny_scenario(tmp_path / "tiny.json")
+    argv = ["--scenario", str(scenario), "--host", "127.0.0.1", "--port", str(pi.port),
+            "--token", TOKEN]
+    assert main(argv) == 0      # the run ends its session, which the Pi remembers as ENDED
+    assert main(argv) == 0      # fresh ids, so it does not collide with the first run
+
+
+def test_several_scenarios_in_one_command_do_not_share_session_ids(pi, tmp_path):
+    first, second = tiny_scenario(tmp_path / "one.json"), tiny_scenario(tmp_path / "two.json")
+    code = main(["--scenario", str(first), "--scenario", str(second), "--host", "127.0.0.1",
+                 "--port", str(pi.port), "--token", TOKEN])
+    assert code == 0
+
+
+def test_fixed_ids_keep_the_ids_written_in_the_scenario(pi, tmp_path):
+    scenario = tiny_scenario(tmp_path / "tiny.json")
+    argv = ["--scenario", str(scenario), "--host", "127.0.0.1", "--port", str(pi.port),
+            "--token", TOKEN, "--fixed-ids"]
+    assert main(argv) == 0
+    assert pi.intake.snapshot()["camera_session_id"] == "sim-cli"
+    assert main(argv) == 1      # sim-cli is ENDED on the Pi now
+
+
+def test_session_placeholders_stand_for_the_ids_in_expectations_and_raw_bodies(pi):
+    scenario = {"name": "placeholders", "sessions": {"A": "sim-a", "B": "sim-b"}, "steps": [
+        {"do": "open", "session": "A"},
+        {"do": "send", "session": "A", "count": 2, "rate_hz": 30},
+        {"do": "open", "session": "B"},
+        {"do": "send", "session": "B", "count": 1, "rate_hz": 30},
+        {"do": "post", "session": "B", "expect": {"ok": True}, "seq": "last+1",
+         "body_text": json.dumps({
+             "schema_version": 1, "camera_session_id": "$B", "seq": 2,
+             "capture_time_ms": 1, "status": "MARKER_MISSING", "pose": None, "quality": 0.0})},
+        {"do": "expect", "pose": {"camera_session_id": "$B", "latest.status": "MARKER_MISSING"},
+         "files": [{"session": "A", "end_reason": "SUPERSEDED"}]},
+    ]}
+    report = run_scenario(scenario, pi.environment())
+    assert report.ok, describe(report)
 
 
 def test_cli_exits_non_zero_when_an_expectation_fails(pi, tmp_path, capsys):

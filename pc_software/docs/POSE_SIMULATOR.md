@@ -18,6 +18,9 @@ cd pc_software
 | `--token` | Mặc định lấy từ biến môi trường `PI_API_TOKEN`. |
 | `--data-root DIR` | Gốc dữ liệu ArUco của Pi nếu đọc được từ máy chạy lệnh (ví dụ chạy trên chính Pi). Có thì phần `files` của kịch bản được kiểm; không có thì phần đó được bỏ qua và ghi chú trong báo cáo. |
 | `--report FILE` | Ghi báo cáo JSON. |
+| `--fixed-ids` | Giữ nguyên `camera_session_id` ghi trong kịch bản (`sim-a`, `sim-b`). Mặc định bộ giả lập thêm hậu tố ngẫu nhiên (`sim-a-3f2a1c`) vào mọi id mỗi lần chạy, vì Pi nhớ phiên đã `ENDED` hoặc bị thay: chạy lại cùng id sẽ bị 409. Với hậu tố, chạy lại hay chạy nhiều kịch bản trong một lệnh không cần khởi động lại Pi. |
+
+Trong `expect`, `fields` và `body_text` của kịch bản, `$A`, `$B`... là `camera_session_id` thật của phiên đó, nên kịch bản không phụ thuộc vào hậu tố.
 
 Mã thoát: `0` mọi kịch bản qua, `1` có bước sai, `2` kịch bản hoặc tham số sai.
 

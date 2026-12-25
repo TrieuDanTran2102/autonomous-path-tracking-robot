@@ -39,7 +39,7 @@
     {
       "do": "expect",
       "pose": {
-        "camera_session_id": "sim-b",
+        "camera_session_id": "$B",
         "camera_session_epoch": 2,
         "usable": true
       }
@@ -67,7 +67,7 @@
         "B": "SENDING"
       },
       "pose": {
-        "camera_session_id": "sim-b",
+        "camera_session_id": "$B",
         "camera_session_epoch": 2,
         "latest.seq": 5
       },

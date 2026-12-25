@@ -47,7 +47,7 @@
       "pose": {
         "state": "ACTIVE",
         "usable": true,
-        "camera_session_id": "sim-a",
+        "camera_session_id": "$A",
         "camera_session_epoch": 1,
         "latest.seq": 8
       },
