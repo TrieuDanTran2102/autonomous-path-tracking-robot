@@ -26,9 +26,6 @@ from autonomous_robot_pc.models import (
 
 COMMANDS_ROUTE = "/v1/commands"
 MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
-CAMERA_FRAME_ROUTE = "/v1/camera/frame"
-ARUCO_OBSERVATIONS_ROUTE = "/v1/camera/aruco"
-CAPTURE_ROUTE = "/v1/camera/captures"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
 # Pi error code -> PiError.kind on the pose routes only; other routes keep `bad_request`.
@@ -42,9 +39,6 @@ POSE_ERROR_KINDS = {
     "non_finite": "pose_rejected",
     "too_large": "pose_rejected",
 }
-MAX_CAMERA_JPEG_BYTES = 8_000_000
-MAX_CAPTURE_PNG_BYTES = 32_000_000
-MAX_ARUCO_AGE_MS = 1500
 ROBOT_COMMANDS = ("ARM", "START", "STOP")
 DEMO_PI_TOKEN = "abc123"
 
@@ -81,38 +75,6 @@ class PiReply:
 @dataclass(frozen=True)
 class MotorTelemetryReply(PiReply):
     reading: MotorTelemetryReading | None = None
-
-
-@dataclass(frozen=True)
-class CameraFrameReply:
-    frame_id: int
-    age_ms: int
-    capture_time_ms: int
-    jpeg: bytes
-
-
-@dataclass(frozen=True)
-class CapturedImageReply:
-    png: bytes
-    latency_ms: float
-
-
-@dataclass(frozen=True)
-class ArucoObservation:
-    marker_id: int
-    corners_px: tuple[tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class ArucoObservationReply:
-    status: str
-    camera_session_id: str
-    frame_id: int | None
-    capture_time_ms: int | None
-    age_ms: int | None
-    frame_width_px: int | None
-    frame_height_px: int | None
-    observations: tuple[ArucoObservation, ...]
 
 
 def _finite_number(value: object) -> float | None:
@@ -308,171 +270,6 @@ class PiHttpClient:
     def read_pose(self) -> PiReply:
         """GET /v1/pose: trạng thái phiên và mẫu mới nhất Pi đang giữ."""
         return self._call("GET", POSE_ROUTE)
-
-    def capture_image(self, payload: dict) -> PiReply:
-        reply = self._call("POST", CAPTURE_ROUTE, json=payload,
-                           timeout=(CONNECT_TIMEOUT_S, 5.0))
-        data = reply.data
-        if (data.get("session_id") != payload.get("session_id")
-                or data.get("capture_id") != payload.get("capture_id")
-                or data.get("mode") != payload.get("mode")
-                or type(data.get("frame_id")) is not int
-                or type(data.get("capture_time_ms")) is not int):
-            raise PiError("bad_response", "Invalid capture record")
-        return reply
-
-    def read_captured_image(self, session_id: str, capture_id: str) -> CapturedImageReply:
-        started = time.perf_counter()
-        try:
-            request = self._session.request if self._request is None else self._request
-            response = request(
-                "GET", f"{self._base}{CAPTURE_ROUTE}/{session_id}/{capture_id}/image",
-                headers=self._headers, timeout=(CONNECT_TIMEOUT_S, 5.0),
-                allow_redirects=False, stream=True,
-            )
-        except requests.Timeout as exc:
-            raise PiError("timeout", "Saved image request timed out") from exc
-        except requests.RequestException as exc:
-            raise PiError("unreachable", "Saved image request failed") from exc
-        try:
-            if response.status_code == 401:
-                raise PiError("unauthorized", "HTTP 401")
-            if response.status_code != 200:
-                raise PiError("bad_response", f"HTTP {response.status_code}")
-            if response.headers.get("Content-Type", "").split(";", 1)[0] != "image/png":
-                raise PiError("bad_response", "Saved image response is not PNG")
-            try:
-                expected_length = int(response.headers.get("Content-Length", "0"))
-            except ValueError as exc:
-                raise PiError("bad_response", "Invalid saved image length") from exc
-            if expected_length > MAX_CAPTURE_PNG_BYTES:
-                raise PiError("bad_response", "Saved image too large")
-            chunks = []
-            size = 0
-            for chunk in response.iter_content(chunk_size=65536):
-                size += len(chunk)
-                if size > MAX_CAPTURE_PNG_BYTES:
-                    raise PiError("bad_response", "Saved image too large")
-                chunks.append(chunk)
-            png = b"".join(chunks)
-            if not png or expected_length and expected_length != len(png):
-                raise PiError("bad_response", "Incomplete saved image")
-            return CapturedImageReply(png, (time.perf_counter() - started) * 1000)
-        except requests.RequestException as exc:
-            raise PiError("unreachable", "Saved image download failed") from exc
-        finally:
-            response.close()
-
-    def read_camera_frame(self) -> CameraFrameReply | None:
-        """Fetch one bounded JPEG; 204 means the Pi has no fresh frame."""
-        try:
-            request = self._session.request if self._request is None else self._request
-            response = request(
-                "GET", self._base + CAMERA_FRAME_ROUTE, headers=self._headers,
-                timeout=(0.35, 0.65), allow_redirects=False, stream=True,
-            )
-        except requests.Timeout as exc:
-            raise PiError("timeout", "Camera frame request timed out") from exc
-        except requests.RequestException as exc:
-            raise PiError("unreachable", "Camera frame request failed") from exc
-        try:
-            if response.status_code == 401:
-                raise PiError("unauthorized", "HTTP 401")
-            if response.status_code == 204:
-                return None
-            if response.status_code != 200:
-                raise PiError("bad_response", f"HTTP {response.status_code}")
-            if response.headers.get("Content-Type", "").split(";", 1)[0] != "image/jpeg":
-                raise PiError("bad_response", "Camera response is not JPEG")
-            try:
-                frame_id = int(response.headers["X-Frame-Id"])
-                age_ms = int(response.headers["X-Frame-Age-Ms"])
-                capture_time_ms = int(response.headers["X-Capture-Time-Ms"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise PiError("bad_response", "Invalid camera frame headers") from exc
-            if frame_id < 1 or age_ms < 0 or capture_time_ms < 0:
-                raise PiError("bad_response", "Invalid camera frame metadata")
-            try:
-                length = int(response.headers.get("Content-Length", "0"))
-            except ValueError as exc:
-                raise PiError("bad_response", "Invalid camera frame length") from exc
-            if length > MAX_CAMERA_JPEG_BYTES:
-                raise PiError("bad_response", "Camera frame too large")
-            chunks = []
-            size = 0
-            for chunk in response.iter_content(chunk_size=65536):
-                size += len(chunk)
-                if size > MAX_CAMERA_JPEG_BYTES:
-                    raise PiError("bad_response", "Camera frame too large")
-                chunks.append(chunk)
-            jpeg = b"".join(chunks)
-            if not jpeg or (length and length != len(jpeg)):
-                raise PiError("bad_response", "Incomplete camera frame")
-            return CameraFrameReply(frame_id, age_ms, capture_time_ms, jpeg)
-        except requests.RequestException as exc:
-            raise PiError("unreachable", "Camera frame download failed") from exc
-        finally:
-            response.close()
-
-    def read_aruco_observations(self) -> ArucoObservationReply:
-        """Read Pi's latest completed marker observations, never robot pose."""
-        reply = self._call("GET", ARUCO_OBSERVATIONS_ROUTE, timeout=(0.35, 0.65))
-        data = reply.data
-        status = data.get("status")
-        session_id = data.get("camera_session_id")
-        frame_id = data.get("frame_id")
-        capture_time_ms = data.get("capture_time_ms")
-        age_ms = data.get("age_ms")
-        width = data.get("frame_width_px")
-        height = data.get("frame_height_px")
-        raw_observations = data.get("observations")
-        if (not isinstance(status, str) or status not in {
-                "DETECTED", "NO_MARKER", "WAITING_FOR_SCAN", "NO_FRESH_FRAME", "SCAN_ERROR"
-            }
-                or not isinstance(session_id, str) or not session_id
-                or data.get("dictionary") != "DICT_4X4_50"
-                or type(frame_id) not in (int, type(None))
-                or frame_id is not None and frame_id < 1
-                or type(capture_time_ms) not in (int, type(None))
-                or capture_time_ms is not None and capture_time_ms < 0
-                or type(age_ms) not in (int, type(None))
-                or age_ms is not None and age_ms < 0
-                or type(width) not in (int, type(None))
-                or width is not None and width < 1
-                or type(height) not in (int, type(None))
-                or height is not None and height < 1
-                or not isinstance(raw_observations, list)):
-            raise PiError("bad_response", "Invalid ArUco metadata")
-        observations = []
-        for item in raw_observations:
-            if not isinstance(item, dict) or type(item.get("id")) is not int or not 0 <= item["id"] < 50:
-                raise PiError("bad_response", "Invalid ArUco ID")
-            corners = item.get("corners_px")
-            if not isinstance(corners, list) or len(corners) != 4:
-                raise PiError("bad_response", "Invalid ArUco corners")
-            points = []
-            for corner in corners:
-                if not isinstance(corner, list) or len(corner) != 2:
-                    raise PiError("bad_response", "Invalid ArUco corner")
-                x, y = (_finite_number(value) for value in corner)
-                if x is None or y is None:
-                    raise PiError("bad_response", "Invalid ArUco corner coordinate")
-                points.append((x, y))
-            observations.append(ArucoObservation(item["id"], tuple(points)))
-        if (status == "DETECTED" and not observations or status != "DETECTED" and observations
-                or status in ("DETECTED", "NO_MARKER") and (
-                    frame_id is None or capture_time_ms is None or age_ms is None
-                    or width is None or height is None
-                )):
-            raise PiError("bad_response", "Inconsistent ArUco observation status")
-        effective_age_ms = None if age_ms is None else age_ms + math.ceil(reply.latency_ms)
-        if effective_age_ms is not None and effective_age_ms >= MAX_ARUCO_AGE_MS:
-            status = "NO_FRESH_FRAME"
-            observations = []
-        return ArucoObservationReply(
-            status, session_id, frame_id, capture_time_ms,
-            effective_age_ms, width, height, tuple(observations),
-        )
 
     def send_mission(self, waypoints: list[Waypoint]) -> PiReply:
         body = json.dumps(

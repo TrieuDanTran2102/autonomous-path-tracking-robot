@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -182,24 +180,12 @@ def test_the_dashboard_has_no_pi_camera_entry_points_or_labels(window):
     assert "pi camera" not in joined and "camera link" not in joined and "aruco" not in joined
 
 
-def test_starting_the_dashboard_does_not_load_the_frozen_pi_camera_modules():
-    code = (
-        "import sys; import autonomous_robot_pc.gui, autonomous_robot_pc.main; "
-        "bad = [m for m in ('autonomous_robot_pc.camera.pi_camera', 'autonomous_robot_pc.camera.pi_aruco', "
-        "'autonomous_robot_pc.capture_main', 'autonomous_robot_pc.capture_window') if m in sys.modules]; "
-        "print(bad); sys.exit(1 if bad else 0)"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                            env={**__import__("os").environ, "PYTHONPATH": str(SRC),
-                                 "QT_QPA_PLATFORM": "offscreen"})
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_the_frozen_modules_are_still_in_the_source_tree():
+def test_the_pi_camera_modules_are_gone():
     base = SRC / "autonomous_robot_pc"
     for name in ("camera/pi_camera.py", "camera/pi_aruco.py", "capture_main.py", "capture_window.py"):
-        assert (base / name).is_file(), name
-    assert hasattr(PiHttpClient, "read_camera_frame") and hasattr(PiHttpClient, "capture_image")
+        assert not (base / name).exists(), name
+    for name in ("read_camera_frame", "read_aruco_observations", "capture_image", "read_captured_image"):
+        assert not hasattr(PiHttpClient, name), name
 
 
 class DemoFrames(FakeCapture):

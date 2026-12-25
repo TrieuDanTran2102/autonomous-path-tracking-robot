@@ -23,7 +23,6 @@ dev = [
 
 [project.scripts]
 autonomous-robot-pc = "autonomous_robot_pc.main:main"
-autonomous-robot-capture = "autonomous_robot_pc.capture_main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
