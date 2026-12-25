@@ -1,0 +1,15 @@
+# 06: Đồng bộ tài liệu với hướng mới
+
+**What to build:** Các tài liệu dẫn đường cho agent và người đọc phản ánh đúng hướng camera trên cao nối PC, để không ai theo sơ đồ hay README cũ mà hiểu nhầm camera vẫn gắn trên Pi.
+
+**Blocked by:** 05 — Chuyển hẳn sang đường pose mới.
+
+**Status:** ready-for-agent
+
+- [ ] `SOURCE_MAP.md`: sửa bảng "Chọn file theo task" (ảnh và ArUco từ Pi, công cụ thu ảnh, pose PC, HTTP/camera Pi, thêm dòng cho pose intake trên Pi, camera cục bộ và bộ giả lập trên PC), phần "Ranh giới cần giữ đúng" (camera Pi tắt mặc định, đóng băng; Pi nhận pose thay vì ảnh) và ghi commit ghim mới chỉ khi dẫn chứng đã được xác minh trên commit đó.
+- [ ] Cập nhật JSON và HTML Archify trong `documents/diagrams/source_map/` cho các vùng bị ảnh hưởng: tổng quan, PC, Pi, giao tiếp, và sơ đồ thu ảnh (đánh dấu là hoãn). Chỉ vẽ mũi tên có dẫn chứng trong mã đã commit; không gắn dẫn chứng của `HEAD` cho mã chưa commit.
+- [ ] `config/README.md` bỏ câu "Camera USB được mở trên Pi" và mô tả đúng nguồn ảnh mới; `config/camera.yaml` ghi chú `pi_homography_file` và hiệu chuẩn thuộc camera trên cao; `config/safety.yaml` có `pose_timeout_ms` và `pose_session_expiry_ms` kèm ghi chú "chưa đo".
+- [ ] Đánh dấu stage0 và stage1 là **hoãn** ở đầu `.scratch/aruco-stage0-dashboard/spec.md`, `.scratch/aruco-stage1/spec.md` và `ARUCO_STAGE1_WORKFLOW.md`, kèm liên kết tới [decisions.md](decisions.md) và bốn điều kiện mở lại. Không sửa nội dung ticket cũ.
+- [ ] Dòng `POST /v1/mission/pose` trong `docs/feature-path-tracking/deferred-work.md` được ghi là bị thay bằng `POST /v1/pose`; thêm con trỏ tới `.scratch/overhead-camera-pc/deferred-work.md`.
+- [ ] README của `pc_software` và của Pi Workspace nói đúng cách chạy dashboard với camera cục bộ, cờ `PI_CAMERA_ENABLED`, và lệnh bộ giả lập thật đã có sau ticket 03. Không ghi lệnh chưa tồn tại.
+- [ ] Đối chiếu bốn điều kiện mở lại stage0/stage1 trong `decisions.md` với kết quả thật của ticket 01–05 và ghi lại điều kiện nào đã đạt bằng test tự động, điều kiện nào còn chờ kiểm tra bằng phần cứng.

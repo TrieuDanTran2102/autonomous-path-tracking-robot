@@ -42,7 +42,10 @@ Chuỗi vị trí xe đã đi qua trong một mission, phân biệt với **Đư
 Mẫu mã hình vuông có ID thuộc một từ điển ArUco; có thể nhận diện trong ảnh khi chưa biết vị trí của nó trên **Bản đồ điều hướng**.
 
 **Mốc ArUco**:
-**Marker ArUco** cố định có vị trí và hướng đã biết trên **Bản đồ điều hướng**, dùng làm mốc quan sát để xác định **Pose xe**.
+**Marker ArUco** cố định trên sân, có vị trí và hướng đã biết trên **Bản đồ điều hướng**, dùng làm chuẩn tham chiếu để quy vị trí trong ảnh về **Bản đồ điều hướng**.
+
+**Marker xe**:
+**Marker ArUco** gắn trên xe; vị trí và hướng của nó trong ảnh được dùng để suy ra **Pose xe**. Phân biệt với **Mốc ArUco**, cố định trên sân.
 
 **Quan sát marker ArUco**:
 Kết quả nhận dạng một **Marker ArUco** trong một ảnh camera, gồm ID và vị trí bốn góc của marker trên ảnh. Quan sát này chưa phải **Pose xe**.
@@ -53,3 +56,9 @@ Kết quả suy ra **Pose xe** từ một hoặc nhiều **Quan sát marker ArUc
 
 **Pose xe**:
 Vị trí tâm hình chiếu thân xe trên mặt sàn và hướng đầu xe trong hệ tọa độ của **Bản đồ điều hướng** tại một thời điểm.
+
+**Phiên camera**:
+Khoảng thời gian một lần camera trên PC được mở, từ lúc mở đến lúc đóng hoặc PC dừng. Mỗi lần mở camera tạo một phiên mới, có mã định danh `camera_session_id`, và mọi **Pose xe** trong phiên được lưu theo mã này. Khác với **Mission**: một Mission có thể gặp nhiều phiên camera, và phiên camera mới không tự có nghĩa là Mission mới.
+
+**Tuổi pose**:
+Thời gian từ lúc Pi nhận **Pose xe** mới nhất, tính theo đồng hồ của Pi. Dùng để biết **Pose xe** còn đủ mới hay không, không so trực tiếp với đồng hồ của PC.
