@@ -98,6 +98,9 @@ service chính chỉ áp dụng khi bạn chủ động đặt chúng.
 
 ### Thu ảnh phục vụ ArUco giai đoạn 1
 
+Xem [quy trình ticket 01–04](../../../.scratch/aruco-stage1/ARUCO_STAGE1_WORKFLOW.md) để biết đầu vào, đầu ra
+và việc cần kiểm tra sau từng bước.
+
 Ứng dụng `autonomous-robot-capture` trên PC dùng cùng PiService và camera với
 preview/dashboard hiện có; không cần chạy chương trình camera thứ hai trên Pi.
 `GET /v1/status` bổ sung `camera_session_id`, kích thước frame và chế độ camera

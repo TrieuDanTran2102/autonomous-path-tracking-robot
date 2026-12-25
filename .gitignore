@@ -83,4 +83,5 @@ config/secrets*.yaml
 /AGENTS.md
 /GLOSSARY.md
 /docs/*
+!/docs/AGENT_CONTEXT.md
 .scratch
