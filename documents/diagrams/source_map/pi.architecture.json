@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
     }
   },
   "layout": {
@@ -23,8 +23,8 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/main.py",
-          "line": 24,
-          "end_line": 34
+          "line": 25,
+          "end_line": 40
         }
       ]
     },
@@ -36,8 +36,8 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 236,
-          "end_line": 257
+          "line": 227,
+          "end_line": 304
         }
       ]
     },
@@ -49,34 +49,39 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 163,
-          "end_line": 193
+          "line": 156,
+          "end_line": 198
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 30,
+          "end_line": 143
         }
       ]
     },
     {
-      "id": "camera",
+      "id": "pose",
       "type": "backend",
-      "label": "CameraFeed",
-      "sublabel": "USB camera → JPEG",
+      "label": "PoseIntake",
+      "sublabel": "Kiểm tra mẫu, phiên camera, tuổi pose",
       "sources": [
         {
-          "path": "RaspberryPi/Workspace/robot_pi/camera/camera_service.py",
-          "line": 80,
-          "end_line": 102
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_intake.py",
+          "line": 116,
+          "end_line": 280
         }
       ]
     },
     {
-      "id": "aruco",
-      "type": "backend",
-      "label": "ArucoObservationFeed",
-      "sublabel": "ID từ frame",
+      "id": "store",
+      "type": "database",
+      "label": "PoseStore",
+      "sublabel": "pose_sessions/<phiên>/pose.jsonl",
       "sources": [
         {
-          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 119,
-          "end_line": 149
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_store.py",
+          "line": 34,
+          "end_line": 239
         }
       ]
     },
@@ -129,7 +134,7 @@
         {
           "path": "RaspberryPi/Workspace/main.py",
           "line": 28,
-          "end_line": 34
+          "end_line": 40
         }
       ],
       "variant": "emphasis"
@@ -141,32 +146,20 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 249,
-          "end_line": 257
+          "line": 291,
+          "end_line": 304
         }
       ]
     },
     {
       "from": "service",
-      "to": "camera",
-      "label": "Mở camera",
+      "to": "pose",
+      "label": "Khởi động trước HTTP",
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 108,
-          "end_line": 129
-        }
-      ]
-    },
-    {
-      "from": "camera",
-      "to": "aruco",
-      "label": "Frame để quét",
-      "citations": [
-        {
-          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 119,
-          "end_line": 129
+          "line": 109,
+          "end_line": 133
         }
       ]
     },
@@ -177,32 +170,38 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 84,
-          "end_line": 104
+          "line": 85,
+          "end_line": 106
         }
       ]
     },
     {
       "from": "http",
-      "to": "camera",
-      "label": "GET JPEG",
+      "to": "pose",
+      "label": "POST /v1/pose, /v1/pose/end; GET /v1/pose",
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 69,
-          "end_line": 88
+          "line": 145,
+          "end_line": 164
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 173,
+          "end_line": 173
         }
-      ]
+      ],
+      "variant": "emphasis"
     },
     {
-      "from": "http",
-      "to": "aruco",
-      "label": "GET ArUco",
+      "from": "pose",
+      "to": "store",
+      "label": "Ghi từng mẫu theo phiên",
       "citations": [
         {
-          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 89,
-          "end_line": 92
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 122,
+          "end_line": 125
         }
       ]
     },
@@ -213,8 +212,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 136,
-          "end_line": 155
+          "line": 166,
+          "end_line": 175
         }
       ]
     },
@@ -225,8 +224,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 36,
-          "end_line": 49
+          "line": 37,
+          "end_line": 50
         }
       ],
       "variant": "emphasis"
@@ -239,7 +238,7 @@
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
           "line": 188,
-          "end_line": 229
+          "end_line": 188
         }
       ]
     }
@@ -247,8 +246,9 @@
   "cards": [
     {
       "dot": "amber",
-      "title": "Ranh giới lệnh",
+      "title": "Ranh giới",
       "items": [
+        "Pi không còn camera; chỉ nhận Pose xe từ PC. Danh sách route: RaspberryPi/Workspace/docs/ENDPOINTS.md.",
         "Mission đã lưu chưa tự chạy trên STM32.",
         "ARM và START trả lỗi; STOP có đường yêu cầu qua UART."
       ]

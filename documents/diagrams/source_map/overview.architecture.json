@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
     }
   },
   "layout": {
@@ -16,15 +16,51 @@
   },
   "components": [
     {
+      "id": "usb_cam",
+      "type": "external",
+      "label": "Camera USB trên cao",
+      "sublabel": "Nối thẳng PC",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/local_camera.py",
+          "line": 84,
+          "end_line": 86
+        }
+      ]
+    },
+    {
+      "id": "pc_cam",
+      "type": "backend",
+      "label": "Camera và pose PC",
+      "sublabel": "Tìm marker, tính Pose xe",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/local_camera.py",
+          "line": 89,
+          "end_line": 176
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pose_processor.py",
+          "line": 46,
+          "end_line": 116
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pose_stream.py",
+          "line": 69,
+          "end_line": 139
+        }
+      ]
+    },
+    {
       "id": "pc_ui",
       "type": "frontend",
       "label": "PC dashboard",
-      "sublabel": "GUI và waypoint",
+      "sublabel": "GUI, waypoint, POSE LINK",
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 213,
-          "end_line": 274
+          "line": 156,
+          "end_line": 277
         }
       ],
       "href": "pc.architecture.html"
@@ -37,8 +73,8 @@
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
-          "line": 116,
-          "end_line": 160
+          "line": 112,
+          "end_line": 223
         }
       ],
       "href": "interfaces.architecture.html"
@@ -47,26 +83,31 @@
       "id": "pi_http",
       "type": "backend",
       "label": "Pi HTTP API",
-      "sublabel": "Camera, mission, lệnh",
+      "sublabel": "Pose, mission, lệnh",
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 58,
-          "end_line": 117
+          "line": 30,
+          "end_line": 143
         }
       ],
       "href": "pi.architecture.html"
     },
     {
-      "id": "pi_camera",
+      "id": "pi_pose",
       "type": "backend",
-      "label": "Pi camera",
-      "sublabel": "JPEG và ArUco",
+      "label": "Pose intake",
+      "sublabel": "Kiểm tra, phiên camera, lưu",
       "sources": [
         {
-          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 108,
-          "end_line": 150
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_intake.py",
+          "line": 116,
+          "end_line": 280
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_store.py",
+          "line": 34,
+          "end_line": 239
         }
       ]
     },
@@ -152,17 +193,68 @@
   ],
   "connections": [
     {
+      "from": "usb_cam",
+      "to": "pc_cam",
+      "label": "Khung ảnh",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/local_camera.py",
+          "line": 84,
+          "end_line": 86
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/local_camera.py",
+          "line": 157,
+          "end_line": 176
+        }
+      ]
+    },
+    {
+      "from": "pc_cam",
+      "to": "pc_ui",
+      "label": "Kết quả để hiển thị",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1239,
+          "end_line": 1275
+        }
+      ]
+    },
+    {
+      "from": "pc_cam",
+      "to": "pc_http",
+      "label": "Pose xe, không gửi ảnh",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1054,
+          "end_line": 1055
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/pose_sender.py",
+          "line": 207,
+          "end_line": 231
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
       "from": "pc_ui",
       "to": "pc_http",
       "label": "Yêu cầu và telemetry",
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 271,
-          "end_line": 293
+          "line": 227,
+          "end_line": 247
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/connection_service.py",
+          "line": 30,
+          "end_line": 43
         }
-      ],
-      "variant": "emphasis"
+      ]
     },
     {
       "from": "pc_http",
@@ -171,21 +263,21 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
-          "line": 160,
-          "end_line": 190
+          "line": 156,
+          "end_line": 223
         }
       ],
       "variant": "security"
     },
     {
       "from": "pi_http",
-      "to": "pi_camera",
-      "label": "Đọc ảnh và ArUco",
+      "to": "pi_pose",
+      "label": "POST /v1/pose",
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 69,
-          "end_line": 92
+          "line": 145,
+          "end_line": 164
         }
       ]
     },
@@ -196,8 +288,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 147,
-          "end_line": 155
+          "line": 166,
+          "end_line": 175
         }
       ]
     },
@@ -208,8 +300,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 36,
-          "end_line": 49
+          "line": 37,
+          "end_line": 50
         }
       ]
     },
@@ -221,7 +313,7 @@
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
           "line": 188,
-          "end_line": 211
+          "end_line": 188
         }
       ],
       "variant": "emphasis"
@@ -234,7 +326,7 @@
         {
           "path": "stm32_cube_test/App/Src/uart_protocol.c",
           "line": 165,
-          "end_line": 186
+          "end_line": 165
         }
       ]
     },
@@ -246,7 +338,7 @@
         {
           "path": "stm32_cube_test/App/Src/motor_cmd.c",
           "line": 84,
-          "end_line": 125
+          "end_line": 84
         }
       ],
       "variant": "emphasis"
@@ -259,7 +351,7 @@
         {
           "path": "stm32_cube_test/App/Src/motor_cmd.c",
           "line": 120,
-          "end_line": 125
+          "end_line": 120
         }
       ]
     },
@@ -271,7 +363,7 @@
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
           "line": 213,
-          "end_line": 229
+          "end_line": 213
         }
       ]
     },
@@ -282,8 +374,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 172,
-          "end_line": 188
+          "line": 165,
+          "end_line": 184
         }
       ]
     }
@@ -293,6 +385,8 @@
       "dot": "amber",
       "title": "Giới hạn hiện tại",
       "items": [
+        "Camera nối với PC; Pi không còn camera hay route ảnh và chỉ nhận Pose xe.",
+        "Pose chưa được kiểm với Pi, camera và sân thật; cần hiệu chuẩn sân để có tọa độ mét.",
         "ARM và START mission chưa có backend trong Pi Workspace.",
         "ACK không chứng minh bánh xe đã dừng trên phần cứng thật."
       ]

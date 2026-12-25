@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
     }
   },
   "layout": {
@@ -36,8 +36,57 @@
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 213,
-          "end_line": 313
+          "line": 156,
+          "end_line": 277
+        }
+      ]
+    },
+    {
+      "id": "camera",
+      "type": "backend",
+      "label": "LocalCameraWorker",
+      "sublabel": "Camera USB; phiên camera mới mỗi lần mở",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/local_camera.py",
+          "line": 89,
+          "end_line": 176
+        }
+      ]
+    },
+    {
+      "id": "proc",
+      "type": "backend",
+      "label": "PoseProcessor",
+      "sublabel": "Luồng riêng: marker → Pose xe",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pose_processor.py",
+          "line": 46,
+          "end_line": 116
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pose_stream.py",
+          "line": 69,
+          "end_line": 139
+        }
+      ]
+    },
+    {
+      "id": "uplink",
+      "type": "backend",
+      "label": "PoseUplink + PoseSender",
+      "sublabel": "Một bộ gửi mỗi phiên; không chặn GUI",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/pose_uplink.py",
+          "line": 34,
+          "end_line": 125
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/pose_sender.py",
+          "line": 53,
+          "end_line": 231
         }
       ]
     },
@@ -49,8 +98,8 @@
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/connection_service.py",
-          "line": 14,
-          "end_line": 42
+          "line": 45,
+          "end_line": 82
         }
       ]
     },
@@ -62,34 +111,8 @@
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
-          "line": 116,
-          "end_line": 190
-        }
-      ]
-    },
-    {
-      "id": "frame",
-      "type": "backend",
-      "label": "PiCameraWorker",
-      "sublabel": "Nhận JPEG",
-      "sources": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/camera/pi_camera.py",
-          "line": 16,
-          "end_line": 55
-        }
-      ]
-    },
-    {
-      "id": "aruco",
-      "type": "backend",
-      "label": "PiArucoWorker",
-      "sublabel": "Lấy ID ArUco",
-      "sources": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/camera/pi_aruco.py",
-          "line": 14,
-          "end_line": 49
+          "line": 112,
+          "end_line": 223
         }
       ]
     },
@@ -102,20 +125,20 @@
         {
           "path": "pc_software/src/autonomous_robot_pc/path/csv_io.py",
           "line": 11,
-          "end_line": 33
+          "end_line": 42
         }
       ]
     },
     {
       "id": "demo",
       "type": "backend",
-      "label": "Pose demo",
-      "sublabel": "Ước lượng pose tại PC",
+      "label": "DemoCamera",
+      "sublabel": "Nguồn khung giả, không cần phần cứng",
       "sources": [
         {
-          "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1123,
-          "end_line": 1149
+          "path": "pc_software/src/autonomous_robot_pc/camera/demo_camera.py",
+          "line": 15,
+          "end_line": 115
         }
       ]
     },
@@ -149,13 +172,97 @@
     },
     {
       "from": "gui",
+      "to": "camera",
+      "label": "Open CAMERA",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1039,
+          "end_line": 1072
+        }
+      ]
+    },
+    {
+      "from": "camera",
+      "to": "proc",
+      "label": "Khung mới nhất",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1046,
+          "end_line": 1055
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/camera/pose_processor.py",
+          "line": 106,
+          "end_line": 116
+        }
+      ]
+    },
+    {
+      "from": "proc",
+      "to": "gui",
+      "label": "Kết quả để hiển thị",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1239,
+          "end_line": 1275
+        }
+      ]
+    },
+    {
+      "from": "proc",
+      "to": "uplink",
+      "label": "Mẫu pose",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1054,
+          "end_line": 1055
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/pose_uplink.py",
+          "line": 117,
+          "end_line": 125
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "gui",
+      "to": "uplink",
+      "label": "IP/token, mở và đóng phiên",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 700,
+          "end_line": 713
+        }
+      ]
+    },
+    {
+      "from": "uplink",
+      "to": "client",
+      "label": "POST /v1/pose, /v1/pose/end",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/pose_sender.py",
+          "line": 207,
+          "end_line": 231
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "gui",
       "to": "conn",
       "label": "Lệnh / trạng thái",
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 271,
-          "end_line": 293
+          "line": 227,
+          "end_line": 247
         }
       ]
     },
@@ -167,56 +274,7 @@
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/connection_service.py",
           "line": 30,
-          "end_line": 42
-        }
-      ],
-      "variant": "emphasis"
-    },
-    {
-      "from": "gui",
-      "to": "frame",
-      "label": "Mở PI CAMERA",
-      "citations": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1087,
-          "end_line": 1122
-        }
-      ]
-    },
-    {
-      "from": "gui",
-      "to": "aruco",
-      "label": "Theo dõi marker",
-      "citations": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1100,
-          "end_line": 1121
-        }
-      ]
-    },
-    {
-      "from": "frame",
-      "to": "client",
-      "label": "GET frame",
-      "citations": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/camera/pi_camera.py",
-          "line": 52,
-          "end_line": 75
-        }
-      ]
-    },
-    {
-      "from": "aruco",
-      "to": "client",
-      "label": "GET ArUco",
-      "citations": [
-        {
-          "path": "pc_software/src/autonomous_robot_pc/camera/pi_aruco.py",
-          "line": 35,
-          "end_line": 49
+          "end_line": 43
         }
       ]
     },
@@ -227,33 +285,37 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1560,
-          "end_line": 1595
+          "line": 1583,
+          "end_line": 1583
+        },
+        {
+          "path": "pc_software/src/autonomous_robot_pc/gui.py",
+          "line": 1607,
+          "end_line": 1607
         }
       ]
     },
     {
       "from": "gui",
       "to": "demo",
-      "label": "Chỉ chế độ demo",
+      "label": "Start demo",
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1123,
-          "end_line": 1149
+          "line": 1078,
+          "end_line": 1090
         }
-      ],
-      "variant": "dashed"
+      ]
     },
     {
       "from": "demo",
       "to": "log",
-      "label": "Ghi pose CSV",
+      "label": "Mẫu demo",
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1361,
-          "end_line": 1380
+          "line": 1383,
+          "end_line": 1395
         }
       ]
     }
@@ -261,10 +323,10 @@
   "cards": [
     {
       "dot": "amber",
-      "title": "Hai nguồn hình ảnh",
+      "title": "Ranh giới pose",
       "items": [
-        "PI CAMERA dùng JPEG và quan sát ArUco từ Pi.",
-        "Pose xe tính trên PC chỉ thuộc luồng demo."
+        "Chỉ pose của marker xe được gửi về Pi; ảnh và các marker khác không rời PC.",
+        "Pose có tọa độ mét chỉ khi sân đã hiệu chuẩn; chưa hiệu chuẩn thì trạng thái là UNCALIBRATED."
       ]
     }
   ]

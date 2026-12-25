@@ -1,6 +1,6 @@
 # Source map
 
-Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ Archify cũ ghim tại commit `0364f4416eeafa7cbd261970652ee513d6edfc60`; sơ đồ thu ảnh ArUco ghim tại `3a4856a1f2494a67265bf6cc953e1a9c2a1e87d9`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
+Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ tổng quan, PC, Pi và giao tiếp ghim tại commit `52788c5a40a8831b218697b98f2ac25f69e9c462`, nơi mỗi dẫn chứng trong chúng đã được kiểm với mã. Sơ đồ STM32 vẫn ghim tại `0364f4416eeafa7cbd261970652ee513d6edfc60` (mã STM32 không đổi từ đó). Sơ đồ thu ảnh ArUco là **lịch sử, đã hoãn**: nó mô tả mã đã bị xóa và ghim tại `3a4856a1f2494a67265bf6cc953e1a9c2a1e87d9`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
 
 ## Bắt đầu từ đâu
 
@@ -15,7 +15,7 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | Pi | [Pi Workspace](documents/diagrams/source_map/pi.architecture.html) | `documents/diagrams/source_map/pi.architecture.json` |
 | STM32 | [STM32 Cube Test](documents/diagrams/source_map/stm32.architecture.html) | `documents/diagrams/source_map/stm32.architecture.json` |
 | Giao tiếp | [PC–Pi–STM32](documents/diagrams/source_map/interfaces.architecture.html) | `documents/diagrams/source_map/interfaces.architecture.json` |
-| Thu ảnh ArUco | [Dashboard chụp ảnh PC–Pi](documents/diagrams/source_map/capture.architecture.html) | `documents/diagrams/source_map/capture.architecture.json` |
+| Thu ảnh ArUco (**hoãn**, mã đã xóa) | [Dashboard chụp ảnh PC–Pi](documents/diagrams/source_map/capture.architecture.html) | `documents/diagrams/source_map/capture.architecture.json` |
 
 ## Chọn file theo task
 
@@ -23,6 +23,7 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | --- | --- | --- |
 | Khởi động, GUI, trạng thái PC | `pc_software/src/autonomous_robot_pc/main.py`, `gui.py` | `communication/connection_service.py`, `communication/http_client.py`, `monitoring/dashboard.py` trong cùng package |
 | Camera USB cục bộ và pose gửi Pi trên PC | `pc_software/src/autonomous_robot_pc/camera/local_camera.py`, `camera/pose_processor.py`, `communication/pose_uplink.py` | `camera/pose_stream.py`, `communication/pose_sender.py`, `communication/http_client.py`, `gui.py` |
+| Bộ giả lập pose và danh sách endpoint | `pc_software/src/autonomous_robot_pc/pose_simulator.py`, `pc_software/pose_scenarios/` | `pc_software/docs/POSE_SIMULATOR.md`, `pc_software/docs/PI_CLIENT_ENDPOINTS.md`, `RaspberryPi/Workspace/docs/ENDPOINTS.md`, `RaspberryPi/Workspace/docs/POSE_INTAKE.md` |
 | Waypoint và pose demo PC | `pc_software/src/autonomous_robot_pc/gui.py`, `path/csv_io.py`, `path/path_validation.py` | `camera/aruco_localizer.py`, `camera/pose_filter.py`, `camera/pose_stream.py`, `monitoring/logger.py`; pose PC thuộc luồng demo |
 | Khởi động và sức khỏe Pi | `RaspberryPi/Workspace/main.py`, `robot_pi/app/pi_service.py` | `robot_pi/app/main_config.py`, `robot_pi/app/shutdown.py` |
 | HTTP và nhận pose trên Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/pose/pose_intake.py` | `robot_pi/pose/pose_store.py`, `robot_pi/pose/pose_config.py`, `robot_pi/app/pi_service.py`, `RaspberryPi/Workspace/test/test_pose_http.py` |
@@ -36,6 +37,8 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 
 ## Ranh giới cần giữ đúng
 
+- **Camera nối với PC, không còn trên Pi** (ADR 0004, quyết định D25). Pi không mở camera, không nhận ảnh và các route `/v1/camera/*` trả 404; Pi chỉ nhận Pose xe qua `POST /v1/pose`. Mã camera Pi và công cụ thu ảnh đã bị xóa, xem lại bằng tag git `pre-prune-pi-camera`. Trong `RaspberryPi/Workspace/robot_pi/vision/` còn các công cụ ngoại tuyến (hiệu chuẩn nội tại, pose camera từ mốc) đọc ảnh đã lưu từ trước; chúng không chạy trong service và không có nguồn ảnh mới.
+- Hợp đồng gói `POST /v1/pose` và các ngưỡng 300 ms, 2000 ms là **tạm, chưa đo** với Pi, camera và sân thật. Sơ đồ chỉ chứng minh mã, không chứng minh luồng đã chạy trên phần cứng.
 - **ESP32 không còn được sử dụng.** `esp32_firmware/` và `esp32_test/` chỉ cần đọc cho câu hỏi lịch sử; không đưa vào luồng vận hành hiện tại.
 - Map Pi chỉ lấy mã từ `RaspberryPi/Workspace/`. `RaspberryPi/src/robot_pi/` nằm ngoài phạm vi map này; không gộp hai entry point thành một luồng.
 - Map STM32 lấy mã từ `stm32_cube_test/`. `stm32_firmware/` nằm ngoài phạm vi map này.
