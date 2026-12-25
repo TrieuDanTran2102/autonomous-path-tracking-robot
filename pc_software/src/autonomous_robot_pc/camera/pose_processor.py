@@ -132,7 +132,8 @@ class PoseProcessor:
         with self._estimator_lock:
             if self._session_id is None:
                 return
-            sample = self._estimator.poll_timeout(time.monotonic_ns(), time.time_ns() // 1_000_000)
+            # cùng đồng hồ với dấu thời gian khung của LocalCameraWorker (perf_counter_ns)
+            sample = self._estimator.poll_timeout(time.perf_counter_ns(), time.time_ns() // 1_000_000)
             session_id = self._session_id
         if sample is not None:
             self._publish(session_id, sample, has_frame=False)

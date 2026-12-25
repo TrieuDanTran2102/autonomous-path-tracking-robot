@@ -122,7 +122,7 @@ def test_frames_are_stamped_and_only_the_newest_is_kept(workers):
     worker.start()
     assert wait_for(lambda: worker.state is CameraState.LIVE)
     time.sleep(0.1)                                   # many frames arrive; nobody takes them
-    before_ns, before_ms = time.monotonic_ns(), time.time_ns() // 1_000_000
+    before_ns, before_ms = time.perf_counter_ns(), time.time_ns() // 1_000_000
     frame = worker.take_frame()
     assert isinstance(frame, CapturedFrame)
     assert frame.monotonic_ns <= before_ns and before_ns - frame.monotonic_ns < 500_000_000

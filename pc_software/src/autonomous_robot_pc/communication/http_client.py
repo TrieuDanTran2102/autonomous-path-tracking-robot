@@ -546,7 +546,6 @@ class DemoPiTransport:
 
     ping_available = True
     motor_online = False
-    camera_online = False
     command_status_code = 202
     telemetry_scenario = "normal"
 
@@ -588,16 +587,16 @@ class DemoPiTransport:
             data = {"motor_link": {
                 "online": self.motor_online,
                 "heartbeat_ack_age_ms": 84 if self.motor_online else None,
-            }, "camera_link": {
-                "online": self.camera_online,
-                "frame_id": 1 if self.camera_online else None,
-                "frame_age_ms": 84 if self.camera_online else None,
             }}
             response.status_code = 200
         elif method == "GET" and url.endswith(MOTOR_TELEMETRY_ROUTE):
             response.status_code, data = self._motor_telemetry()
         elif method == "POST" and url.endswith(COMMANDS_ROUTE):
             response.status_code = self.command_status_code
+        elif method == "POST" and url.endswith(POSE_END_ROUTE):
+            response.status_code, data = 200, {"ended": True}
+        elif method == "POST" and url.endswith(POSE_ROUTE):
+            response.status_code, data = 200, {"accepted": True}
         elif method == "POST" and url.endswith("/v1/mission"):
             response.status_code = 200
             data = {"accepted": True, "sha256": hashlib.sha256(kwargs["data"]).hexdigest()}

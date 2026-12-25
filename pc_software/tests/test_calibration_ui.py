@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import numpy as np
 import pytest
 from PySide6 import QtWidgets
 
@@ -57,39 +56,3 @@ def test_motor_link_state_keeps_commands_locked(dashboard):
         assert dashboard.motor_state.text() == f"MOTOR LINK: {state}"
         assert color in dashboard.motor_state.styleSheet()
         assert all(not button.isEnabled() for button in dashboard.robot_command_buttons.values())
-
-
-def test_pi_camera_state_leaves_demo_source_intact(dashboard):
-    dashboard.start_demo()
-    assert dashboard.camera_source == "DEMO"
-    header = dashboard.camera_state.text()
-    style = dashboard.camera_state.styleSheet()
-    phase = dashboard.camera_phase
-    worker = dashboard.camera_worker
-    dashboard.camera_view.set_frame(np.zeros((16, 16, 3), dtype=np.uint8))
-    preview = dashboard.camera_view.pixmap().cacheKey()
-    for connected in (True, False):
-        dashboard._on_pi_camera_state(connected)
-        assert dashboard.camera_state.text() == header
-        assert dashboard.camera_state.styleSheet() == style
-        assert dashboard.camera_phase == phase
-        assert dashboard.camera_worker is worker
-        assert dashboard.camera_view.pixmap().cacheKey() == preview
-
-
-def test_pi_camera_loss_clears_preview_only_for_selected_pi_source(dashboard, monkeypatch):
-    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *_args: None)
-    dashboard._on_pi_link_state("ok", "CONNECTED")
-    dashboard.camera_source = "PI CAMERA"
-    dashboard.camera_phase = "live"
-    dashboard.camera_view.set_frame(np.zeros((16, 16, 3), dtype=np.uint8))
-    dashboard._on_pi_camera_state(True)
-    assert dashboard.camera_state.text() == "PI CAMERA CONNECTED"
-    assert not dashboard.camera_view.pixmap().isNull()
-    dashboard._on_pi_camera_state(False)
-    assert dashboard.camera_state.text() == "PI CAMERA OFFLINE"
-    assert dashboard.camera_phase == "reconnecting"
-    assert dashboard.camera_view.pixmap().isNull()
-    assert dashboard.camera_view.text().startswith("CAMERA OFFLINE")
-    dashboard.begin_calibration()
-    assert not dashboard.calibrating

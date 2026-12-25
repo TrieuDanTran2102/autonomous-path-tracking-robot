@@ -229,7 +229,9 @@ class LocalCameraWorker:
                 else:
                     slow_frames = 0
                 previous_frame_at = now
-                frame = CapturedFrame(image, time.time_ns() // 1_000_000, time.monotonic_ns())
+                # perf_counter_ns, không phải monotonic_ns: trên Windows monotonic chỉ nhảy mỗi ~15,6 ms,
+                # nên hai khung đến sát nhau có cùng dấu thời gian (dt = 0) và bộ lọc pose từ chối.
+                frame = CapturedFrame(image, time.time_ns() // 1_000_000, time.perf_counter_ns())
                 with self._lock:
                     self._latest = (self._session_id, frame)
                 last_frame_at = now

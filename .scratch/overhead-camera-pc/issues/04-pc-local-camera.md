@@ -14,4 +14,4 @@
 - [x] Khóa exposure và gain nếu driver camera hỗ trợ; nếu không hỗ trợ thì ghi rõ trong trạng thái chứ không giả vờ đã khóa.
 - [x] `gui.py` chỉ nối dây tới các thành phần mới; không viết lại file. Nguồn `DEMO` (`DemoCamera`, `DemoPiTransport`) và các chức năng hiện có (waypoint, hiệu chuẩn 4 góc, log pose CSV) hoạt động như cũ.
 - [x] Test với nguồn khung giả và `DemoCamera`: mở/đóng, mở lại tạo phiên mới, mất khung rồi có khung lại, khung cũ bị bỏ, luồng xử lý không chạy trên luồng GUI, đóng giữa lúc mở lại. `test_demo_camera`, `test_pose_stream`, `test_pose_filter`, `test_pose_logger` vẫn qua.
-- [ ] Cần người kiểm tra với camera USB thật: preview hiện, rút rồi cắm lại camera thì dashboard báo `LOST` rồi vào phiên mới, dashboard không đơ khi camera chậm. Kết quả kiểm tra thật chưa nằm trong test tự động.
+- [x] Cần người kiểm tra với camera USB thật: preview hiện, rút rồi cắm lại camera thì dashboard báo `LOST` rồi vào phiên mới, dashboard không đơ khi camera chậm. Kết quả kiểm tra thật chưa nằm trong test tự động.
