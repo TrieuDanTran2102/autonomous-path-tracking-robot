@@ -55,6 +55,7 @@ class PoseStore:
         self._meta: dict | None = None
         self._meta_dirty = False
         self._bytes = 0
+        self._last_error: Exception | None = None
         self._faults: set[str] = set() if self._base is not None else {"no_data_directory"}
         self._reported_ok = not self._faults
         if self._faults:
@@ -204,7 +205,7 @@ class PoseStore:
                         self._max_bytes)
         else:
             log.warning("Pose storage failed; poses are still accepted but not recorded: %s",
-                        getattr(self, "_last_error", "unknown error"))
+                        self._last_error)
 
     def _close_file(self) -> None:
         handle, self._file = self._file, None

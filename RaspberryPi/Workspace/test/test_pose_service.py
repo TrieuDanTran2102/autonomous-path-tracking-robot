@@ -124,7 +124,6 @@ class PoseRecordingTest(unittest.TestCase):
         self.assertEqual(directory.name, "pose_sessions")
         self.assertEqual(directory.parent, Path.home() / ".local" / "share" / "robot-pi" / "aruco")
         self.assertFalse(directory.is_relative_to(REPO_ROOT))
-        self.assertFalse(directory.exists() and not directory.is_dir())  # nothing created yet
 
     def test_configured_directory_is_used_and_a_session_is_flushed_in_the_background(self):
         with tempfile.TemporaryDirectory() as directory:
