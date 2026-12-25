@@ -166,11 +166,22 @@ def test_a_wrong_expectation_is_reported_not_swallowed(pi):
     assert "state" in failed[0].detail and "ENDED" in failed[0].detail
 
 
-def test_a_wrong_post_outcome_is_reported(pi):
+def test_a_wrong_post_outcome_is_reported_with_what_the_pi_actually_answered(pi):
     scenario = {"name": "wrong", "sessions": {"A": "sim-a"}, "steps": [
         {"do": "post", "session": "A", "seq": 1, "expect": {"error": "stale_seq"}},
     ]}
-    assert not run_scenario(scenario, pi.environment()).ok
+    report = run_scenario(scenario, pi.environment())
+    assert not report.ok
+    assert '"accepted": true' in report.steps[0].detail    # the real answer, not just the diff
+
+
+def test_a_failed_post_names_the_error_the_pi_returned(pi):
+    scenario = {"name": "wrong", "sessions": {"A": "sim-a"}, "steps": [
+        {"do": "post", "session": "A", "seq": 1, "token": "wrong"},
+    ]}
+    report = run_scenario(scenario, pi.environment())
+    assert not report.ok
+    assert '"kind": "unauthorized"' in report.steps[0].detail
 
 
 def test_steps_that_need_hooks_the_environment_lacks_are_skipped_not_failed(pi):

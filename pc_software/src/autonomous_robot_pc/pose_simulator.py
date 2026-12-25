@@ -352,7 +352,9 @@ class _Run:
 
     def _check_outcome(self, outcome, step):
         problems = _mismatches(outcome, step.get("expect", {"ok": True}), lookup=False)
-        return not problems, "; ".join(problems) or json.dumps(outcome), False
+        if problems:   # kèm câu trả lời thật của Pi, để biết vì sao sai mà không phải đoán
+            return False, "; ".join(problems) + f" | Pi answered {json.dumps(outcome)}", False
+        return True, json.dumps(outcome), False
 
     def _do_wait(self, step):
         self.env.sleep(float(step.get("seconds", 0)))
