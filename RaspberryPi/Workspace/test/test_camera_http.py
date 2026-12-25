@@ -352,6 +352,7 @@ class CameraHttpTest(unittest.TestCase):
         capture = FakeCapture()
         feed = CameraFeed(CameraConfig(preview_fps=1000), opener=lambda _config: capture)
         with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"PI_CAMERA_ENABLED": "1"}), \
              patch.object(pi_service, "CameraFeed", return_value=feed), \
              patch.object(pi_service, "UartProtocol", side_effect=OSError("no_uart")), \
              patch.object(pi_service, "StatusLED", FakeLed), \

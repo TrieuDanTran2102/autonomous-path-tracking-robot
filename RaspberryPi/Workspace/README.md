@@ -26,12 +26,13 @@ python3 RaspberryPi/Workspace/main.py
 
 Đặt token thật và thiết bị camera trong `~/.config/robot-pi/main.env` theo
 [file mẫu](config/main.env.example). File riêng này không nằm trong Git.
-`main.env` hiện chỉ nhận `PI_API_TOKEN` và `PI_CAMERA_DEVICE`; biến môi trường
+`main.env` hiện nhận `PI_API_TOKEN`, `PI_CAMERA_DEVICE`, `PI_CAMERA_ENABLED` và các khóa pose; biến môi trường
 đã đặt trong terminal có quyền ưu tiên hơn file.
 
 | Thông số | Mặc định | Cách đặt | File chứa giá trị | Ý nghĩa |
 | --- | --- | --- | --- | --- |
 | `PI_API_TOKEN` | Không có; bắt buộc | `main.env` hoặc biến môi trường | [main_config.py](robot_pi/app/main_config.py), [http_server.py](robot_pi/api/http_server.py) | Bearer token cho các route cần xác thực; không ghi token vào log. |
+| `PI_CAMERA_ENABLED` | `0` | `main.env` hoặc biến môi trường | [main_config.py](robot_pi/app/main_config.py), [pi_service.py](robot_pi/app/pi_service.py) | Bật đường camera cũ của Pi (`1`). Mặc định tắt vì camera nối với PC: không mở camera, `camera_link` là `{"online": false, "enabled": false}` và các route camera/capture trả 503 `camera_disabled`. |
 | `PI_CAMERA_DEVICE` | `0` | `main.env` hoặc biến môi trường | [main_config.py](robot_pi/app/main_config.py), [camera_service.py](robot_pi/camera/camera_service.py) | Chỉ số camera hoặc đường dẫn `/dev/v4l/by-id/...`. |
 | `PI_CAMERA_WIDTH` | `1280` | Chỉ biến môi trường | [camera_service.py](robot_pi/camera/camera_service.py) | Chiều rộng ảnh yêu cầu, pixel. |
 | `PI_CAMERA_HEIGHT` | `720` | Chỉ biến môi trường | [camera_service.py](robot_pi/camera/camera_service.py) | Chiều cao ảnh yêu cầu, pixel. |

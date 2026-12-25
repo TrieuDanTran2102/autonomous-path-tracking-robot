@@ -111,13 +111,36 @@ class UartComponent:
         self._stack.close()
 
 
+CAMERA_ENABLED_ENV = "PI_CAMERA_ENABLED"
+_TRUE = frozenset(("1", "true", "yes", "on"))
+_FALSE = frozenset(("", "0", "false", "no", "off"))
+
+
+def camera_enabled_from_env() -> tuple[bool, str | None]:
+    """The Pi camera path is off unless `PI_CAMERA_ENABLED=1`; a bad value keeps it off."""
+    raw = os.environ.get(CAMERA_ENABLED_ENV)
+    if raw is None:
+        return False, None
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True, None
+    if value in _FALSE:
+        return False, None
+    return False, f"{CAMERA_ENABLED_ENV} must be 0 or 1, got {raw!r}"
+
+
 class CameraComponent:
+    """The Pi's own camera (legacy path): off by default now that the PC owns the camera.
+
+    The code stays; with the flag off no `CameraFeed` or `ArucoObservationFeed` is created."""
+
     name = "camera_task"
     depends_on = ()
     before = ("http_task",)
 
     def __init__(self, feed: CameraFeed | None = None):
         self.feed = feed
+        self.enabled = feed is not None   # an injected feed is an explicit opt-in
         self.session_id = uuid.uuid4().hex
         self.aruco: ArucoObservationFeed | None = None
         self.archive: CaptureArchive | None = None
@@ -125,6 +148,15 @@ class CameraComponent:
 
     def start(self, service: PiService) -> None:
         if self.feed is None:
+            enabled, flag_error = camera_enabled_from_env()
+            if flag_error is not None:
+                self._config_error = flag_error
+                log.warning("Pi camera stays disabled: %s", flag_error)
+                return
+            if not enabled:
+                log.info("Pi camera disabled (set %s=1 to enable it)", CAMERA_ENABLED_ENV)
+                return
+            self.enabled = True
             try:
                 self.feed = CameraFeed(CameraConfig.from_env())
             except ValueError as exc:
@@ -161,6 +193,8 @@ class CameraComponent:
         return False
 
     def status(self) -> dict:
+        if not self.enabled:
+            return {"online": False, "enabled": False}
         status = self.feed.status() if self.feed else {
             "online": False, "frame_id": None, "frame_age_ms": None,
         }
@@ -271,6 +305,7 @@ class HttpComponent:
         self.server.mission_store = MissionStore(default_mission_directory())
         self.server.command_backend = lambda command: robot_command(uart, command)
         self.server.pose_intake = service.pose.intake
+        self.server.camera_enabled = service.camera.enabled
         self.server.camera_status = service.camera.status
         self.server.read_camera_frame = service.camera.latest
         self.server.read_aruco_observations = service.camera.aruco_latest

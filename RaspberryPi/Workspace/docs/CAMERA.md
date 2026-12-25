@@ -1,5 +1,12 @@
 # USB camera trong dịch vụ Workspace
 
+> **Đường camera này mặc định đang tắt.** Camera hiện nối với PC, PC gửi Pose xe qua
+> `POST /v1/pose` (xem [POSE_INTAKE.md](POSE_INTAKE.md)). Đặt `PI_CAMERA_ENABLED=1` để bật lại
+> tài liệu bên dưới; khi tắt, Pi không mở camera, `GET /v1/status` trả
+> `camera_link: {"online": false, "enabled": false}` và mọi route `/v1/camera/*` trả 503
+> `camera_disabled`. Trường `camera_session_id` trong tài liệu này là của camera Pi, không
+> phải `camera_session_id` của camera PC trong `/v1/pose`.
+
 `main.py` là entry point Pi trên cổng 8000. Camera là component tùy chọn: khi chưa cắm
 camera, ping, UART và các route HTTP khác vẫn chạy; `camera_link.online` là `false`.
 Chỉ `CameraFeed` mở USB camera. HTTP đọc snapshot mới nhất và không gọi `VideoCapture`.

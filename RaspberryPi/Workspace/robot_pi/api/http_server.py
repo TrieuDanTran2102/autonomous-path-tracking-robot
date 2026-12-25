@@ -86,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/camera/frame":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
+            if not self.server.camera_enabled:
+                return self._send(503, {"error": "camera_disabled"})
             frame = self.server.read_camera_frame()
             if frame is None:
                 self.send_response(204)
@@ -106,10 +108,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/camera/aruco":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
+            if not self.server.camera_enabled:
+                return self._send(503, {"error": "camera_disabled"})
             self._send(200, self.server.read_aruco_observations(), no_store=True)
         elif self.path.startswith(CAPTURE_ROUTE + "/") and self.path.endswith("/image"):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
+            if not self.server.camera_enabled:
+                return self._send(503, {"error": "camera_disabled"})
             segments = self.path.split("/")
             if len(segments) != 7:
                 return self._send(404, {"error": "not_found"})
@@ -183,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in (POSE_ROUTE, POSE_END_ROUTE):
             return self._pose(raw, ending=self.path == POSE_END_ROUTE)
         if self.path == CAPTURE_ROUTE:
+            if not self.server.camera_enabled:
+                return self._send(503, {"error": "camera_disabled"})
             try:
                 payload = json.loads(raw)
             except (ValueError, RecursionError):
@@ -273,8 +281,10 @@ class PiHttpServer(ThreadingHTTPServer):
                  camera_status=lambda: {"online": False, "frame_id": None,
                                         "frame_age_ms": None},
                  read_camera_frame=lambda: None, read_aruco_observations=lambda: {},
-                 capture_image=None, read_captured_image=None, pose_intake=None):
+                 capture_image=None, read_captured_image=None, pose_intake=None,
+                 camera_enabled=True):
         self.token = token
+        self.camera_enabled = camera_enabled
         self.pose_intake = pose_intake
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store

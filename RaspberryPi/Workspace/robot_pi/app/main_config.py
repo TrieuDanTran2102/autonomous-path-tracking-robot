@@ -8,7 +8,8 @@ from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".config" / "robot-pi" / "main.env"
 CONFIG_KEYS = frozenset(("PI_API_TOKEN", "PI_CAMERA_DEVICE", "PI_ARUCO_DATA_DIR",
-                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS"))
+                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS",
+                         "PI_CAMERA_ENABLED"))
 
 
 def load_main_environment(path: Path | None = None) -> None:
