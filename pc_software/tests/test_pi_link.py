@@ -959,6 +959,8 @@ def test_periodic_ping_busy_is_independent_and_stale_on_demo_exit(qapp, demo_das
     calls = []
 
     def hold(method, url, **kwargs):
+        if "/v1/pose" in url:     # đường gửi pose chạy độc lập với ping và mission
+            return transport(method, url, **kwargs)
         calls.append(url)
         started.set()
         assert release.wait(5)

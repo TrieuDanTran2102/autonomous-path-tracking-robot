@@ -69,6 +69,20 @@ def open_camera(window, *captures):
     window.open_camera_button.click()
 
 
+def test_changing_the_token_while_the_camera_is_open_is_reflected_in_pose_link(window, pi):
+    point_at(window, pi)
+    open_camera(window, MarkerCapture())
+    assert pump(window, lambda: link(window) == "POSE LINK: SENDING")
+    window.pi_link.token_edit.setText("wrong")
+    assert window._pose_credentials_timer.isActive()        # đợi người dùng gõ xong rồi mới áp dụng
+    window._apply_pose_credentials()
+    assert pump(window, lambda: link(window) == "POSE LINK: UNAUTHORIZED")
+    window.pi_link.token_edit.setText(TOKEN)
+    window._apply_pose_credentials()
+    assert pump(window, lambda: link(window) == "POSE LINK: SENDING")
+    assert read(pi)["usable"] is True
+
+
 def test_pose_link_starts_off(window):
     assert link(window) == "POSE LINK: OFF"
 

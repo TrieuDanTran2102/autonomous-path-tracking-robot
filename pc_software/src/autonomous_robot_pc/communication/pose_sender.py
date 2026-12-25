@@ -53,7 +53,7 @@ def summarize_latency_ms(values: list[float]) -> dict:
 class PoseSender:
     """Luồng gửi pose của một Phiên camera. `submit` không bao giờ chặn."""
 
-    def __init__(self, client: PiHttpClient, camera_session_id: str, *,
+    def __init__(self, client: PiHttpClient | None, camera_session_id: str, *,
                  on_state: Callable[[PoseLinkState], None] | None = None,
                  offline_interval_s: float = OFFLINE_INTERVAL_S,
                  clock: Callable[[], float] = time.monotonic,
@@ -73,6 +73,7 @@ class PoseSender:
         self._seq = 0
         self._in_flight = False
         self._halted = False
+        self._halt_state: PoseLinkState | None = None
         self._stopping = False
         self._ended = False
         self._counters = {"sent": 0, "failed": 0, "rejected": 0, "dropped": 0}
@@ -92,10 +93,29 @@ class PoseSender:
             self._thread = threading.Thread(target=self._run, name="PoseSender", daemon=True)
             self._thread.start()
 
+    def set_client(self, client: PiHttpClient | None) -> None:
+        """Đổi IP/token giữa phiên: phiên và `seq` giữ nguyên, nên Pi không thấy phiên mới.
+
+        `None` (thiếu IP hoặc token) tạm dừng gửi và bỏ mẫu cho đến khi có client. Client mới sau
+        UNAUTHORIZED gỡ chặn vì sửa token chính là cách khắc phục; SUPERSEDED thì không."""
+        with self._cond:
+            was_paused = self._client is None
+            self._client = client
+            unhalted = (client is not None and self._halted
+                        and self._halt_state is PoseLinkState.UNAUTHORIZED)
+            if unhalted:
+                self._halted, self._halt_state, self.last_error = False, None, None
+            if client is None:
+                self._pending = None
+            still_halted = self._halted
+            self._cond.notify_all()
+        if client is not None and (unhalted or (was_paused and not still_halted)):
+            self._set_state(PoseLinkState.IDLE)
+
     def submit(self, sample: PoseSample) -> None:
         """Đặt mẫu mới nhất; mẫu chưa gửi trước đó bị bỏ. Camera có khung thì hết offline."""
         with self._cond:
-            if self._halted or self._stopping:
+            if self._halted or self._stopping or self._client is None:
                 return
             if self._pending is not None:
                 self._counters["dropped"] += 1
@@ -135,11 +155,12 @@ class PoseSender:
             self._pending = None
             self._cond.notify_all()
             already_ended, self._ended = self._ended, True
+            client = self._client
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=CLOSE_JOIN_TIMEOUT_S)
-        if not already_ended:
+        if not already_ended and client is not None:
             try:
-                self._client.end_pose_session(self._session_id)
+                client.end_pose_session(self._session_id)
             except Exception as exc:  # noqa: BLE001 - đóng phiên không bao giờ bị chặn
                 log.info("pose/end ignored: %s", exc)
         self._set_state(PoseLinkState.CLOSED)
@@ -154,9 +175,10 @@ class PoseSender:
                     return
                 self._seq += 1
                 seq = self._seq
+                client = self._client
                 self._in_flight = True
             try:
-                self._send(sample, seq)
+                self._send(client, sample, seq)
             finally:
                 with self._cond:
                     self._in_flight = False
@@ -165,7 +187,8 @@ class PoseSender:
     def _next_sample(self):
         """Gọi khi giữ khóa. Trả mẫu cần gửi, hoặc None khi đang đóng."""
         while not self._stopping:
-            if self._halted:
+            if self._halted or self._client is None:
+                self._pending = None
                 self._cond.wait()
                 continue
             if self._pending is not None:
@@ -181,7 +204,7 @@ class PoseSender:
                 self._cond.wait()
         return None
 
-    def _send(self, sample, seq: int) -> None:
+    def _send(self, client: PiHttpClient, sample, seq: int) -> None:
         pose = sample.pose
         payload = {
             "schema_version": SCHEMA_VERSION, "camera_session_id": self._session_id,
@@ -192,7 +215,7 @@ class PoseSender:
             "quality": float(sample.quality),
         }
         try:
-            reply = self._client.post_pose(payload)
+            reply = client.post_pose(payload)
         except PiError as exc:
             self._on_error(exc)
             return
@@ -225,6 +248,7 @@ class PoseSender:
     def _halt(self, state: PoseLinkState) -> None:
         with self._cond:
             self._halted = True
+            self._halt_state = state
             self._pending = None
         self._set_state(state)
 

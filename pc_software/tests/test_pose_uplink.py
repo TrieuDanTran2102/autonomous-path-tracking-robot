@@ -240,3 +240,140 @@ def test_a_wrong_token_also_stays_stopped_across_an_automatic_reopen(pi, uplinks
     uplink.submit("cam-a2", valid(1100))
     time.sleep(0.2)
     assert uplink.status().state == "UNAUTHORIZED"
+
+
+class Credentials:
+    """Token ô nhập của dashboard: đọc lại mỗi lần factory được gọi, như `_pose_client`."""
+
+    def __init__(self, pi, token=TOKEN):
+        self.pi, self.token = pi, token
+
+    def __call__(self):
+        if not self.token:
+            return None
+        return PiHttpClient("127.0.0.1", self.pi.port, self.token, transport=self.pi._transport)
+
+
+@pytest.fixture
+def typed(pi):
+    created = []
+
+    def build(token=TOKEN):
+        credentials = Credentials(pi, token)
+        uplink = PoseUplink(credentials)
+        created.append(uplink)
+        return credentials, uplink
+
+    yield build
+    for uplink in created:
+        uplink.shutdown()
+
+
+def feed(uplink, session, start=1000, count=4):
+    for index in range(count):
+        uplink.submit(session, valid(start + index))
+        time.sleep(0.03)
+
+
+def test_a_token_changed_to_a_wrong_one_while_sending_turns_into_unauthorized(typed):
+    credentials, uplink = typed()
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    credentials.token = "wrong"
+    uplink.credentials_changed()
+    feed(uplink, "cam-a")
+    assert wait_for(lambda: uplink.status().state == "UNAUTHORIZED")
+
+
+def test_fixing_the_token_after_unauthorized_resumes_the_same_session_without_reopening(pi, typed):
+    credentials, uplink = typed(token="wrong")
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "UNAUTHORIZED")
+    credentials.token = TOKEN
+    uplink.credentials_changed()
+    assert wait_for(lambda: uplink.status().state == "IDLE")
+    feed(uplink, "cam-a", 2000)
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    snapshot = read(pi)
+    assert snapshot["camera_session_id"] == "cam-a" and snapshot["usable"] is True
+
+
+def test_a_token_fixed_after_the_camera_reopened_with_a_wrong_one_is_picked_up(pi, typed):
+    credentials, uplink = typed(token="wrong")
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "UNAUTHORIZED")
+    uplink.camera_lost("cam-a")
+    uplink.open_session("cam-b")                        # tự mở lại: vẫn bị chặn
+    assert uplink.status().state == "UNAUTHORIZED"
+    credentials.token = TOKEN
+    uplink.credentials_changed()
+    feed(uplink, "cam-b", 3000)
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    assert read(pi)["camera_session_id"] == "cam-b"
+
+
+def test_clearing_the_token_pauses_sending_and_restoring_it_continues_the_session(pi, typed):
+    credentials, uplink = typed()
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    credentials.token = ""
+    uplink.credentials_changed()
+    assert uplink.status().state == "NOT CONFIGURED"
+    feed(uplink, "cam-a", 2000)
+    time.sleep(0.1)
+    assert uplink.status().state == "NOT CONFIGURED"
+    credentials.token = TOKEN
+    uplink.credentials_changed()
+    feed(uplink, "cam-a", 3000)
+    assert wait_for(lambda: uplink.status().state == "SENDING")   # không bị 409 stale_seq
+    assert read(pi)["camera_session_id"] == "cam-a"
+
+
+def test_a_credentials_change_does_not_give_back_a_superseded_session(pi, typed):
+    credentials, uplink = typed()
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    other = PiHttpClient("127.0.0.1", pi.port, TOKEN, transport=pi._transport)
+    other.post_pose({"schema_version": 1, "camera_session_id": "cam-other", "seq": 1,
+                     "capture_time_ms": 1, "status": "VALID",
+                     "pose": {"x_m": 0.0, "y_m": 0.0, "heading_rad": 0.0}, "quality": 0.5})
+    feed(uplink, "cam-a", 2000)
+    assert wait_for(lambda: uplink.status().state == "SUPERSEDED")
+    uplink.credentials_changed()
+    feed(uplink, "cam-a", 3000)
+    assert uplink.status().state == "SUPERSEDED"
+
+
+def test_restoring_the_token_before_any_sample_goes_back_to_idle_not_stuck(typed):
+    credentials, uplink = typed()
+    uplink.open_session("cam-a")
+    credentials.token = ""
+    uplink.credentials_changed()
+    assert uplink.status().state == "NOT CONFIGURED"
+    credentials.token = TOKEN
+    uplink.credentials_changed()
+    assert uplink.status().state == "IDLE"
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+
+
+def test_clearing_and_restoring_the_token_does_not_hide_a_superseded_session(pi, typed):
+    credentials, uplink = typed()
+    uplink.open_session("cam-a")
+    uplink.submit("cam-a", valid())
+    assert wait_for(lambda: uplink.status().state == "SENDING")
+    PiHttpClient("127.0.0.1", pi.port, TOKEN, transport=pi._transport).post_pose(
+        {"schema_version": 1, "camera_session_id": "cam-other", "seq": 1, "capture_time_ms": 1,
+         "status": "VALID", "pose": {"x_m": 0.0, "y_m": 0.0, "heading_rad": 0.0}, "quality": 0.5})
+    feed(uplink, "cam-a", 2000)
+    assert wait_for(lambda: uplink.status().state == "SUPERSEDED")
+    credentials.token = ""
+    uplink.credentials_changed()
+    credentials.token = TOKEN
+    uplink.credentials_changed()
+    assert uplink.status().state == "SUPERSEDED"

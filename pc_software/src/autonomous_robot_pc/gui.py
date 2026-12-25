@@ -58,6 +58,7 @@ _WRITE_AUTH_ERRORS = {
     "unauthorized": "Pi từ chối token (HTTP 401)",
     "forbidden": "Pi từ chối yêu cầu (HTTP 403)",
 }
+POSE_CREDENTIALS_DEBOUNCE_MS = 400   # chờ ô IP/token ngừng đổi rồi mới đổi client của bộ gửi pose
 MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
@@ -261,6 +262,10 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pi_link.host_edit.textChanged.connect(self._remember_pose_credentials)
         self.pi_link.token_edit.textChanged.connect(self._remember_pose_credentials)
         self._remember_pose_credentials()
+        self._pose_credentials_timer = QtCore.QTimer(self)     # gõ xong mới áp dụng: tránh UNAUTHORIZED chớp
+        self._pose_credentials_timer.setSingleShot(True)
+        self._pose_credentials_timer.setInterval(POSE_CREDENTIALS_DEBOUNCE_MS)
+        self._pose_credentials_timer.timeout.connect(self._apply_pose_credentials)
         self.motor_telemetry_received.connect(
             self._on_motor_telemetry_received, QtCore.Qt.ConnectionType.QueuedConnection
         )
@@ -688,6 +693,15 @@ class RobotApp(QtWidgets.QMainWindow):
 
     def _remember_pose_credentials(self) -> None:
         self._pose_credentials = self.pi_link.credentials()
+        timer = getattr(self, "_pose_credentials_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _apply_pose_credentials(self) -> None:
+        """Bộ gửi pose đang mở dùng IP/token mới từ mẫu kế tiếp (cùng phiên camera, cùng seq)."""
+        self._pose_credentials_timer.stop()
+        self._pose_credentials = self.pi_link.credentials()
+        self.pose_uplink.credentials_changed()
 
     def _pose_client(self) -> PiHttpClient | None:
         host, token = self._pose_credentials

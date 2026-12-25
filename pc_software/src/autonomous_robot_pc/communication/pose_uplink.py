@@ -2,7 +2,8 @@
 
 Không phụ thuộc Qt. GUI báo mở/mất/đóng phiên, luồng xử lý pose gọi `submit` cho mỗi mẫu,
 và GUI đọc `status()` để hiện POSE LINK. Quy tắc (D20): phiên bị Pi từ chối (`SUPERSEDED`) hoặc
-sai token (`UNAUTHORIZED`) thì dừng hẳn; không tự mở phiên mới, người vận hành mở lại camera.
+sai token (`UNAUTHORIZED`) thì dừng; không tự mở phiên mới. `SUPERSEDED` chỉ gỡ khi người vận hành mở lại
+camera; `UNAUTHORIZED` gỡ khi người vận hành sửa IP/token (`credentials_changed`), cùng phiên.
 """
 
 from __future__ import annotations
@@ -87,6 +88,30 @@ class PoseUplink:
         for thread in closers:
             thread.join(timeout)
 
+    def credentials_changed(self) -> None:
+        """Người vận hành sửa IP hoặc token: đổi client của phiên đang mở, không mở phiên mới.
+
+        Bộ gửi giữ phiên và `seq`, nên Pi không thấy phiên mới. Token sai thì mẫu kế tiếp nhận 401 và
+        POSE LINK thành UNAUTHORIZED; sửa lại token thì tự gửi tiếp. SUPERSEDED không bị gỡ."""
+        with self._lock:
+            if self._session is None:
+                return
+            sender = self._sender
+            if sender is None:
+                if self._halted is not None and self._halted.state == "UNAUTHORIZED":
+                    self._halted = None
+                self._ensure_sender_locked()
+                return
+            client = self._new_client_locked()
+            if client is None and self._halted is None:
+                self._status = _NOT_CONFIGURED
+            elif client is not None and self._halted is not None and self._halted.state == "UNAUTHORIZED":
+                self._halted = None
+                self._status = UplinkStatus("IDLE", "waiting for the first pose sample")
+            elif client is not None and self._halted is None and self._status is _NOT_CONFIGURED:
+                self._status = UplinkStatus("IDLE", "waiting for the first pose sample")
+        sender.set_client(client)      # ngoài khóa: sender gọi lại `_on_state`, vốn lấy khóa này
+
     # -- mẫu pose (gọi từ luồng xử lý) -------------------------------------------------
 
     def submit(self, session_id: str, sample: PoseSample) -> None:
@@ -104,11 +129,7 @@ class PoseUplink:
     def _ensure_sender_locked(self) -> None:
         if self._sender is not None or self._session is None or self._halted is not None:
             return
-        try:
-            client = self._client_factory()
-        except PiError as exc:
-            log.info("pose uplink: no usable Pi address: %s", exc)
-            client = None
+        client = self._new_client_locked()
         if client is None:
             self._status = _NOT_CONFIGURED
             return
@@ -118,6 +139,13 @@ class PoseUplink:
         if self._offline:
             sender.set_camera_offline(True)
         sender.start()
+
+    def _new_client_locked(self) -> PiHttpClient | None:
+        try:
+            return self._client_factory()
+        except PiError as exc:
+            log.info("pose uplink: no usable Pi address: %s", exc)
+            return None
 
     def _detach_locked(self) -> PoseSender | None:
         sender, self._sender = self._sender, None
@@ -147,7 +175,7 @@ class PoseUplink:
                     "SUPERSEDED", "The Pi no longer accepts this camera session (another dashboard "
                                   "or a newer session took over). Reopen the camera to start a new session."),
                 PoseLinkState.UNAUTHORIZED: UplinkStatus(
-                    "UNAUTHORIZED", "The Pi rejected the token. Fix the token, then reopen the camera."),
+                    "UNAUTHORIZED", "The Pi rejected the token. Fix the token; sending resumes in the same camera session."),
                 PoseLinkState.CLOSED: _OFF,
             }.get(state, self._status)
             self._status = new_status
