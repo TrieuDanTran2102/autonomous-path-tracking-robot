@@ -153,6 +153,157 @@ class MotorCanvas(QtWidgets.QWidget):
         painter.end()
 
 
+class ElidedLabel(QtWidgets.QLabel):
+    """Nhãn một dòng: hẹp thì cắt bằng "…", nên chiều cao không đổi dù chữ dài bao nhiêu.
+
+    `text()` vẫn trả về chữ đầy đủ; chữ đầy đủ cũng hiện ở tooltip khi bị cắt."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text
+        self._elide()
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        shown = self.fontMetrics().elidedText(
+            self._full, QtCore.Qt.TextElideMode.ElideRight, max(self.width(), 0))
+        self.setToolTip(self._full if shown != self._full else "")
+        super().setText(shown)
+
+
+class MarkerChipRow(QtWidgets.QWidget):
+    """Hàng chip marker: cao cố định, rộng không phụ thuộc số chip.
+
+    Ít marker thì chip giữ cỡ đầy đủ. Nhiều marker thì chip thu nhỏ dần cho vừa hàng; quá nhiều
+    thì chỉ vẽ một phần và gộp phần còn lại vào chip "+N" (marker xe luôn được giữ lại). Nhờ vậy
+    dải MARKERS IN VIEW không đổi kích thước theo số marker và khung xem camera không bị giật."""
+
+    HEIGHT = 39
+    FULL_WIDTH = 51
+    MIN_WIDTH = 24
+    SPACING = 6
+    OVERFLOW_WIDTH = 36
+    FULL_FONT_PX = 19
+    MIN_FONT_PX = 10
+    # (nền, viền, chữ)
+    _COLORS = {
+        True: ("#103328", "#2ecc71", "#b8f4d0"),     # marker xe
+        False: ("#33290b", "#f5c518", "#f7e3a1"),    # marker khác
+    }
+    _OVERFLOW_COLORS = ("#1c232c", "#5b6775", "#c3cbd6")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(self.HEIGHT)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.chips: list[QtWidgets.QLabel] = []     # mọi marker đang thấy, kể cả chip đang ẩn
+        self._vehicle_id: int | None = None
+        self._font_px = 0
+        self._overflow = self._new_label("")
+        self._overflow.setStyleSheet(self._style(self._OVERFLOW_COLORS, self.MIN_FONT_PX + 1))
+        self._overflow.hide()
+
+    def minimumSizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(0, self.HEIGHT)
+
+    def sizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(4 * self.FULL_WIDTH, self.HEIGHT)
+
+    def set_markers(self, marker_ids, vehicle_id: int) -> None:
+        for chip in self.chips:
+            chip.hide()                  # deleteLater chỉ chạy ở vòng lặp sau: ẩn ngay để không vẽ chồng
+            chip.setParent(None)
+            chip.deleteLater()
+        self.chips = []
+        self._vehicle_id = vehicle_id
+        for marker_id in marker_ids:
+            chip = self._new_label(f"{marker_id:02d}")
+            chip.setProperty("vehicle", marker_id == vehicle_id)
+            chip.setProperty("marker_id", marker_id)
+            self.chips.append(chip)
+        self._font_px = 0                            # ép áp lại kiểu cho chip mới
+        self._arrange()
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _new_label(self, text: str) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(text, self)
+        label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        label.setFixedHeight(self.HEIGHT)
+        return label
+
+    @staticmethod
+    def _style(colors: tuple[str, str, str], font_px: int) -> str:
+        background, border, text = colors
+        return (f"background: {background}; border: 1px solid {border}; border-radius: 6px; "
+                f"color: {text}; font: 700 {font_px}px Consolas;")
+
+    def _arrange(self) -> None:
+        chips, width, spacing = self.chips, self.width(), self.SPACING
+        if not chips:
+            self._overflow.hide()
+            return
+        count = len(chips)
+        fitted = (width - (count - 1) * spacing) / count
+        if fitted >= self.MIN_WIDTH:
+            chip_width = min(self.FULL_WIDTH, int(fitted))
+            shown = list(range(count))
+        else:
+            chip_width = self.MIN_WIDTH
+            room = width - self.OVERFLOW_WIDTH - spacing
+            shown = self._pick(max(0, room // (chip_width + spacing)))
+        font_px = max(self.MIN_FONT_PX,
+                      round(self.FULL_FONT_PX * chip_width / self.FULL_WIDTH))
+        if font_px != self._font_px:
+            self._font_px = font_px
+            for chip in chips:
+                chip.setStyleSheet(self._style(self._COLORS[bool(chip.property("vehicle"))], font_px))
+        hidden = count - len(shown)
+        total = len(shown) * chip_width + max(0, len(shown) - 1) * spacing
+        if hidden:
+            total += (spacing if shown else 0) + self.OVERFLOW_WIDTH
+        x = max(0, width - total)                    # dựa phải, như khi chưa có giới hạn
+        visible = set(shown)
+        for index, chip in enumerate(chips):
+            if index in visible:
+                chip.setGeometry(x, 0, chip_width, self.HEIGHT)
+                chip.show()
+                x += chip_width + spacing
+            else:
+                chip.hide()
+        if hidden:
+            self._overflow.setText(f"+{hidden}")
+            self._overflow.setToolTip("Not shown: " + ", ".join(
+                chips[i].text() for i in range(count) if i not in visible))
+            self._overflow.setGeometry(x, 0, self.OVERFLOW_WIDTH, self.HEIGHT)
+            self._overflow.show()
+        else:
+            self._overflow.hide()
+
+    def _pick(self, capacity: int) -> list[int]:
+        """Chỉ số các chip được vẽ khi chỉ có chỗ cho `capacity` chip; giữ chip marker xe."""
+        count = len(self.chips)
+        picked = list(range(min(capacity, count)))
+        vehicle = next((i for i, chip in enumerate(self.chips) if chip.property("vehicle")), None)
+        if picked and vehicle is not None and vehicle not in picked:
+            picked[-1] = vehicle
+        return sorted(picked)
+
+
 class RobotApp(QtWidgets.QMainWindow):
     motor_telemetry_received = QtCore.Signal(object, object)
     CAMERA_OPEN_TIMEOUT_S = 5.0
@@ -495,20 +646,22 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.camera_view, 1)
         self.marker_strip = QtWidgets.QFrame()
         self.marker_strip.setObjectName("panel")
+        # Cao cố định theo nội dung một dòng + hàng chip cao cố định: số marker không đổi được
+        # kích thước dải này, nên khung xem camera (phần còn lại của cột) không bị giật.
+        self.marker_strip.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
         strip_row = QtWidgets.QHBoxLayout(self.marker_strip)
         strip_text = QtWidgets.QVBoxLayout()
         strip_title = QtWidgets.QLabel("MARKERS IN VIEW")
         strip_title.setObjectName("sectionTitle")
-        self.marker_detail = QtWidgets.QLabel("No marker in view.")
+        self.marker_detail = ElidedLabel("No marker in view.")
         self.marker_detail.setObjectName("muted")
-        self.marker_detail.setWordWrap(True)
         strip_text.addWidget(strip_title)
         strip_text.addWidget(self.marker_detail)
-        strip_row.addLayout(strip_text, 1)
-        self.marker_chips_layout = QtWidgets.QHBoxLayout()
-        self.marker_chips: list[QtWidgets.QLabel] = []
+        strip_row.addLayout(strip_text, 2)
+        self.marker_chip_row = MarkerChipRow()
         self._marker_key: tuple | None = None
-        strip_row.addLayout(self.marker_chips_layout)
+        strip_row.addWidget(self.marker_chip_row, 3)
         self.marker_strip.hide()
         layout.addWidget(self.marker_strip)
         self.pose_label = QtWidgets.QLabel("POSE  —  waiting for camera")
@@ -531,12 +684,10 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.pose_log_label)
         return panel
 
-    _CHIP_STYLE = {
-        True: "background: #103328; border: 1px solid #2ecc71; border-radius: 6px; "
-              "color: #b8f4d0; font: 700 19px Consolas;",
-        False: "background: #33290b; border: 1px solid #f5c518; border-radius: 6px; "
-               "color: #f7e3a1; font: 700 19px Consolas;",
-    }
+    @property
+    def marker_chips(self) -> list[QtWidgets.QLabel]:
+        """Chip của mọi marker đang thấy (chip không đủ chỗ vẽ chỉ bị ẩn, vẫn có trong danh sách)."""
+        return self.marker_chip_row.chips
 
     def _show_markers(self, markers, vehicle_id: int) -> None:
         """Liệt kê mọi marker đang thấy; chỉ dựng lại khi danh sách đổi (khung đến ~30 Hz)."""
@@ -544,31 +695,17 @@ class RobotApp(QtWidgets.QMainWindow):
         if key == self._marker_key:
             return
         self._marker_key = key
-        while self.marker_chips_layout.count():
-            item = self.marker_chips_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        self.marker_chips = []
-        for marker_id in key[1]:
-            chip = QtWidgets.QLabel(f"{marker_id:02d}")
-            chip.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            chip.setFixedSize(51, 39)
-            is_vehicle = marker_id == vehicle_id
-            chip.setProperty("vehicle", is_vehicle)
-            chip.setStyleSheet(self._CHIP_STYLE[is_vehicle])
-            self.marker_chips_layout.addWidget(chip)
-            self.marker_chips.append(chip)
+        self.marker_chip_row.set_markers(key[1], vehicle_id)
         ids = key[1]
         if not ids:
             self.marker_detail.setText("No marker in view.")
         elif vehicle_id in ids:
             others = len(ids) - 1
             self.marker_detail.setText(
-                f"Vehicle marker {vehicle_id} in view (green)"
-                + (f"; {others} other marker(s) in amber." if others else "."))
+                f"Vehicle marker {vehicle_id} in view" + (f" + {others} other" if others else ""))
         else:
             self.marker_detail.setText(
-                f"Vehicle marker {vehicle_id} not in view; {len(ids)} other marker(s) in amber.")
+                f"Vehicle marker {vehicle_id} not in view, {len(ids)} other")
 
     def _clear_markers(self) -> None:
         self._marker_key = None

@@ -102,3 +102,98 @@ def test_a_lost_camera_does_not_leave_old_markers_on_screen(window):
     assert pump(window, lambda: window.camera_state.text() == "LOCAL CAMERA LOST")
     assert chips(window) == [] and "no marker" in window.marker_detail.text().lower()
     window.close_camera()
+
+
+# -- dải marker không đổi kích thước theo số marker (khung xem camera không bị giật) -----------
+
+from types import SimpleNamespace  # noqa: E402
+
+from autonomous_robot_pc.gui import MarkerChipRow  # noqa: E402
+
+
+def markers_with_ids(ids):
+    return [SimpleNamespace(marker_id=i) for i in ids]
+
+
+def strip_size(window, ids, vehicle_id=2):
+    window._marker_key = None
+    window._show_markers(markers_with_ids(ids), vehicle_id)
+    strip = window.marker_strip
+    return (strip.sizeHint().width(), strip.sizeHint().height(),
+            strip.minimumSizeHint().width(), strip.minimumSizeHint().height())
+
+
+def test_the_strip_size_does_not_depend_on_how_many_markers_are_in_view(window):
+    empty = strip_size(window, [])
+    assert strip_size(window, [2]) == empty
+    assert strip_size(window, range(8)) == empty
+    assert strip_size(window, range(50)) == empty
+
+
+def test_a_long_detail_text_does_not_make_the_strip_taller(window):
+    short = window.marker_detail.sizeHint().height()
+    window.marker_detail.setText("Vehicle marker 2 not in view; 48 other marker(s) in amber. " * 5)
+    assert window.marker_detail.sizeHint().height() == short
+    assert window.marker_detail.text().startswith("Vehicle marker 2")     # chữ đầy đủ vẫn đọc được
+
+
+def test_chips_keep_full_size_when_there_is_room(window):
+    row = window.marker_chip_row
+    row.resize(600, MarkerChipRow.HEIGHT)
+    window._marker_key = None
+    window._show_markers(markers_with_ids([0, 1, 3, 4, 5, 6]), 0)
+    widths = {chip.width() for chip in row.chips}
+    assert widths == {MarkerChipRow.FULL_WIDTH}
+    assert all(not chip.isHidden() for chip in row.chips) and row._overflow.isHidden()
+
+
+def test_chips_shrink_to_fit_the_row_before_anything_is_hidden(window):
+    row = window.marker_chip_row
+    row.resize(400, MarkerChipRow.HEIGHT)
+    window._marker_key = None
+    window._show_markers(markers_with_ids(range(12)), 2)
+    chips = sorted(row.chips, key=lambda chip: chip.x())
+    assert all(not chip.isHidden() for chip in chips) and row._overflow.isHidden()
+    assert MarkerChipRow.MIN_WIDTH <= chips[0].width() < MarkerChipRow.FULL_WIDTH
+    assert chips[0].x() >= 0 and chips[-1].geometry().right() < row.width()
+    assert all(a.geometry().right() < b.x() for a, b in zip(chips, chips[1:]))      # không chồng nhau
+
+
+def test_too_many_markers_collapse_into_a_plus_n_chip_and_keep_the_vehicle(window):
+    row = window.marker_chip_row
+    row.resize(400, MarkerChipRow.HEIGHT)
+    window._marker_key = None
+    window._show_markers(markers_with_ids(range(50)), 49)      # marker xe có id lớn nhất
+    shown = [chip for chip in row.chips if not chip.isHidden()]
+    assert 0 < len(shown) < 50 and not row._overflow.isHidden()
+    assert row._overflow.text() == f"+{50 - len(shown)}"
+    assert "49" not in row._overflow.toolTip()                  # marker xe không nằm trong phần bị gộp
+    assert any(chip.property("vehicle") and chip.text() == "49" for chip in shown)
+    assert len(row.chips) == 50                                 # danh sách vẫn đủ mọi marker
+    boxes = sorted([chip.geometry() for chip in shown] + [row._overflow.geometry()],
+                   key=lambda box: box.x())
+    assert boxes[0].x() >= 0 and boxes[-1].right() < row.width()
+    assert all(a.right() < b.x() for a, b in zip(boxes, boxes[1:]))
+
+
+def test_a_very_narrow_row_still_shows_the_count(window):
+    row = window.marker_chip_row
+    row.resize(20, MarkerChipRow.HEIGHT)
+    window._marker_key = None
+    window._show_markers(markers_with_ids(range(5)), 2)
+    assert all(chip.isHidden() for chip in row.chips)
+    assert row._overflow.text() == "+5"
+
+
+def test_resizing_the_row_re_fits_the_same_chips_without_rebuilding_them(window):
+    window.show()                       # widget chưa hiện thì Qt chưa gửi sự kiện đổi cỡ
+    window.marker_strip.show()
+    row = window.marker_chip_row
+    row.setFixedWidth(600)
+    window._marker_key = None
+    window._show_markers(markers_with_ids(range(12)), 2)
+    before = list(row.chips)
+    wide = row.chips[0].width()
+    row.setFixedWidth(380)
+    assert list(row.chips) == before and all(a is b for a, b in zip(row.chips, before))
+    assert row.chips[0].width() < wide
