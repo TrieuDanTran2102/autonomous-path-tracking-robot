@@ -92,6 +92,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             else:
                 self._send(200, sample)
+        elif self.path == "/v1/telemetry/imu":
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            sample = self.server.read_imu_telemetry()
+            if sample is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send(200, sample, no_store=True)
         elif self.path.startswith(COMMAND_RESULT_PREFIX):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -212,7 +221,7 @@ def heartbeat_online(age_ms):
 class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
-                 read_command_result=None, simulated=False,
+                 read_imu_telemetry=lambda: None, read_command_result=None, simulated=False,
                  pose_intake=None):
         self.token = token
         self.pose_intake = pose_intake
@@ -220,6 +229,7 @@ class PiHttpServer(ThreadingHTTPServer):
         self.mission_store = mission_store
         self.command_backend = command_backend
         self.read_motor_telemetry = read_motor_telemetry
+        self.read_imu_telemetry = read_imu_telemetry
         self.read_command_result = read_command_result
         self.simulated = simulated
         super().__init__(address, Handler)

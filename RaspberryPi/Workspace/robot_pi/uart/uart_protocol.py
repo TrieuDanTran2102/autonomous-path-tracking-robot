@@ -23,6 +23,7 @@ from robot_pi.uart.uart_frame import (
     STATUS_ERRORS, STATUS_EVENTS, Command, PacketParser, Status, StatusMsg, crc8, encode,
     pack_rear_speed_percent, seq_str, status_to_str,
 )
+from robot_pi.uart.uart_imu import ImuSample, ImuTelemetry
 from robot_pi.uart.uart_link import LIVENESS_COMMANDS, UartLink
 from robot_pi.uart.uart_telemetry import TELEMETRY_MAX_AGE_S, TELEMETRY_PAIR_TIMEOUT_S, TelemetryAssembler
 
@@ -83,6 +84,7 @@ class UartProtocol:
             timeout=lambda: COMMAND_TIMEOUT_S,
         )
         self._telemetry = TelemetryAssembler()
+        self._imu = ImuTelemetry()
         self._parser = PacketParser()
         self._status_q: queue.Queue[StatusMsg] = queue.Queue(QUEUE_LEN)
         self._handlers: dict[int, StatusHandler] = {
@@ -168,6 +170,15 @@ class UartProtocol:
     def clear_motor_telemetry(self) -> None:
         self._telemetry.clear()
 
+    def read_imu_telemetry(self) -> dict | None:
+        return self._imu.read()
+
+    def imu_samples_since(self, sample_id: int) -> list[ImuSample]:
+        return self._imu.samples_since(sample_id)
+
+    def clear_imu_telemetry(self) -> None:
+        self._imu.clear()
+
     def on_status(self, status_id: int) -> Callable[[StatusHandler], StatusHandler]:
         def register(fn: StatusHandler) -> StatusHandler:
             self._handlers[int(status_id)] = fn
@@ -221,6 +232,12 @@ class UartProtocol:
                 if msg.id in (Status.TELEMETRY_REAR_LEFT_SPEED_MMPS,
                               Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS):
                     self._telemetry.accept(msg)
+                    continue
+                if msg.id == Status.TELEMETRY_IMU_GZ_MRAD_S:
+                    self._imu.accept_gz(msg)
+                    continue
+                if msg.id == Status.TELEMETRY_IMU_STATE:
+                    self._imu.accept_state(msg)
                     continue
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
                     self._link.record_ack()

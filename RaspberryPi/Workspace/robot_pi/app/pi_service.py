@@ -177,6 +177,10 @@ class HttpComponent:
                 lambda: uart.read_motor_telemetry()
                 if heartbeat_online(uart.heartbeat_ack_age_ms()) else None
             )
+            self.server.read_imu_telemetry = (
+                lambda: uart.read_imu_telemetry()
+                if heartbeat_online(uart.heartbeat_ack_age_ms()) else None
+            )
         self.thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, name="Pi HTTP"
         )
@@ -331,6 +335,7 @@ class PiService:
                     self.uart.alive()
                     if not heartbeat_online(self.uart.heartbeat_ack_age_ms()):
                         self.uart.clear_motor_telemetry()
+                        self.uart.clear_imu_telemetry()
                 self.stop_event.wait(ALIVE_STEP)
         except Exception as exc:
             if self.report.shutdown_reason != "task_failure":

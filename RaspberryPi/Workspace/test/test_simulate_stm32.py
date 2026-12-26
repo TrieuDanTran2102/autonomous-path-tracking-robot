@@ -204,6 +204,32 @@ class SimulatorTest(unittest.TestCase):
                 wait_for(lambda sample: sample["sample_id"] > last["sample_id"] and sample["age_ms"] < 500,
                          telemetry)
 
+                imu_path = "/v1/telemetry/imu"
+                http_error(401, "unauthorized", imu_path, "wrong-token")
+                self.assertEqual(request(imu_path, token), (204, b""))   # no gyro samples yet
+
+                def imu():
+                    code, body = request(imu_path, token)
+                    return json.loads(body) if body else None
+
+                send("gyro normal")
+                sample = wait_for(lambda value: value is not None, imu)
+                self.assertEqual(sample["state"], 2)
+                self.assertEqual(sample["yaw_rate_rad_s"], 0.1)
+                self.assertLess(sample["age_ms"], 200)
+                send("gyro zero")
+                wait_for(lambda value: value is not None and value["yaw_rate_rad_s"] == 0, imu)
+                send("gyro missing")
+                wait_for(lambda value: value is None, imu)      # absent MPU: 204, not a stale value
+                send("gyro normal")
+                again = wait_for(lambda value: value is not None, imu)
+                self.assertGreater(again["sample_id"], sample["sample_id"])
+                send("gyro off")
+                wait_for(lambda value: value is None, imu)      # too old after 200 ms
+                send("gyro bogus")                              # unknown mode: help, nothing changes
+                time.sleep(0.2)
+                self.assertEqual(request(imu_path, token), (204, b""))
+
                 time.sleep((MOTOR_LINK_MAX_ACK_AGE_MS + 100) / 1000)
                 self.assertTrue(status()["online"])
                 send("off")
