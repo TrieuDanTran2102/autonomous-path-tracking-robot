@@ -125,16 +125,21 @@ class FaultTest(unittest.TestCase):
 
 
 class ConfigTest(unittest.TestCase):
-    def test_defaults_are_disabled(self):
-        self.assertFalse(load_follower_config({}).enabled)
+    def test_defaults_are_the_bench_values(self):
+        config = load_follower_config({})
+        self.assertEqual((config.enabled, config.min_percent, config.drive_percent,
+                          config.turn_percent, config.max_percent), (True, 20, 25, 25, 30))
+
+    def test_follower_can_be_switched_off(self):
+        self.assertFalse(load_follower_config({"PI_FOLLOWER_ENABLED": "0"}).enabled)
 
     def test_environment_values(self):
         config = load_follower_config({"PI_FOLLOWER_ENABLED": "1",
-                                       "PI_FOLLOWER_DRIVE_PERCENT": "15",
+                                       "PI_FOLLOWER_DRIVE_PERCENT": "22",
                                        "PI_FOLLOWER_GOAL_TOLERANCE_M": "0.1",
                                        "PI_FOLLOWER_LEFT_SIGN": "-1"})
         self.assertEqual((config.enabled, config.drive_percent, config.goal_tolerance_m,
-                          config.left_sign), (True, 15, 0.1, -1))
+                          config.left_sign), (True, 22, 0.1, -1))
 
     def test_bad_values_are_refused(self):
         for name, value in (("PI_FOLLOWER_ENABLED", "yes"), ("PI_FOLLOWER_DRIVE_PERCENT", "50"),

@@ -190,7 +190,8 @@ class PathTest(unittest.TestCase):
         final = math.hypot(world.x - points[-1][0], world.y - points[-1][1])
         self.assertLessEqual(final, tolerance, f"final error {final:.3f} m")
         speeds = [args for _, name, args in stm32.log if name == "SPEED"]
-        self.assertTrue(all(max(abs(v) for v in args) <= 20 for args in speeds))
+        cap = FollowerConfig().max_percent
+        self.assertTrue(all(max(abs(v) for v in args) <= cap for args in speeds))
         return world, stm32
 
     def test_one_point(self):

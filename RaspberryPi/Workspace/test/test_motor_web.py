@@ -184,6 +184,72 @@ class MotorWebTest(unittest.TestCase):
         self.assertFalse(failed["result"]["confirmed"])
         self.assertEqual(self.commands()[-2:], [Command.ENABLE_REAR_SPEED, Command.STOP])
 
+    def collapsed(self):
+        commands = self.commands()
+        return [c for i, c in enumerate(commands)
+                if not (c == Command.SET_REAR_SPEED_PERCENT
+                        and commands[i - 1] == Command.SET_REAR_SPEED_PERCENT)]
+
+    def test_drive_pad_validation(self):
+        _, page = self.request("GET", "/")
+        self.assertIn(b'data-direction="forward"', page)
+        self.assertIn(b'id="drive-hold"', page)
+        for payload in ({"direction": "sideways", "percent": 20, "hold": 3},
+                        {"direction": "forward", "percent": 0, "hold": 3},
+                        {"direction": "forward", "percent": 101, "hold": 3},
+                        {"direction": "forward", "percent": 20.5, "hold": 3},
+                        {"direction": "forward", "percent": 20, "hold": 0.4},
+                        {"direction": "forward", "percent": 20, "hold": 30.5},
+                        {"direction": "forward", "percent": 20, "hold": True},
+                        {"direction": "forward", "percent": 20}):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.request("POST", "/drive", payload)[0], 400)
+        self.assertEqual(self.commands(), [])
+
+    # Heartbeat loss has its own test; a loaded test machine can delay the simulated
+    # heartbeat ACK past 300 ms, so the drive tests use a looser threshold.
+    @patch("RaspberryPi.Workspace.test.motor_bench.HEARTBEAT_FRESH_MS", 2000)
+    def test_drive_one_click_then_change_direction_then_auto_stop(self):
+        self.assertEqual(self.request("POST", "/drive",
+                                      {"direction": "forward", "percent": 20, "hold": 1})[0], 202)
+        active = self.wait_for(lambda state: state["phase"] == "active" and not state["busy"])
+        self.assertEqual(active["target"], {"RL": 20, "RR": 20})
+        self.assertEqual(self.collapsed(), [Command.STOP, Command.SYNC, Command.START,
+                                            Command.SET_REAR_SPEED_PERCENT,
+                                            Command.ENABLE_REAR_SPEED])
+        time.sleep(0.3)
+        self.assertEqual(self.request("POST", "/drive",
+                                      {"direction": "rotate_left", "percent": 25, "hold": 1})[0], 202)
+        turned = self.wait_for(lambda state: state["target"] == {"RL": -25, "RR": 25}
+                               and not state["busy"])
+        self.assertEqual(turned["phase"], "active")
+        self.assertGreater(turned["remaining_ms"], 800, "a new direction restarts the hold")
+        self.assertEqual(self.serial.target, (-25, 25))
+        stopped = self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"]
+                                and state["result"] and state["result"]["command"] == "AUTO_STOP")
+        self.assertEqual(stopped["result"]["reason"], "deadline_expired")
+        # Changing direction sends only a new target: no second STOP/SYNC/START or enable.
+        self.assertEqual(self.collapsed(), [Command.STOP, Command.SYNC, Command.START,
+                                            Command.SET_REAR_SPEED_PERCENT,
+                                            Command.ENABLE_REAR_SPEED,
+                                            Command.SET_REAR_SPEED_PERCENT, Command.STOP])
+        self.assertGreaterEqual(self.commands().count(Command.SET_REAR_SPEED_PERCENT), 6,
+                                "an active drive must keep refreshing the target")
+
+    @patch("RaspberryPi.Workspace.test.motor_bench.HEARTBEAT_FRESH_MS", 2000)
+    def test_drive_directions_and_stop_button(self):
+        for direction, expected in (("reverse", (-30, -30)), ("rotate_right", (30, -30))):
+            with self.subTest(direction=direction):
+                self.assertEqual(self.request("POST", "/drive",
+                                              {"direction": direction, "percent": 30,
+                                               "hold": 5})[0], 202)
+                self.wait_for(lambda state: state["phase"] == "active" and not state["busy"])
+                self.assertEqual(self.serial.target, expected)
+                self.assertEqual(self.request("POST", "/stop")[0], 202)
+                stopped = self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"])
+                self.assertTrue(stopped["result"]["confirmed"])
+                self.assertEqual(self.commands()[-1], Command.STOP)
+
     def test_halt_button_and_shutdown_active_session(self):
         self.assertEqual(self.request("POST", "/run", {"command": "BRAKE"})[0], 202)
         self.wait_for(lambda state: not state["busy"] and state["result"] is not None)

@@ -17,14 +17,15 @@ _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 class FollowerConfig:
     """Percent values are the 0x70 units: 100 % = SPEED_CONTROLLER_MAX_TARGET_RPM (500 RPM).
 
-    None of the numbers below has been tuned on the vehicle yet.
+    Speeds come from the 26/12 bench run: below about 20 % (100 RPM) the P loop
+    (Kp 0.008) does not give enough PWM to start the wheels. The rest is not tuned yet.
     """
 
-    enabled: bool = False              # START stays refused until PI_FOLLOWER_ENABLED=1
-    drive_percent: int = 10            # straight driving speed
-    turn_percent: int = 12             # rotate-in-place speed
-    min_percent: int = 5               # below this the wheels do not move (measure on the bench)
-    max_percent: int = 20              # hard cap for any wheel command
+    enabled: bool = True               # PI_FOLLOWER_ENABLED=0 makes START refuse again
+    drive_percent: int = 25            # straight driving speed
+    turn_percent: int = 25             # rotate-in-place speed
+    min_percent: int = 20              # below this the wheels do not start (bench, 26/12)
+    max_percent: int = 30              # hard cap for any wheel command
     steer_max_percent: int = 4         # largest left/right difference while driving
     steer_gain: float = 12.0           # percent per radian of heading error while driving
     goal_tolerance_m: float = 0.08     # a waypoint closer than this is reached

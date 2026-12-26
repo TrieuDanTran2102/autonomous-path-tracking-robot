@@ -32,6 +32,12 @@ TARGET_WAIT_S = 5.0
 # Firmware cuts the motors when no 0x70 arrives for 500 ms while rear speed control is on
 # (rear_speed_watchdog.c), so an active speed hold repeats the confirmed target.
 TARGET_REFRESH_S = 0.2
+# One-click speed-controlled driving: the sign of (RL, RR) for each direction.
+DRIVE_DIRECTIONS = {
+    "forward": (1, 1), "reverse": (-1, -1), "rotate_left": (-1, 1), "rotate_right": (1, -1),
+}
+MIN_DRIVE_HOLD_S = 0.5
+MAX_DRIVE_HOLD_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -48,7 +54,7 @@ class BenchAction:
         if self.command is not None:
             return self.command.name
         return {"set_speed": "SET_REAR_SPEED_PERCENT", "enable": "ENABLE_REAR_SPEED",
-                "disable": "DISABLE_REAR_SPEED", "stop": "STOP"}[self.kind]
+                "disable": "DISABLE_REAR_SPEED", "stop": "STOP", "drive": "DRIVE"}[self.kind]
 
 
 @dataclass
@@ -336,6 +342,39 @@ class Bench(logging.Handler):
             self._stop_and_reset()
             return False
 
+    def _drive(self, action: BenchAction) -> bool:
+        """Set the target, enable speed control if needed, and (re)start the hold.
+
+        From idle this prepares STOP -> SYNC -> START first. While a hold is active it only
+        sends the new 0x70 target, so the direction changes without stopping.
+        """
+        with self.guard:
+            phase, deadline = self.session.phase, self.session.deadline
+        try:
+            if phase == "idle":
+                self._prepare()
+                deadline = None
+            else:
+                self._require_link(deadline=deadline)
+            command_id = self.uart.request_rear_speed_percent(action.left, action.right)
+            logging.info("Drive RL=%d%% RR=%d%% hold_s=%.1f command_id=%s",
+                         action.left, action.right, action.hold, command_id)
+            self._confirmed(command_id, deadline=deadline)
+            if phase != "active":
+                command_id = self.uart.request_rear_speed_control(True)
+                logging.info("Enable rear speed control command_id=%s", command_id)
+                self._confirmed(command_id)
+            with self.guard:
+                self.session = SpeedSession(phase="active", left=action.left, right=action.right,
+                                            deadline=time.monotonic() + action.hold)
+                self.refreshed_at = time.monotonic()
+            logging.info("Drive hold started duration_s=%.1f", action.hold)
+            return True
+        except (OSError, RuntimeError) as exc:
+            logging.error("Drive interrupted: %s", exc)
+            self._stop_and_reset()
+            return False
+
     def _disable_speed(self) -> bool:
         try:
             with self.guard:
@@ -418,6 +457,8 @@ class Bench(logging.Handler):
                     confirmed = self._enable_speed(action)
                 elif action.kind == "disable":
                     confirmed = self._disable_speed()
+                elif action.kind == "drive":
+                    confirmed = self._drive(action)
             except Exception:
                 logging.exception("Bench request failed")
                 self._stop_and_reset()

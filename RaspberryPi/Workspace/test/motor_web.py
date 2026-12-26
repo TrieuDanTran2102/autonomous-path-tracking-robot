@@ -12,7 +12,8 @@ from secrets import randbelow
 import signal
 
 from RaspberryPi.Workspace.test.motor_bench import (
-    Bench, BenchAction, BenchFakeSerial, COMMAND_GROUPS, HALT_COMMANDS,
+    Bench, BenchAction, BenchFakeSerial, COMMAND_GROUPS, DRIVE_DIRECTIONS, HALT_COMMANDS,
+    MAX_DRIVE_HOLD_S, MIN_DRIVE_HOLD_S,
 )
 from RaspberryPi.Workspace.test.motor_sequence_test import MIN_HOLD_S, MAX_HOLD_S, PORT
 from robot_pi.uart.uart_protocol import UartProtocol
@@ -71,6 +72,19 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("invalid_percent")
         return value
 
+    @staticmethod
+    def drive_action(payload):
+        direction, speed, hold = payload["direction"], payload["percent"], payload["hold"]
+        if type(direction) is not str or direction not in DRIVE_DIRECTIONS:
+            raise ValueError("invalid_direction")
+        if type(speed) is not int or not 1 <= speed <= 100:
+            raise ValueError("invalid_percent")
+        if type(hold) not in (int, float) or not MIN_DRIVE_HOLD_S <= hold <= MAX_DRIVE_HOLD_S:
+            raise ValueError("invalid_hold")
+        left_sign, right_sign = DRIVE_DIRECTIONS[direction]
+        return BenchAction("drive", left=left_sign * speed, right=right_sign * speed,
+                           hold=float(hold))
+
     def do_GET(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
@@ -85,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
-        if self.path not in ("/run", "/rear-speed", "/rear-control", "/stop"):
+        if self.path not in ("/run", "/rear-speed", "/rear-control", "/drive", "/stop"):
             return self.reply(404, error="not_found")
         supplied = self.headers.get("X-Bench-Token", "").encode()
         if not hmac.compare_digest(supplied, self.bench.token.encode()):
@@ -104,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
                         "run", command=command,
                         hold=None if command in HALT_COMMANDS else self.hold_seconds(payload["hold"]),
                     )
+                elif self.path == "/drive":
+                    action = self.drive_action(payload)
                 elif self.path == "/rear-speed":
                     action = BenchAction("set_speed", left=self.percent(payload["left"]),
                                          right=self.percent(payload["right"]))

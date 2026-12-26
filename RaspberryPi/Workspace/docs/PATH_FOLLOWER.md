@@ -2,23 +2,88 @@
 
 Bộ bám đường nhận mission (danh sách điểm), đọc **Pose xe** mà PC gửi qua `POST /v1/pose`, rồi mỗi 0,1 giây gửi phần trăm tốc độ hai bánh sau xuống STM32 bằng opcode `0x70`. Mở lại mục "Bộ bám đường" đã tạm hoãn trong [.scratch/overhead-camera-pc/deferred-work.md](../../../.scratch/overhead-camera-pc/deferred-work.md), theo [ADR 0003](../../../docs/adr/0003-pi-runs-path-tracker.md). Chưa có Bộ lập đường: Pi đi thẳng giữa các điểm đã vẽ.
 
-**Chưa chạy trên xe.** Mọi con số mặc định dưới đây chưa được chỉnh trên xe thật; chỉ mới qua test và mô phỏng.
+**Chưa chạy bám đường trên xe.** Tốc độ mặc định lấy từ lần thử bàn ngày 26/12: dưới khoảng 20 % (100 RPM) bộ P của STM32 (Kp 0,008) không cho đủ PWM để bánh bắt đầu quay. Các số khác mới qua test và mô phỏng.
+
+## Đầu vào và đầu ra
+
+```
+PC (camera + dashboard)            Raspberry Pi                      STM32
+Mission: danh sách điểm ──────────► MissionRunner ── 0x70 (L %, R %) ──► motor
+Pose: x, y, heading (~30 Hz) ─────► PathFollower (10 Hz)
+START / STOP ─────────────────────►               ◄── ACK + heartbeat ──
+```
+
+| | Nội dung | Đơn vị |
+| --- | --- | --- |
+| Vào: mission | `POST /v1/mission`, `waypoints: [{x_m, y_m}, ...]`, đi lần lượt | mét, khung sân |
+| Vào: pose | `POST /v1/pose` từ PC: `x_m`, `y_m`, `heading_rad` | mét, radian |
+| Vào: lệnh | `START`, `STOP` qua `POST /v1/commands` | |
+| Ra: tốc độ | `0x70` mỗi 0,1 s, rồi `0x71` bật điều tốc một lần | % của 500 RPM, -100..100 |
+| Ra: trạng thái | `GET /v1/mission/status` | |
 
 ## Thuật toán: quay rồi đi
 
 Quy ước góc giống camera PC: radian, 0 theo trục +x của sân, ngược chiều kim đồng hồ là dương. Quay trái thì bánh trái âm, bánh phải dương.
 
-1. Tới gần điểm hơn `GOAL_TOLERANCE_M` thì chuyển sang điểm kế tiếp; hết điểm thì STOP, trạng thái `DONE`.
-2. Lệch hướng lớn hơn `TURN_ENTER_DEG` (25°): **quay tại chỗ** với `TURN_PERCENT`.
-3. Lệch dưới `TURN_EXIT_DEG` (10°): **đi thẳng** với `DRIVE_PERCENT`, sửa hướng tối đa ±`STEER_MAX_PERCENT`.
-4. Giữa hai ngưỡng thì giữ chế độ đang chạy, để xe không rung qua lại.
-5. Còn dưới `SLOW_RADIUS_M` (0,2 m) thì giảm tốc, nhưng không thấp hơn `MIN_PERCENT`.
+Mỗi chu kỳ 0,1 s, với pose `(x, y, θ)` và điểm đích hiện tại `(xt, yt)`:
+
+```
+d   = sqrt((xt - x)^2 + (yt - y)^2)           # khoảng cách tới điểm
+e   = wrap(atan2(yt - y, xt - x) - θ)         # góc lệch, trong (-180°, 180°]
+```
+
+1. **Tới điểm:** `d < GOAL_TOLERANCE_M` (0,08 m) thì chuyển sang điểm kế tiếp; hết điểm thì STOP, trạng thái `DONE`.
+2. **Chọn chế độ, có trễ (hysteresis):**
+   - đang DRIVE mà `|e| > TURN_ENTER_DEG` (25°) thì chuyển TURN;
+   - đang TURN mà `|e| < TURN_EXIT_DEG` (10°) thì chuyển DRIVE;
+   - giữa 10° và 25° thì giữ chế độ cũ, để xe không giật qua lại.
+3. **TURN, quay tại chỗ:**
+   ```
+   k = clamp(|e| / 45°, 0.5, 1)
+   v = max(MIN_PERCENT, round(TURN_PERCENT * k))
+   e > 0 (điểm ở bên trái):  L = -v, R = +v
+   e < 0 (điểm ở bên phải):  L = +v, R = -v
+   ```
+4. **DRIVE, đi tới và sửa hướng (điều khiển P theo góc):**
+   ```
+   k     = clamp(d / SLOW_RADIUS_M, 0.5, 1)              # gần điểm (< 0,2 m) thì chậm lại
+   base  = max(MIN_PERCENT, round(DRIVE_PERCENT * k))
+   steer = clamp(round(STEER_GAIN * e), -STEER_MAX_PERCENT, +STEER_MAX_PERCENT)
+   L = base - steer,  R = base + steer
+   ```
+   Điểm lệch sang trái (`e > 0`) thì bánh phải nhanh hơn, xe cong về trái.
+5. **Giới hạn và đi dây:** kẹp `L`, `R` trong ±`MAX_PERCENT`, nhân `LEFT_SIGN`, `RIGHT_SIGN`, đổi chỗ nếu `SWAP_SIDES=1`.
+
+Ví dụ với mặc định (MIN 20, DRIVE 25, TURN 25, MAX 30, STEER_GAIN 12, STEER_MAX 4):
+
+| Tình huống | Chế độ | L | R |
+| --- | --- | --- | --- |
+| Điểm ở sau lưng, bên trái (`e = 120°`) | TURN | -25 | 25 |
+| Lệch phải 30° (`e = -30°`) | TURN, `k = 0,67` | 20 | -20 |
+| Còn 0,5 m, lệch trái 5° | DRIVE | 24 | 26 |
+| Còn 0,1 m, thẳng hướng | DRIVE, `k = 0,5` | 20 | 20 |
+
+### Kiểm tra tiến độ
+
+Ở mỗi chế độ, Pi nhớ giá trị tốt nhất (khoảng cách khi DRIVE, `|e|` khi TURN):
+
+- Không cải thiện thêm `MIN_PROGRESS_M` (2 cm) hoặc `MIN_TURN_PROGRESS_DEG` (4°) trong `PROGRESS_WINDOW_S` (4 s) thì dừng, báo `no_progress` (xe kẹt, bánh không đủ lực).
+- Xa hơn mức tốt nhất 0,15 m thì báo `moving_away_from_waypoint`; góc lệch tăng thêm 45° thì báo `turning_wrong_way`. Hai lỗi này thường do chiều bánh sai.
+
+### Luồng chạy (`MissionRunner`)
+
+1. `START`: kiểm tra đã có mission, pose `usable`, liên kết motor sống. Trả `STARTING`.
+2. Chuẩn bị: STOP → SYNC → START với STM32, chờ xác nhận từng bước.
+3. Mỗi 0,1 s: đọc pose, chạy `PathFollower.step`, gửi `0x70` và chờ xác nhận; lần đầu gửi thêm `0x71` bật điều tốc. Firmware tự cắt motor nếu quá 500 ms không nhận `0x70` mới.
+4. Dừng (tới đích, lỗi, mất pose, STOP): gửi STOP, ghi lý do vào `GET /v1/mission/status`.
+
+**Bánh phía trong khúc cua** chạy `base - steer`: còn 21 % khi ở xa điểm (25 - 4), và chỉ 16 % khi gần điểm (20 - 4), tức thấp hơn `MIN_PERCENT`. Bánh đang quay thường vẫn giữ được; nếu thấy bánh trong khựng lại thì giảm `PI_FOLLOWER_STEER_MAX_PERCENT` xuống 2 hoặc tăng `DRIVE_PERCENT`.
 
 Mã: [path_follower.py](../robot_pi/follower/path_follower.py) (logic thuần), [mission_runner.py](../robot_pi/follower/mission_runner.py) (luồng chạy).
 
 ## Bật và chạy
 
-Trong `~/.config/robot-pi/main.env` trên Pi, thêm `PI_FOLLOWER_ENABLED=1` rồi khởi động lại `main.py`. Khi chưa bật, `START` trả `409 mission_start_unavailable` như trước.
+Bộ bám đường **bật sẵn**, không cần thêm gì vào `~/.config/robot-pi/main.env`. Muốn tắt (để `START` trả `409 mission_start_unavailable` như trước), thêm `PI_FOLLOWER_ENABLED=0` rồi khởi động lại `main.py`.
 
 Trên dashboard: **Send mission** → **START**. `START` chỉ được nhận khi Pi đã nhận một mission trong lần chạy này, pose `usable`, liên kết motor còn sống và chưa có mission nào đang chạy. Trước khi chạy, Pi làm STOP → SYNC → START với STM32 và chờ từng bước được xác nhận.
 
@@ -56,9 +121,9 @@ Chưa đạt bước nào thì dừng ở đó. Luôn có người cầm sẵn c
 2. **Kê bánh khỏi mặt đất.** Trên Pi, từ gốc repo, chạy bàn thử web:
    `PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.motor_web --real-uart`
    - Đặt tốc độ `RL=10, RR=10`, bật điều tốc: cả hai bên phải **quay tiến**. Bên nào quay lùi thì đặt `PI_FOLLOWER_LEFT_SIGN=-1` hoặc `PI_FOLLOWER_RIGHT_SIGN=-1`; nếu lệnh trái làm bên phải quay thì đặt `PI_FOLLOWER_SWAP_SIDES=1`.
-   - Giảm dần đến mức % nhỏ nhất bánh còn quay; ghi vào `PI_FOLLOWER_MIN_PERCENT`, và đặt `DRIVE_PERCENT`, `TURN_PERCENT` cao hơn mức đó.
+   - Mặc định đã là `MIN_PERCENT=20`, `DRIVE_PERCENT=25`, `TURN_PERCENT=25`, `MAX_PERCENT=30` (đo 26/12). Chỉ đổi nếu xe khác đi.
    - Tắt `motor_web` (Ctrl+C) trước khi chạy `main.py`, vì hai chương trình không dùng chung UART được.
-3. **Vẫn kê bánh**, đặt `PI_FOLLOWER_ENABLED=1`, chạy `python3 RaspberryPi/Workspace/main.py`. Trên dashboard: mở camera, **Send mission** với 1 điểm, bấm **START**.
+3. **Vẫn kê bánh**, chạy `python3 RaspberryPi/Workspace/main.py`. Trên dashboard: mở camera, **Send mission** với 1 điểm, bấm **START**.
    - Xoay xe bằng tay: chiều bánh phải đổi theo hướng tới điểm.
    - Che marker: bánh dừng ngay, `GET /v1/mission/status` báo `pose_unusable`.
    - Bấm STOP giữa chừng: bánh dừng, báo `operator_stop`.

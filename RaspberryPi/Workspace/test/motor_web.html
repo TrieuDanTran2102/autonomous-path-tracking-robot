@@ -14,7 +14,9 @@
   input { width: 8rem; box-sizing: border-box; }
   button { background: #275b86; color: white; border: 1px solid #6da4ce; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  #stop { background: #931d32; border-color: #e5788b; }
+  #stop, #drive-stop { background: #931d32; border-color: #e5788b; }
+  .drive-pad { display: grid; grid-template-columns: repeat(3, 9rem); gap: .6rem; margin: 1rem 0; }
+  .drive-pad button { padding: .9rem .7rem; font-weight: 600; }
   .note { color: #b7c5d2; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8rem; max-height: 24rem;
     overflow: auto; background: #1b2834; padding: 1rem; border-radius: .4rem; }
@@ -28,9 +30,22 @@
   <button id="stop" type="button">STOP ưu tiên</button>
 </div>
 <p class="note">Lệnh chạy dùng thời gian đã nhập tại lúc bấm. Mỗi lượt chuẩn bị STOP → SYNC → START, rồi tự STOP khi hết hạn.</p>
+<h2>Lái bằng điều tốc</h2>
+<div class="controls">
+  <label>Tốc độ (%) <input id="drive-percent" type="number" value="20" min="1" max="100" step="1" required></label>
+  <label>Thời gian chạy (giây) <input id="drive-hold" type="number" value="3" min="0.5" max="30" step="0.5" required></label>
+</div>
+<div class="drive-pad">
+  <span></span><button class="drive" data-direction="forward" type="button">▲ Tiến</button><span></span>
+  <button class="drive" data-direction="rotate_left" type="button">⟲ Xoay trái</button>
+  <button id="drive-stop" type="button">■ Dừng</button>
+  <button class="drive" data-direction="rotate_right" type="button">⟳ Xoay phải</button>
+  <span></span><button class="drive" data-direction="reverse" type="button">▼ Lùi</button><span></span>
+</div>
+<p class="note">Bấm một hướng là chạy ngay (STOP → SYNC → START, đặt tốc độ, bật điều tốc). Đang chạy mà bấm hướng khác thì đổi hướng luôn và đếm lại thời gian chạy. Hết thời gian hoặc bấm Dừng sẽ gửi STOP. 100 % = 500 RPM.</p>
 <h2>Bánh và nhóm bánh</h2>
 <div id="wheels" class="grid"></div>
-<h2>Di chuyển</h2>
+<h2>Di chuyển vòng hở (duty cố định, không điều tốc)</h2>
 <div id="drive" class="grid"></div>
 <h2>Kiểu dừng</h2>
 <div id="halt" class="grid"></div>
@@ -76,6 +91,15 @@
     return Number.isInteger(value) && value >= -100 && value <= 100 ? value : null;
   }
 
+  function driveSettings() {
+    const speed = $("drive-percent"), time = $("drive-hold");
+    if (!speed.reportValidity() || !time.reportValidity()) return null;
+    const percent = Number(speed.value), hold = Number(time.value);
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) return null;
+    if (!Number.isFinite(hold) || hold < 0.5 || hold > 30) return null;
+    return {percent, hold};
+  }
+
   function addButtons(groups) {
     for (const [group, commands] of Object.entries(groups)) {
       const container = $(group);
@@ -106,6 +130,8 @@
     for (const button of document.querySelectorAll(".motor-command")) {
       button.disabled = !ready || state.phase !== "idle";
     }
+    for (const button of document.querySelectorAll(".drive")) button.disabled = !ready;
+    $("drive-stop").disabled = false;
     $("set-speed").disabled = !ready;
     $("enable-speed").disabled = !ready || state.phase !== "target_set" ||
       !state.target || (state.target.RL === 0 && state.target.RR === 0);
@@ -163,6 +189,13 @@
   });
   $("disable-speed").addEventListener("click", () => post("/rear-control", {enabled: false}));
   $("stop").addEventListener("click", () => post("/stop", {}));
+  $("drive-stop").addEventListener("click", () => post("/stop", {}));
+  for (const button of document.querySelectorAll(".drive")) {
+    button.addEventListener("click", () => {
+      const settings = driveSettings();
+      if (settings) post("/drive", {direction: button.dataset.direction, ...settings});
+    });
+  }
   (async function poll() {
     await refresh();
     setTimeout(poll, 350);
