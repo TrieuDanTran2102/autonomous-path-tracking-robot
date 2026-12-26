@@ -55,6 +55,7 @@ App/Src/status.c \
 App/Src/link_watchdog.c\
 App/Src/motor_cmd.c\
 App/Src/mpu6050.c \
+App/Src/imu_telemetry.c \
 Core/Src/stm32f4xx_it.c \
 Core/Src/stm32f4xx_hal_msp.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc.c \

@@ -1,6 +1,7 @@
 #include "app_main.h"
 #include "encoder.h"
 #include "motor_control.h"
+#include "imu_telemetry.h"
 #include "mpu6050.h"
 #include "motor_console.h"
 #include "robot_motion.h"
@@ -103,6 +104,7 @@ void app_step(void)
     }
 
     mpu6050_update();
+    imu_telemetry_step(now_ms);
     motor_console_process(now_ms);
 
     if ((uint32_t)(now_ms - previous_telemetry_ms) >= REAR_TELEMETRY_PERIOD_MS)

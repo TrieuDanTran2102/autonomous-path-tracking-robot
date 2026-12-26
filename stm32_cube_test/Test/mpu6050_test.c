@@ -164,6 +164,27 @@ static void test_gz_is_bias_corrected_and_reported_in_mrad_per_s(void)
     assert(mpu6050_gz_mrad_s() > 8000 && mpu6050_gz_mrad_s() < 9000);
 }
 
+static void test_sample_count_counts_only_new_calibrated_samples(void)
+{
+    uint32_t before;
+    reset_world(0x68U);
+    before = mpu6050_sample_count();        /* the counter never restarts */
+    mpu6050_init();
+    calibrate(0);
+    assert(mpu6050_sample_count() == before);   /* bias samples are not output */
+    step(20U);
+    assert(mpu6050_sample_count() == before + 1U);
+    step(5U);                               /* too soon: no new sample */
+    assert(mpu6050_sample_count() == before + 1U);
+    read_fails = 1;
+    step(20U);                              /* a failed read is not a sample */
+    assert(mpu6050_sample_count() == before + 1U);
+    read_fails = 0;
+    step(20U);
+    step(20U);
+    assert(mpu6050_sample_count() == before + 3U);
+}
+
 static void test_yaw_integrates_the_rate(void)
 {
     reset_world(0x68U);
@@ -380,6 +401,7 @@ int main(void)
     test_init_configures_sensor_and_waits_for_calibration();
     test_calibration_needs_100_still_samples_then_ready();
     test_gz_is_bias_corrected_and_reported_in_mrad_per_s();
+    test_sample_count_counts_only_new_calibrated_samples();
     test_yaw_integrates_the_rate();
     test_calls_faster_than_20_ms_do_not_touch_the_bus();
     test_motion_or_motors_restart_calibration();

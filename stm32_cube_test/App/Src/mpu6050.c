@@ -38,6 +38,7 @@ static uint32_t last_good_ms;    /* last successful sample */
 static uint32_t next_retry_ms;
 static uint32_t next_stream_ms;
 static uint8_t stream;
+static uint32_t sample_count;
 static long probe_hal;           /* last WHO_AM_I read: HAL status */
 static unsigned long probe_i2c_err; /* HAL_I2C_GetError after it */
 static unsigned probe_id;        /* WHO_AM_I value, if the read worked */
@@ -124,6 +125,7 @@ int mpu6050_ready(void)
     return calibrated && address != 0U && HAL_GetTick() - last_good_ms <= STALE_MS;
 }
 
+uint32_t mpu6050_sample_count(void) { return sample_count; }
 float mpu6050_yaw(void) { return yaw; }
 float mpu6050_rate(void) { return rate; }
 float mpu6050_bias(void) { return bias; }
@@ -222,4 +224,5 @@ void mpu6050_update(void)
     /* Keep the bias and resume after a short outage; do not integrate across it. */
     if (gap <= STALE_MS) yaw += (rate + next_rate) * 0.0005F * (float)gap;
     rate = next_rate;
+    ++sample_count;
 }

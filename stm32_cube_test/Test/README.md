@@ -33,6 +33,17 @@ gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/mpu6050.c Te
 .\mpu6050_test.exe
 ```
 
+Hai test host cho phần gửi IMU lên Pi (status `0x42` gz, `0x43` trạng thái):
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/imu_telemetry.c Test/imu_telemetry_test.c -o imu_telemetry_test.exe
+.\imu_telemetry_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -I Test/uart_mocks -I App/Inc Test/imu_wire_test.c -o imu_wire_test.exe
+.\imu_wire_test.exe
+```
+
+`imu_telemetry_test` kiểm tra khi nào gửi trạng thái (đổi trạng thái và mỗi 1 giây), chỉ gửi gz khi sẵn sàng, mỗi mẫu một khung, seq 1..255 bỏ qua 0. `imu_wire_test` đưa `status.c` thật qua `taskWireStatus` với RTOS giả: thứ tự ACK, cặp bánh, trạng thái IMU, gz; mẫu mới thay mẫu chưa gửi; seq 0 bị từ chối.
+
 Test này không thay cho thử trên xe thật: dấu của gz, góc xoay 360° và độ ồn khi đứng yên phải đo trên phần cứng.
 
 ## Cấu trúc điều khiển tốc độ trái/phải

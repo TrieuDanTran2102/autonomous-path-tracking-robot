@@ -26,6 +26,9 @@ float mpu6050_yaw(void);          /* degrees, integrated from gz since ready */
 float mpu6050_rate(void);         /* deg/s, bias removed, + = turning left */
 float mpu6050_bias(void);         /* deg/s measured at calibration */
 int16_t mpu6050_gz_mrad_s(void);  /* rate in mrad/s, saturated to int16 */
+/* Counts every bias-corrected sample (50 Hz once calibrated). A caller that
+ * sees the number change knows mpu6050_gz_mrad_s() holds a new sample. */
+uint32_t mpu6050_sample_count(void);
 
 /* USART1 diagnostics: one status line now, or one line every 200 ms. */
 void mpu6050_print_status(void);
