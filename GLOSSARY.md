@@ -62,3 +62,13 @@ Khoảng thời gian một lần camera trên PC được mở, từ lúc mở �
 
 **Tuổi pose**:
 Thời gian từ lúc Pi nhận **Pose xe** mới nhất, tính theo đồng hồ của Pi. Dùng để biết **Pose xe** còn đủ mới hay không, không so trực tiếp với đồng hồ của PC.
+
+**Tốc độ yaw (gz)**:
+Tốc độ quay quanh trục thẳng đứng của xe do gyro MPU6050 đo, đã trừ **Bias gyro**. Dương khi xe quay trái (ngược chiều kim đồng hồ nhìn từ trên xuống), khi module nằm phẳng và trục Z hướng lên. Trên STM32 là mrad/s (`int16`), trên Pi là rad/s.
+_Avoid_: Yaw khi muốn nói góc hướng; gz chỉ là tốc độ, góc hướng chỉ có khi tích phân hoặc hợp nhất.
+
+**Bias gyro**:
+Giá trị gz mà gyro báo khi xe đứng yên hoàn toàn. STM32 đo bằng cách lấy trung bình 100 mẫu (khoảng 2 giây) ngay sau khi khởi động, khi motor tắt và xe đứng yên, rồi trừ khỏi mọi mẫu sau đó. Trước khi đo xong thì **Mẫu IMU** chưa tồn tại (trạng thái IMU là "đang hiệu chuẩn").
+
+**Mẫu IMU**:
+Một giá trị **Tốc độ yaw (gz)** đã trừ **Bias gyro**, lấy ở nhịp 50 Hz. Pi gán thời gian lúc nhận (STM32 không gửi timestamp) và giữ một số mẫu mới nhất cho EKF. Phân biệt với **Pose xe**: mẫu IMU là tốc độ quay, không phải vị trí hay hướng.

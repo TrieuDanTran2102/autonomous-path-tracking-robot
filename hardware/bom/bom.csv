@@ -11,3 +11,4 @@ HW-009,power,Buck converter for 5 V logic rail,1,yes,planned,Size from measured 
 HW-010,safety,Physical emergency-stop switch,1,yes,planned,Cut motor power or driver enable
 HW-011,assembly,Perfboard connectors fuses and wiring set,1,yes,planned,Use strain relief and labelled connectors
 HW-012,debug,USB logic analyzer,1,recommended,planned,UART PWM and timing verification
+HW-013,imu,MPU6050 module (GY-521),1,yes,available,Yaw rate gz on STM32 I2C1 (PB8 SCL / PB9 SDA) at 3.3 V; address 0x68 with AD0 to GND; mount flat with +Z up near the robot centre; keep the robot still 2 s after power-up for bias calibration

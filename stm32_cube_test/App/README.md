@@ -86,6 +86,18 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 
 UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
 
+## Gyro MPU6050 (gz)
+
+MPU6050 (module GY-521) nối I2C1: PB8 = SCL, PB9 = SDA, VCC 3,3 V, GND chung, AD0 nối GND (địa chỉ 0x68), chân INT để trống. Đặt module nằm phẳng, trục Z hướng lên: gz dương khi xe quay trái. Nếu lắp khác, đổi `MPU6050_GZ_SIGN` trong `mpu6050.h`, không sửa logic. Quyết định kiến trúc: [ADR 0005](../../docs/adr/0005-imu-on-stm32-gz-over-uart3-ekf-on-pi.md).
+
+`mpu6050_update()` chạy trong `app_step()` và đọc gz ở 50 Hz (±500 dps, DLPF 21 Hz, đơn vị mrad/s). **Sau mỗi lần cấp nguồn hoặc reset, để xe đứng yên và motor tắt khoảng 2 giây**: firmware lấy trung bình 100 mẫu làm **Bias gyro**. Quay xe, hoặc bật motor trong lúc đó, làm việc đo bắt đầu lại. Chưa đo xong thì chưa có gz (trạng thái 1); đo xong là trạng thái 2 và bật motor sau đó không làm mất dữ liệu.
+
+MPU6050 vắng mặt chỉ cảnh báo một lần, đặt `SYSTEM_ERROR_IMU_INIT` và thử lại 0x68 mỗi 2 giây; xe vẫn chạy.
+
+Lệnh USART1: `imu` in một dòng `imu: state=… gz_mrad_s=… bias_mdps=… yaw_x10=…` (khi chưa thấy MPU, dòng có `hal`, `i2c_err`, `who_am_i` để chẩn đoán dây); `imu on` in dòng đó 5 lần mỗi giây, `imu off` tắt. Log encoder 10 Hz có thể che các dòng này, dùng `enc off` để tắt (`enc on` để bật lại; mặc định bật vì `software_read_encoder` đọc dòng đó).
+
+Gửi lên Pi qua USART3: status `0x42` (gz, `int16` mrad/s, `seq` riêng 1..255, 0 để dành, chỉ gửi khi sẵn sàng) và `0x43` (trạng thái 0/1/2, gửi khi đổi và mỗi 1 giây). `imu_telemetry_step()` chạy ngay sau `mpu6050_update()`; `status.c` chỉ giữ một mẫu gz và một trạng thái chưa gửi, mẫu mới thay mẫu cũ.
+
 ## Bộ điều khiển P và chu kỳ cố định
 
 Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
