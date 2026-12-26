@@ -38,6 +38,9 @@ static uint32_t last_good_ms;    /* last successful sample */
 static uint32_t next_retry_ms;
 static uint32_t next_stream_ms;
 static uint8_t stream;
+static long probe_hal;           /* last WHO_AM_I read: HAL status */
+static unsigned long probe_i2c_err; /* HAL_I2C_GetError after it */
+static unsigned probe_id;        /* WHO_AM_I value, if the read worked */
 static float bias_sum, bias, yaw, rate;
 
 static int write_register(uint8_t reg, uint8_t value)
@@ -54,10 +57,18 @@ static void restart_calibration(void)
 
 static int probe(unsigned address7)
 {
-    uint8_t id;
+    uint8_t id = 0U;
     address = (uint16_t)(address7 << 1);
-    if (HAL_I2C_Mem_Read(&hi2c1, address, REG_WHO_AM_I, I2C_MEMADD_SIZE_8BIT,
-                         &id, 1U, I2C_TIMEOUT_MS) == HAL_OK &&
+    long hal = (long)HAL_I2C_Mem_Read(&hi2c1, address, REG_WHO_AM_I,
+                                      I2C_MEMADD_SIZE_8BIT, &id, 1U,
+                                      I2C_TIMEOUT_MS);
+    if (address7 == 0x68U)   /* report 0x68 only; 0x69 must not overwrite it */
+    {
+        probe_hal = hal;
+        probe_i2c_err = (unsigned long)HAL_I2C_GetError(&hi2c1);
+        probe_id = id;
+    }
+    if (hal == (long)HAL_OK &&
         id == WHO_AM_I_MPU6050 &&
         write_register(REG_PWR_MGMT_1, PWR_PLL_X_GYRO) &&
         write_register(REG_GYRO_CONFIG, GYRO_RANGE_500DPS) &&
@@ -127,6 +138,15 @@ int16_t mpu6050_gz_mrad_s(void)
 
 void mpu6050_print_status(void)
 {
+    if (address == 0U)
+    {
+        /* hal: 0 ok, 1 error, 2 busy, 3 timeout. i2c_err bits: 1 BERR,
+         * 2 ARLO, 4 NACK (no device answered), 8 OVR, 32 TIMEOUT. A WHO_AM_I
+         * other than 104 (0x68) means a different or counterfeit chip. */
+        (void)STATUS_INFO("imu: state=0 not found: hal=%ld i2c_err=%lu who_am_i=%u",
+                          probe_hal, probe_i2c_err, probe_id);
+        return;
+    }
     (void)STATUS_INFO("imu: state=%u gz_mrad_s=%ld bias_mdps=%ld yaw_x10=%ld",
                       (unsigned)mpu6050_state(), (long)mpu6050_gz_mrad_s(),
                       scaled(bias, 1000.0F), scaled(yaw, 10.0F));

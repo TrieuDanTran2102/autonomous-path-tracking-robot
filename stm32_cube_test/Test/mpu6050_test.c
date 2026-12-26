@@ -51,6 +51,12 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
     return 1;
 }
 
+uint32_t HAL_I2C_GetError(I2C_HandleTypeDef *i2c)
+{
+    (void)i2c;
+    return 4U;   /* NACK */
+}
+
 int HAL_I2C_Mem_Write(I2C_HandleTypeDef *i2c, uint16_t address, uint16_t reg,
                       uint16_t reg_size, uint8_t *data, uint16_t size, uint32_t timeout)
 {
@@ -356,6 +362,17 @@ static void test_status_line_reports_state_even_when_absent(void)
     mpu6050_init();
     mpu6050_print_status();
     assert(strstr(last_log, "state=0") != NULL);
+    assert(strstr(last_log, "not found") != NULL);
+    assert(strstr(last_log, "i2c_err=4") != NULL);
+}
+
+static void test_status_line_shows_wrong_chip_id(void)
+{
+    reset_world(0x68U);
+    who_am_i = 0x70U;   /* e.g. an MPU6500 sold as MPU6050 */
+    mpu6050_init();
+    mpu6050_print_status();
+    assert(strstr(last_log, "who_am_i=112") != NULL);
 }
 
 int main(void)
@@ -377,6 +394,7 @@ int main(void)
     test_yaw_is_not_integrated_across_an_outage();
     test_stream_prints_five_lines_per_second();
     test_status_line_reports_state_even_when_absent();
+    test_status_line_shows_wrong_chip_id();
     puts("mpu6050 host tests passed");
     return 0;
 }
