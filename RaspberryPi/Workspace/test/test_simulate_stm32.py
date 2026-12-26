@@ -177,30 +177,30 @@ class SimulatorTest(unittest.TestCase):
                            headers={"X-Mission-SHA256": other_hash})
                 self.assertEqual(set(store.iterdir()), {stored, blocked})
 
-                send("rpm normal")
+                send("speed normal")
                 wait_for(lambda sample: sample is not None, read=lambda: (
                     json.loads(body) if (body := request(telemetry_path, token)[1]) else None
                 ))
-                self.assertEqual(telemetry()["wheel_rpm"], {"RL": 36.5, "RR": -35.2})
-                send("rpm zero")
-                wait_for(lambda sample: sample["wheel_rpm"]["RL"] == 0, telemetry)
-                send("rpm missing")
-                wait_for(lambda sample: sample["wheel_rpm"]["RL"] is None, telemetry)
-                send("rpm random")
-                random_sample = wait_for(lambda sample: sample["wheel_rpm"]["RL"] is not None, telemetry)
+                self.assertEqual(telemetry()["wheel_speed_mps"], {"RL": 0.124, "RR": -0.12})
+                send("speed zero")
+                wait_for(lambda sample: sample["wheel_speed_mps"]["RL"] == 0, telemetry)
+                send("speed missing")
+                wait_for(lambda sample: sample["wheel_speed_mps"]["RL"] is None, telemetry)
+                send("speed random")
+                random_sample = wait_for(lambda sample: sample["wheel_speed_mps"]["RL"] is not None, telemetry)
                 changed = wait_for(lambda sample: sample["sample_id"] > random_sample["sample_id"]
-                                   and sample["wheel_rpm"] != random_sample["wheel_rpm"], telemetry)
+                                   and sample["wheel_speed_mps"] != random_sample["wheel_speed_mps"], telemetry)
                 for sample in (random_sample, changed):
-                    self.assertEqual(set(sample["wheel_rpm"]), {"RL", "RR"})
-                    self.assertTrue(all(-50 <= rpm <= 50 for rpm in sample["wheel_rpm"].values()))
-                send("rpm off")
+                    self.assertEqual(set(sample["wheel_speed_mps"]), {"RL", "RR"})
+                    self.assertTrue(all(-0.5 <= speed <= 0.5 for speed in sample["wheel_speed_mps"].values()))
+                send("speed off")
                 time.sleep(0.15)
                 last = telemetry()
                 expired = wait_for(lambda sample: sample["age_ms"] >= 2000, telemetry)
                 self.assertEqual(expired["sample_id"], last["sample_id"])
                 self.assertTrue(status()["online"])
                 self.assertTrue(get("/v1/ping")["ok"])
-                send("rpm normal")
+                send("speed normal")
                 wait_for(lambda sample: sample["sample_id"] > last["sample_id"] and sample["age_ms"] < 500,
                          telemetry)
 

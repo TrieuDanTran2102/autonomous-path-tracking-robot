@@ -1,6 +1,6 @@
 # Quyết định: telemetry tốc độ bánh sau dùng mm/s trên UART
 
-**Trạng thái:** Đã thống nhất để triển khai ở phiên sau; chưa sửa mã hoặc firmware.
+**Trạng thái:** Đã triển khai trong mã (STM32, Pi, PC, simulator, test) ngày 2026-12-26; đã nạp firmware và chạy được trên xe thật (Pi nhận và dashboard hiển thị m/s); **chưa ghi lại phép đối chiếu định lượng** dấu và độ lớn với quãng đường/thời gian đã biết. Xem mục "Điểm nối mã hiện tại" bên dưới để biết tên mới.
 
 ## Quyết định đã chốt
 
@@ -31,3 +31,10 @@ Các tên hiện tại như `TELEMETRY_REAR_LEFT_RPM`, `TELEMETRY_REAR_RIGHT_RPM
 - STM32: `stm32_cube_test/App/Src/app_main.c`, `App/Src/status.c`, `App/Inc/status.h`, `App/Src/encoder.c`.
 - Pi: `RaspberryPi/Workspace/robot_pi/uart/uart_frame.py`, `uart_telemetry.py`, `robot_pi/api/http_server.py`.
 - PC: `pc_software/src/autonomous_robot_pc/communication/http_client.py`, `gui.py`.
+
+## Tên mới sau khi triển khai
+
+- STM32: `TELEMETRY_REAR_LEFT_SPEED_MMPS` / `TELEMETRY_REAR_RIGHT_SPEED_MMPS` (vẫn `0x40`/`0x41`), `status_post_rear_speed_mmps()`, `rpm_to_speed_mm_s()` trong `app_main.c` (dùng `encoder_rpm_to_speed_mps()`, bão hòa `int16`).
+- Pi: cùng tên enum trong `uart_frame.py`; `UartProtocol._record_rear_speed`; HTTP `wheel_speed_mps`; simulator nhận lệnh `speed normal|zero|missing|random|off`.
+- PC: `MotorTelemetryReading.speed_mps`, tiêu đề `REAR WHEEL SPEED (m/s)`, giá trị hiển thị dạng `0.124 m/s`.
+- Chưa cập nhật: các sơ đồ Archify trong `documents/diagrams/source_map/` vẫn ghi nhãn "RPM" và số dòng cũ; cần tạo lại sơ đồ khi ghim commit mới.

@@ -99,14 +99,14 @@ def _error_code(response: requests.Response) -> str | None:
 def _parse_motor_telemetry(data: dict, requested_at: float) -> MotorTelemetryReading:
     sample_id = data.get("sample_id")
     age_ms = _finite_number(data.get("age_ms"))
-    wheels = data.get("wheel_rpm")
+    wheels = data.get("wheel_speed_mps")
     if type(sample_id) is not int or age_ms is None or age_ms < 0 or not isinstance(wheels, dict):
         raise PiError("bad_response", "Invalid motor telemetry metadata")
-    rpm: MotorTelemetrySample = {}
+    speed_mps: MotorTelemetrySample = {}
     for code in WHEEL_CODES:
-        rpm[code] = _finite_number(wheels.get(code))
+        speed_mps[code] = _finite_number(wheels.get(code))
     # Count the full GET duration toward freshness because one-way delay is unknown.
-    return MotorTelemetryReading(sample_id, requested_at - age_ms / 1000, rpm)
+    return MotorTelemetryReading(sample_id, requested_at - age_ms / 1000, speed_mps)
 
 
 class PiHttpClient:
@@ -360,11 +360,11 @@ class DemoPiTransport:
         return 200, {
             "sample_id": self._telemetry_id,
             "age_ms": 3000 if scenario == "stale" else 80,
-            "wheel_rpm": {
-                "FL": None if scenario == "rear_only" else 18 + step,
-                "FR": None if scenario == "rear_only" else -24 - step,
-                "RL": 36.5 + step,
-                "RR": 0 if scenario == "zero" else -35.2 - step,
+            "wheel_speed_mps": {
+                "FL": None if scenario == "rear_only" else (61 + 4 * step) / 1000,
+                "FR": None if scenario == "rear_only" else -(82 + 4 * step) / 1000,
+                "RL": (124 + 4 * step) / 1000,
+                "RR": 0 if scenario == "zero" else -(120 + 4 * step) / 1000,
             },
         }
 

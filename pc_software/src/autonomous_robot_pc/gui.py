@@ -730,7 +730,7 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.motor_pose)
 
         cards = QtWidgets.QGridLayout()
-        rear_speed_title = QtWidgets.QLabel("REAR ENCODER RPM")
+        rear_speed_title = QtWidgets.QLabel("REAR WHEEL SPEED (m/s)")
         rear_speed_title.setObjectName("sectionTitle")
         layout.addWidget(rear_speed_title)
         wheel_codes: tuple[WheelCode, ...] = ("RL", "RR")
@@ -803,7 +803,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_telemetry_scenario = QtWidgets.QComboBox()
         telemetry_label.setBuddy(self.demo_telemetry_scenario)
         for label, scenario in (
-            ("RPM có dấu", "normal"), ("RR đứng yên (0 rpm)", "zero"),
+            ("Tốc độ có dấu (m/s)", "normal"), ("RR đứng yên (0 m/s)", "zero"),
             ("Chỉ có số đo RL/RR", "rear_only"),
             ("Chưa có mẫu (204)", "empty"), ("Mẫu quá hạn", "stale"),
             ("Chưa hỗ trợ (404)", "unsupported"),
@@ -980,16 +980,17 @@ class RobotApp(QtWidgets.QMainWindow):
     def _display_motor_telemetry(self, sample: Mapping[WheelCode, object]) -> None:
         for code, label in self.motor_value_labels.items():
             value = sample.get(code)
-            rpm = None
+            text = None
             if type(value) in (int, float):
                 try:
                     number = float(value)
                 except OverflowError:
                     number = math.inf
                 if math.isfinite(number):
-                    rpm = f"{number or 0:.4g} rpm"
-            label.setText(rpm if rpm is not None else "—")
-            self.motor_note_labels[code].setText("" if rpm is not None else "No telemetry")
+                    # Wire resolution is 1 mm/s; "+ 0.0" turns -0.0 into 0.0.
+                    text = f"{round(number, 3) + 0.0:.3f} m/s"
+            label.setText(text if text is not None else "—")
+            self.motor_note_labels[code].setText("" if text is not None else "No telemetry")
 
     def _motor_telemetry_can_poll(self) -> bool:
         host, token = self.pi_link.credentials()
@@ -1059,7 +1060,7 @@ class RobotApp(QtWidgets.QMainWindow):
             self._clear_motor_telemetry("Telemetry quá hạn")
             return
         self.motor_telemetry_status.clear()
-        self._on_motor_telemetry_received(reading.rpm, self._pi_link_generation)
+        self._on_motor_telemetry_received(reading.speed_mps, self._pi_link_generation)
         self._expire_motor_telemetry()
 
     def _update_robot_commands(self) -> None:

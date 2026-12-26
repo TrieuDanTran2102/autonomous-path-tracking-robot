@@ -8,7 +8,7 @@ Bảng này liệt kê mọi route mà [http_server.py](../robot_pi/api/http_ser
 | --- | --- | --- | --- | --- | --- |
 | GET | `/v1/ping` | no | | in use | `{"ok": true, "pi_time_ms": ...}`. Chỉ kiểm tra mạng; **không** kiểm tra token. |
 | GET | `/v1/status` | yes | 401 | in use | `{"motor_link": {"online", "heartbeat_ack_age_ms"}}`. Chỉ còn `motor_link`; `camera_link` đã bị gỡ. |
-| GET | `/v1/telemetry/motors` | yes | 401 | in use | 200 kèm RPM khi ACK heartbeat còn mới; 204 khi chưa có mẫu. |
+| GET | `/v1/telemetry/motors` | yes | 401 | in use | 200 kèm `sample_id`, `age_ms` và `wheel_speed_mps` (m/s; RL, RR là số thực, FL, FR là `null`) khi ACK heartbeat còn mới; 204 khi chưa có mẫu. |
 | POST | `/v1/mission` | yes | 400 `hash_mismatch`, `invalid_json`, `at_least_two_waypoints_required`, `invalid_waypoint_index`, `invalid_waypoint_coordinates`, `invalid_target_speed`; 413 `too_large` (256 KiB); 500 `mission_storage_failed`; 503 `mission_store_unavailable` | in use | Cần header `X-Mission-SHA256`. Mission được lưu, chưa tự chạy. |
 | POST | `/v1/commands` | yes | 400 `invalid_json`, `invalid_command`; 409 `mission_start_unavailable` (START), `arm_unsupported` (ARM), hoặc lỗi từ UART khi STOP; 503 `uart_unavailable`, `command_backend_unavailable` | in use | Lệnh `ARM`, `START`, `STOP`. Với `main.py` thật chỉ `STOP` được nhận (202, kèm `command_id`); `ARM` và `START` chưa có backend. |
 | GET | `/v1/commands/<command_id>` | yes | 401; 404 `command_result_not_found` | in use | Kết quả của lệnh `STOP` đã nhận. |
