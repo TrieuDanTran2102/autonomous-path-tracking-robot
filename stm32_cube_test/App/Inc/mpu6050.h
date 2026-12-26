@@ -7,10 +7,9 @@
  * positive gz then means the robot turns left (counter-clockwise from above).
  * If it is mounted differently, change MPU6050_GZ_SIGN, not the logic.
  *
- * Current mounting: the pin header faces the front of the robot and the yellow
- * capacitor faces the rear. That turns the board 180 degrees about Z, so the
- * board's +X points to the rear and +Y to the right. This does not change gz,
- * but ax/ay would need both signs flipped: a_forward = -ax, a_left = -ay. */
+ * Current mounting: the board axes match the robot's: +X forward, +Y left,
+ * +Z up. ax/ay need no sign change (a_forward = ax, a_left = ay), and the
+ * X/Y direction never changes gz. */
 #define MPU6050_GZ_SIGN (1.0F)
 
 typedef enum
