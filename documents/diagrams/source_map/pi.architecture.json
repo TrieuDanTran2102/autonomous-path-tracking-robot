@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Mã nguồn Pi Workspace",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/pi.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "entry",
+      "type": "backend",
+      "label": "main.py",
+      "sublabel": "Token và vòng đời",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/main.py",
+          "line": 25,
+          "end_line": 40
+        }
+      ]
+    },
+    {
+      "id": "service",
+      "type": "backend",
+      "label": "PiService",
+      "sublabel": "Ghép các component",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 227,
+          "end_line": 304
+        }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "HTTP server",
+      "sublabel": "API cổng 8000",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 156,
+          "end_line": 198
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 30,
+          "end_line": 143
+        }
+      ]
+    },
+    {
+      "id": "pose",
+      "type": "backend",
+      "label": "PoseIntake",
+      "sublabel": "Kiểm tra mẫu, phiên camera, tuổi pose",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_intake.py",
+          "line": 116,
+          "end_line": 280
+        }
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "PoseStore",
+      "sublabel": "pose_sessions/<phiên>/pose.jsonl",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_store.py",
+          "line": 34,
+          "end_line": 239
+        }
+      ]
+    },
+    {
+      "id": "mission",
+      "type": "database",
+      "label": "MissionStore",
+      "sublabel": "Lưu JSON theo hash",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/mission/mission_store.py",
+          "line": 33,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "uart",
+      "type": "backend",
+      "label": "UartProtocol",
+      "sublabel": "TX/RX và heartbeat",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 52,
+          "end_line": 99
+        }
+      ]
+    },
+    {
+      "id": "stm",
+      "type": "external",
+      "label": "STM32",
+      "sublabel": "Thiết bị UART",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 55,
+          "end_line": 68
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "entry",
+      "to": "service",
+      "label": "start → wait → stop",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/main.py",
+          "line": 28,
+          "end_line": 40
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "service",
+      "to": "http",
+      "label": "Khởi động API",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 291,
+          "end_line": 304
+        }
+      ]
+    },
+    {
+      "from": "service",
+      "to": "pose",
+      "label": "Khởi động trước HTTP",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 109,
+          "end_line": 133
+        }
+      ]
+    },
+    {
+      "from": "service",
+      "to": "uart",
+      "label": "Mở UART",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 85,
+          "end_line": 106
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "pose",
+      "label": "POST /v1/pose, /v1/pose/end; GET /v1/pose",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 145,
+          "end_line": 164
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 173,
+          "end_line": 173
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "pose",
+      "to": "store",
+      "label": "Ghi từng mẫu theo phiên",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 122,
+          "end_line": 125
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "mission",
+      "label": "POST mission",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 166,
+          "end_line": 175
+        }
+      ]
+    },
+    {
+      "from": "http",
+      "to": "uart",
+      "label": "STOP; ARM/START từ chối",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 37,
+          "end_line": 50
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "uart",
+      "to": "stm",
+      "label": "Gửi frame; nhận status",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 188,
+          "end_line": 188
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Ranh giới",
+      "items": [
+        "Pi không còn camera; chỉ nhận Pose xe từ PC. Danh sách route: RaspberryPi/Workspace/docs/ENDPOINTS.md.",
+        "Mission đã lưu chưa tự chạy trên STM32.",
+        "ARM và START trả lỗi; STOP có đường yêu cầu qua UART."
+      ]
+    }
+  ]
+}

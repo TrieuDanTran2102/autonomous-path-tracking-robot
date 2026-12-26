@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import sys
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -13,15 +14,22 @@ import yaml
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from autonomous_robot_pc.camera.aruco_localizer import MarkerOffset
+from autonomous_robot_pc.camera.camera_view import CameraView
 from autonomous_robot_pc.camera.calibration import (
     CalibrationCheckPoint,
     FloorCalibration,
     evaluate_calibration,
     save_calibration_report,
 )
-from autonomous_robot_pc.camera.camera_stream import CameraWorker, CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.demo_camera import DemoCamera
+from autonomous_robot_pc.camera.local_camera import (
+    CameraState,
+    LocalCameraWorker,
+    default_capture_factory,
+)
 from autonomous_robot_pc.camera.pose_filter import PoseFilterConfig
+from autonomous_robot_pc.camera.pose_processor import PoseProcessor
 from autonomous_robot_pc.camera.pose_stream import (
     PoseEstimator,
     PoseRateTracker,
@@ -29,7 +37,7 @@ from autonomous_robot_pc.camera.pose_stream import (
     PoseStatus,
     PoseStream,
 )
-from autonomous_robot_pc.communication.connection_service import ConnectionService
+from autonomous_robot_pc.communication.connection_service import PI_API_PORT, ConnectionService
 from autonomous_robot_pc.communication.http_client import (
     DEMO_PI_TOKEN,
     ROBOT_COMMANDS,
@@ -39,6 +47,7 @@ from autonomous_robot_pc.communication.http_client import (
     PiHttpClient,
     PiReply,
 )
+from autonomous_robot_pc.communication.pose_uplink import PoseUplink
 from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import MotorTelemetrySample, Waypoint, WheelCode
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
@@ -49,6 +58,7 @@ _WRITE_AUTH_ERRORS = {
     "unauthorized": "Pi từ chối token (HTTP 401)",
     "forbidden": "Pi từ chối yêu cầu (HTTP 403)",
 }
+POSE_CREDENTIALS_DEBOUNCE_MS = 400   # chờ ô IP/token ngừng đổi rồi mới đổi client của bộ gửi pose
 MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
@@ -93,70 +103,6 @@ QDoubleSpinBox:focus, QListWidget:focus {{ border-color: #1f6feb; }}
 QListWidget::item:selected {{ background: #1f6feb; color: white; }}
 QSplitter::handle {{ background: #151a21; }}
 """
-
-class CameraView(QtWidgets.QLabel):
-    clicked = QtCore.Signal(float, float)
-
-    def __init__(self) -> None:
-        super().__init__("CAMERA OFFLINE\nOpen camera to view the arena")
-        self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(460, 340)
-        self.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Expanding,
-            QtWidgets.QSizePolicy.Policy.Expanding,
-        )
-        self.setStyleSheet(
-            "QLabel { background: #07090b; border: 1px solid #2b3440; "
-            "border-radius: 4px; color: #8b97a6; font-size: 16px; }"
-        )
-        self._source: QtGui.QPixmap | None = None
-        self._display_size: tuple[int, int] | None = None
-
-    def set_frame(self, frame) -> None:
-        height, width = frame.shape[:2]
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        image = QtGui.QImage(
-            rgb.data, width, height, rgb.strides[0],
-            QtGui.QImage.Format.Format_RGB888,
-        )
-        self._source = QtGui.QPixmap.fromImage(image.copy())
-        self._render()
-
-    def clear_frame(self) -> None:
-        self._source = None
-        self._display_size = None
-        self.setPixmap(QtGui.QPixmap())
-        self.setText("CAMERA OFFLINE\nOpen camera to view the arena")
-
-    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._render()
-
-    def _render(self) -> None:
-        if self._source is None:
-            return
-        scaled = self._source.scaled(
-            self.size(),
-            QtCore.Qt.AspectRatioMode.KeepAspectRatio,
-            QtCore.Qt.TransformationMode.SmoothTransformation,
-        )
-        self._display_size = (scaled.width(), scaled.height())
-        self.setPixmap(scaled)
-
-    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
-        if self._source is None or self._display_size is None:
-            return
-        display_width, display_height = self._display_size
-        left = (self.width() - display_width) / 2
-        top = (self.height() - display_height) / 2
-        x = event.position().x() - left
-        y = event.position().y() - top
-        if 0 <= x < display_width and 0 <= y < display_height:
-            self.clicked.emit(
-                x * self._source.width() / display_width,
-                y * self._source.height() / display_height,
-            )
-
 
 class MotorCanvas(QtWidgets.QWidget):
     """Static four-wheel overview; no speed is implied without telemetry."""
@@ -207,6 +153,157 @@ class MotorCanvas(QtWidgets.QWidget):
         painter.end()
 
 
+class ElidedLabel(QtWidgets.QLabel):
+    """Nhãn một dòng: hẹp thì cắt bằng "…", nên chiều cao không đổi dù chữ dài bao nhiêu.
+
+    `text()` vẫn trả về chữ đầy đủ; chữ đầy đủ cũng hiện ở tooltip khi bị cắt."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text
+        self._elide()
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        shown = self.fontMetrics().elidedText(
+            self._full, QtCore.Qt.TextElideMode.ElideRight, max(self.width(), 0))
+        self.setToolTip(self._full if shown != self._full else "")
+        super().setText(shown)
+
+
+class MarkerChipRow(QtWidgets.QWidget):
+    """Hàng chip marker: cao cố định, rộng không phụ thuộc số chip.
+
+    Ít marker thì chip giữ cỡ đầy đủ. Nhiều marker thì chip thu nhỏ dần cho vừa hàng; quá nhiều
+    thì chỉ vẽ một phần và gộp phần còn lại vào chip "+N" (marker xe luôn được giữ lại). Nhờ vậy
+    dải MARKERS IN VIEW không đổi kích thước theo số marker và khung xem camera không bị giật."""
+
+    HEIGHT = 39
+    FULL_WIDTH = 51
+    MIN_WIDTH = 24
+    SPACING = 6
+    OVERFLOW_WIDTH = 36
+    FULL_FONT_PX = 19
+    MIN_FONT_PX = 10
+    # (nền, viền, chữ)
+    _COLORS = {
+        True: ("#103328", "#2ecc71", "#b8f4d0"),     # marker xe
+        False: ("#33290b", "#f5c518", "#f7e3a1"),    # marker khác
+    }
+    _OVERFLOW_COLORS = ("#1c232c", "#5b6775", "#c3cbd6")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(self.HEIGHT)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.chips: list[QtWidgets.QLabel] = []     # mọi marker đang thấy, kể cả chip đang ẩn
+        self._vehicle_id: int | None = None
+        self._font_px = 0
+        self._overflow = self._new_label("")
+        self._overflow.setStyleSheet(self._style(self._OVERFLOW_COLORS, self.MIN_FONT_PX + 1))
+        self._overflow.hide()
+
+    def minimumSizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(0, self.HEIGHT)
+
+    def sizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(4 * self.FULL_WIDTH, self.HEIGHT)
+
+    def set_markers(self, marker_ids, vehicle_id: int) -> None:
+        for chip in self.chips:
+            chip.hide()                  # deleteLater chỉ chạy ở vòng lặp sau: ẩn ngay để không vẽ chồng
+            chip.setParent(None)
+            chip.deleteLater()
+        self.chips = []
+        self._vehicle_id = vehicle_id
+        for marker_id in marker_ids:
+            chip = self._new_label(f"{marker_id:02d}")
+            chip.setProperty("vehicle", marker_id == vehicle_id)
+            chip.setProperty("marker_id", marker_id)
+            self.chips.append(chip)
+        self._font_px = 0                            # ép áp lại kiểu cho chip mới
+        self._arrange()
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _new_label(self, text: str) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(text, self)
+        label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        label.setFixedHeight(self.HEIGHT)
+        return label
+
+    @staticmethod
+    def _style(colors: tuple[str, str, str], font_px: int) -> str:
+        background, border, text = colors
+        return (f"background: {background}; border: 1px solid {border}; border-radius: 6px; "
+                f"color: {text}; font: 700 {font_px}px Consolas;")
+
+    def _arrange(self) -> None:
+        chips, width, spacing = self.chips, self.width(), self.SPACING
+        if not chips:
+            self._overflow.hide()
+            return
+        count = len(chips)
+        fitted = (width - (count - 1) * spacing) / count
+        if fitted >= self.MIN_WIDTH:
+            chip_width = min(self.FULL_WIDTH, int(fitted))
+            shown = list(range(count))
+        else:
+            chip_width = self.MIN_WIDTH
+            room = width - self.OVERFLOW_WIDTH - spacing
+            shown = self._pick(max(0, room // (chip_width + spacing)))
+        font_px = max(self.MIN_FONT_PX,
+                      round(self.FULL_FONT_PX * chip_width / self.FULL_WIDTH))
+        if font_px != self._font_px:
+            self._font_px = font_px
+            for chip in chips:
+                chip.setStyleSheet(self._style(self._COLORS[bool(chip.property("vehicle"))], font_px))
+        hidden = count - len(shown)
+        total = len(shown) * chip_width + max(0, len(shown) - 1) * spacing
+        if hidden:
+            total += (spacing if shown else 0) + self.OVERFLOW_WIDTH
+        x = max(0, width - total)                    # dựa phải, như khi chưa có giới hạn
+        visible = set(shown)
+        for index, chip in enumerate(chips):
+            if index in visible:
+                chip.setGeometry(x, 0, chip_width, self.HEIGHT)
+                chip.show()
+                x += chip_width + spacing
+            else:
+                chip.hide()
+        if hidden:
+            self._overflow.setText(f"+{hidden}")
+            self._overflow.setToolTip("Not shown: " + ", ".join(
+                chips[i].text() for i in range(count) if i not in visible))
+            self._overflow.setGeometry(x, 0, self.OVERFLOW_WIDTH, self.HEIGHT)
+            self._overflow.show()
+        else:
+            self._overflow.hide()
+
+    def _pick(self, capacity: int) -> list[int]:
+        """Chỉ số các chip được vẽ khi chỉ có chỗ cho `capacity` chip; giữ chip marker xe."""
+        count = len(self.chips)
+        picked = list(range(min(capacity, count)))
+        vehicle = next((i for i, chip in enumerate(self.chips) if chip.property("vehicle")), None)
+        if picked and vehicle is not None and vehicle not in picked:
+            picked[-1] = vehicle
+        return sorted(picked)
+
+
 class RobotApp(QtWidgets.QMainWindow):
     motor_telemetry_received = QtCore.Signal(object, object)
     CAMERA_OPEN_TIMEOUT_S = 5.0
@@ -217,16 +314,9 @@ class RobotApp(QtWidgets.QMainWindow):
         self.config_dir = config_dir
         with (config_dir / "camera.yaml").open(encoding="utf-8") as stream:
             camera_config = yaml.safe_load(stream)
-        settings = camera_config["camera"]
         marker = camera_config["aruco"]
-        self.camera_settings = (
-            int(settings["device_index"]),
-            int(settings["width_px"]),
-            int(settings["height_px"]),
-            int(settings.get("fps", 0)),
-        )
-        self.camera_worker: CameraWorker | DemoCamera | None = None
-        self.retiring_workers: list[CameraWorker] = []
+        self.camera_worker: DemoCamera | LocalCameraWorker | None = None
+        self.retiring_workers: list[LocalCameraWorker] = []
         self.demo_source: DemoCamera | None = None
         self.demo_mode = False
         self._real_pi_token: str | None = None
@@ -243,9 +333,9 @@ class RobotApp(QtWidgets.QMainWindow):
             float(offset_config.get("left_m", 0.0)),
         )
         filter_config = PoseFilterConfig(**(camera_config.get("pose_filter") or {}))
-        calibration_name = camera_config.get("calibration", {}).get("homography_file")
+        calibration_name = camera_config.get("calibration", {}).get("pi_homography_file")
         self.calibration_path = (
-            config_dir / calibration_name if calibration_name else config_dir / "camera_homography.npy"
+            config_dir / calibration_name if calibration_name else config_dir / "camera_homography_pi.npy"
         )
         self.calibration: FloorCalibration | None = None
         self.calibration_error: str | None = None
@@ -257,9 +347,23 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_estimator = PoseEstimator(
             self.marker_id, self.dictionary, self.calibration, self.marker_offset, filter_config
         )
+        local_config = camera_config.get("local_camera") or {}
+        self.local_device = int(local_config.get("device", 1))
+        self.local_frame_timeout_s = float(local_config.get("frame_timeout_s", 2.0))
+        self.local_reopen_interval_s = float(local_config.get("reopen_interval_s", 1.0))
+        self.local_max_frame_gap_s = float(local_config.get("max_frame_gap_s", 0.5))
+        self.local_lock_exposure_gain = bool(local_config.get("lock_exposure_gain", True))
+        self.local_capture_factory = default_capture_factory   # tests thay bằng capture giả
+        self.local_worker: LocalCameraWorker | None = None
+        self.local_processor: PoseProcessor | None = None
         self.pose_stream = PoseStream()
         self.pose_rate = PoseRateTracker()
         self.pose_logger: PoseCsvLogger | None = None
+        self.pi_port = PI_API_PORT
+        self.pose_transport = None   # tests và DEMO thay bằng transport giả
+        self._pose_credentials = ("", "")   # chụp lại ở luồng GUI; luồng xử lý không đọc widget
+        self.demo_session_id: str | None = None
+        self.pose_uplink = PoseUplink(self._pose_client)
         self.pose_log_dir = config_dir.parent / "test_data" / "runs"
 
         self.waypoints: list[Waypoint] = []
@@ -289,7 +393,6 @@ class RobotApp(QtWidgets.QMainWindow):
         self.motor_status_expiry.setSingleShot(True)
         self.motor_status_expiry.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.motor_status_expiry.timeout.connect(self._expire_motor_status)
-        self._pi_camera_connected = False
         self._command_busy = False
         self._command_unconfirmed = False
         self.telemetry_service = ConnectionService(self)
@@ -307,6 +410,13 @@ class RobotApp(QtWidgets.QMainWindow):
         self.telemetry_expiry_timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.telemetry_expiry_timer.timeout.connect(self._expire_motor_telemetry)
         self._build_ui()
+        self.pi_link.host_edit.textChanged.connect(self._remember_pose_credentials)
+        self.pi_link.token_edit.textChanged.connect(self._remember_pose_credentials)
+        self._remember_pose_credentials()
+        self._pose_credentials_timer = QtCore.QTimer(self)     # gõ xong mới áp dụng: tránh UNAUTHORIZED chớp
+        self._pose_credentials_timer.setSingleShot(True)
+        self._pose_credentials_timer.setInterval(POSE_CREDENTIALS_DEBOUNCE_MS)
+        self._pose_credentials_timer.timeout.connect(self._apply_pose_credentials)
         self.motor_telemetry_received.connect(
             self._on_motor_telemetry_received, QtCore.Qt.ConnectionType.QueuedConnection
         )
@@ -336,7 +446,11 @@ class RobotApp(QtWidgets.QMainWindow):
         header_row.addStretch()
         self.pi_state = QtWidgets.QLabel("PI LINK: NOT TESTED")
         self.pi_state.setStyleSheet("color: #8b97a6; font-weight: 700;")
+        self.pose_link_state = QtWidgets.QLabel("POSE LINK: OFF")
+        self.pose_link_state.setStyleSheet("color: #8b97a6; font-weight: 700;")
         header_row.addWidget(self.camera_state)
+        header_row.addSpacing(20)
+        header_row.addWidget(self.pose_link_state)
         header_row.addSpacing(20)
         header_row.addWidget(self.pi_state)
         header_row.addSpacing(20)
@@ -379,7 +493,7 @@ class RobotApp(QtWidgets.QMainWindow):
         body.setSizes([315, 850, 315])
         root.addWidget(body, 1)
 
-        self.status_label = QtWidgets.QLabel("Ready. Open camera to begin.")
+        self.status_label = QtWidgets.QLabel("Ready. Connect to Pi or start demo.")
         self.status_label.setObjectName("muted")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
@@ -395,12 +509,12 @@ class RobotApp(QtWidgets.QMainWindow):
         camera_box = QtWidgets.QGroupBox("CAMERA")
         camera_layout = QtWidgets.QVBoxLayout(camera_box)
         camera_row = QtWidgets.QHBoxLayout()
-        self.open_button = QtWidgets.QPushButton("Open camera")
-        self.open_button.setProperty("role", "primary")
-        self.open_button.clicked.connect(self.open_camera)
+        self.open_camera_button = QtWidgets.QPushButton("Open CAMERA")
+        self.open_camera_button.setProperty("role", "primary")
+        self.open_camera_button.clicked.connect(self.open_local_camera)
         close_button = QtWidgets.QPushButton("Close")
         close_button.clicked.connect(self.close_camera)
-        camera_row.addWidget(self.open_button)
+        camera_row.addWidget(self.open_camera_button)
         camera_row.addWidget(close_button)
         camera_layout.addLayout(camera_row)
         demo_row = QtWidgets.QHBoxLayout()
@@ -530,6 +644,26 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_view = CameraView()
         self.camera_view.clicked.connect(self._on_preview_click)
         layout.addWidget(self.camera_view, 1)
+        self.marker_strip = QtWidgets.QFrame()
+        self.marker_strip.setObjectName("panel")
+        # Cao cố định theo nội dung một dòng + hàng chip cao cố định: số marker không đổi được
+        # kích thước dải này, nên khung xem camera (phần còn lại của cột) không bị giật.
+        self.marker_strip.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        strip_row = QtWidgets.QHBoxLayout(self.marker_strip)
+        strip_text = QtWidgets.QVBoxLayout()
+        strip_title = QtWidgets.QLabel("MARKERS IN VIEW")
+        strip_title.setObjectName("sectionTitle")
+        self.marker_detail = ElidedLabel("No marker in view.")
+        self.marker_detail.setObjectName("muted")
+        strip_text.addWidget(strip_title)
+        strip_text.addWidget(self.marker_detail)
+        strip_row.addLayout(strip_text, 2)
+        self.marker_chip_row = MarkerChipRow()
+        self._marker_key: tuple | None = None
+        strip_row.addWidget(self.marker_chip_row, 3)
+        self.marker_strip.hide()
+        layout.addWidget(self.marker_strip)
         self.pose_label = QtWidgets.QLabel("POSE  —  waiting for camera")
         self.pose_label.setObjectName("value")
         self.pose_label.setWordWrap(True)
@@ -540,11 +674,44 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pose_event_label = QtWidgets.QLabel("LAST POSE EVENT  /  —")
         self.pose_event_label.setObjectName("muted")
         layout.addWidget(self.pose_event_label)
+        self.pose_link_detail = QtWidgets.QLabel("POSE LINK  /  no camera session")
+        self.pose_link_detail.setObjectName("muted")
+        self.pose_link_detail.setWordWrap(True)
+        layout.addWidget(self.pose_link_detail)
         self.pose_log_label = QtWidgets.QLabel("POSE LOG  /  waiting for camera")
         self.pose_log_label.setObjectName("muted")
         self.pose_log_label.setWordWrap(True)
         layout.addWidget(self.pose_log_label)
         return panel
+
+    @property
+    def marker_chips(self) -> list[QtWidgets.QLabel]:
+        """Chip của mọi marker đang thấy (chip không đủ chỗ vẽ chỉ bị ẩn, vẫn có trong danh sách)."""
+        return self.marker_chip_row.chips
+
+    def _show_markers(self, markers, vehicle_id: int) -> None:
+        """Liệt kê mọi marker đang thấy; chỉ dựng lại khi danh sách đổi (khung đến ~30 Hz)."""
+        key = (vehicle_id, tuple(sorted(marker.marker_id for marker in markers)))
+        if key == self._marker_key:
+            return
+        self._marker_key = key
+        self.marker_chip_row.set_markers(key[1], vehicle_id)
+        ids = key[1]
+        if not ids:
+            self.marker_detail.setText("No marker in view.")
+        elif vehicle_id in ids:
+            others = len(ids) - 1
+            self.marker_detail.setText(
+                f"Vehicle marker {vehicle_id} in view" + (f" + {others} other" if others else ""))
+        else:
+            self.marker_detail.setText(
+                f"Vehicle marker {vehicle_id} not in view, {len(ids)} other")
+
+    def _clear_markers(self) -> None:
+        self._marker_key = None
+        self._show_markers((), self.pose_estimator.marker_id)
+        self._marker_key = None
+        self.marker_strip.hide()
 
     def _build_motor_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QFrame()
@@ -563,7 +730,10 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.motor_pose)
 
         cards = QtWidgets.QGridLayout()
-        wheel_codes: tuple[WheelCode, ...] = ("FL", "FR", "RL", "RR")
+        rear_speed_title = QtWidgets.QLabel("REAR ENCODER RPM")
+        rear_speed_title.setObjectName("sectionTitle")
+        layout.addWidget(rear_speed_title)
+        wheel_codes: tuple[WheelCode, ...] = ("RL", "RR")
         self.motor_value_labels: dict[WheelCode, QtWidgets.QLabel] = {}
         self.motor_note_labels: dict[WheelCode, QtWidgets.QLabel] = {}
         for index, code in enumerate(wheel_codes):
@@ -615,13 +785,10 @@ class RobotApp(QtWidgets.QMainWindow):
         demo_links_layout = QtWidgets.QVBoxLayout(self.demo_links)
         self.demo_pi_up = QtWidgets.QCheckBox("Pi responds to Test connection")
         self.demo_motor_up = QtWidgets.QCheckBox("STM32 heartbeat acknowledged")
-        self.demo_camera_up = QtWidgets.QCheckBox("Pi camera receiving frames")
-        for checkbox in (self.demo_motor_up, self.demo_camera_up):
-            checkbox.setToolTip("Select after Test connection reports CONNECTED.")
+        self.demo_motor_up.setToolTip("Select after Test connection reports CONNECTED.")
         self.demo_pi_up.toggled.connect(self._set_demo_ping_available)
         self.demo_motor_up.toggled.connect(self._set_demo_motor_available)
-        self.demo_camera_up.toggled.connect(self._on_pi_camera_state)
-        for checkbox in (self.demo_pi_up, self.demo_motor_up, self.demo_camera_up):
+        for checkbox in (self.demo_pi_up, self.demo_motor_up):
             demo_links_layout.addWidget(checkbox)
         scenario_label = QtWidgets.QLabel("Kết quả HTTP mô phỏng")
         self.demo_command_scenario = QtWidgets.QComboBox()
@@ -661,6 +828,43 @@ class RobotApp(QtWidgets.QMainWindow):
         widget.setSuffix(suffix)
         return widget
 
+    def _remember_pose_credentials(self) -> None:
+        self._pose_credentials = self.pi_link.credentials()
+        timer = getattr(self, "_pose_credentials_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _apply_pose_credentials(self) -> None:
+        """Bộ gửi pose đang mở dùng IP/token mới từ mẫu kế tiếp (cùng phiên camera, cùng seq)."""
+        self._pose_credentials_timer.stop()
+        self._pose_credentials = self.pi_link.credentials()
+        self.pose_uplink.credentials_changed()
+
+    def _pose_client(self) -> PiHttpClient | None:
+        host, token = self._pose_credentials
+        if self.demo_mode:
+            host = host or "demo-pi"
+        if not host or not token:
+            return None
+        transport = self.connection_service.transport if self.demo_mode else self.pose_transport
+        return PiHttpClient(host, self.pi_port, token, transport=transport)
+
+    _POSE_LINK_COLORS = {
+        "SENDING": "#2ecc71", "IDLE": "#68a9ff", "RETRYING": "#f5c518",
+        "NOT CONFIGURED": "#f5c518", "SUPERSEDED": "#e5484d", "UNAUTHORIZED": "#e5484d",
+    }
+
+    def _refresh_pose_link(self) -> None:
+        status = self.pose_uplink.status()
+        text = f"POSE LINK: {status.state}"
+        if self.pose_link_state.text() != text:
+            color = self._POSE_LINK_COLORS.get(status.state, COLOR_MUTED)
+            self.pose_link_state.setText(text)
+            self.pose_link_state.setStyleSheet(f"color: {color}; font-weight: 700;")
+        detail = f"POSE LINK  /  {status.detail}"
+        if self.pose_link_detail.text() != detail:
+            self.pose_link_detail.setText(detail)
+
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)
 
@@ -677,15 +881,13 @@ class RobotApp(QtWidgets.QMainWindow):
                 self._command_unconfirmed = True
                 self.command_status.setText("Chưa xác nhận")
             self._on_motor_link_state(False)
-            self._on_pi_camera_state(False)
         elif self._pi_connected and not was_connected:
             self._pi_link_generation += 1
             self._telemetry_seen_ids.clear()
         # Selections made while disconnected are not replayed as new signals.
         if self._pi_connected != was_connected:
-            for checkbox in (self.demo_motor_up, self.demo_camera_up):
-                with QtCore.QSignalBlocker(checkbox):
-                    checkbox.setChecked(False)
+            with QtCore.QSignalBlocker(self.demo_motor_up):
+                self.demo_motor_up.setChecked(False)
             if isinstance(self.motor_status_service.transport, DemoPiTransport):
                 self.motor_status_service.transport.motor_online = False
         if self._pi_connected and not was_connected:
@@ -740,7 +942,6 @@ class RobotApp(QtWidgets.QMainWindow):
         online = reply.data["motor_link"]["online"]
         if online != self._motor_connected or self.motor_state.text() == "MOTOR LINK: UNAVAILABLE":
             self._on_motor_link_state(online)
-
     def _on_motor_link_state(
         self, connected: bool | None, *, link_generation: int | None = None
     ) -> None:
@@ -769,8 +970,7 @@ class RobotApp(QtWidgets.QMainWindow):
     ) -> None:
         # Future Pi receivers emit motor_telemetry_received(sample, generation) from
         # their own worker, separate from ping, mission and command requests.
-        # The queued slot receives internal signed RPM keyed by physical wheel
-        # (FL/FR front, RL/RR rear). Omit the key or use None for a missing reading.
+        # Only the rear wheels have encoders. Omit a key or use None for a missing reading.
         if not self._pi_connected or not self._motor_connected:
             return
         if link_generation is not None and link_generation != self._pi_link_generation:
@@ -922,26 +1122,6 @@ class RobotApp(QtWidgets.QMainWindow):
             message = f"Simulated · {message}"
         self.command_status.setText(message)
 
-    def _on_pi_camera_state(self, connected: bool, *, link_generation: int | None = None) -> None:
-        # Pi must report camera availability based on fresh frames from its camera.
-        if link_generation is not None and link_generation != self._pi_link_generation:
-            return
-        if connected and not self._pi_connected:
-            return
-        self._pi_camera_connected = connected
-        if self.camera_source != "PI CAMERA":
-            return
-        if connected:
-            self.camera_state.setText("PI CAMERA CONNECTED")
-            self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
-        else:
-            # Existing image actions require a live phase. The future frame source
-            # must restore that phase when it can actually display a new frame.
-            self.camera_phase = "offline"
-            self.camera_view.clear_frame()
-            self.camera_state.setText("PI CAMERA OFFLINE")
-            self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
-
     def _set_demo_ping_available(self, checked: bool) -> None:
         transport = self.connection_service.transport
         if isinstance(transport, DemoPiTransport):
@@ -993,26 +1173,44 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_links.setVisible(enabled)
         self.demo_pi_up.setChecked(enabled)
 
-    def open_camera(self) -> None:
+    def open_local_camera(self) -> None:
         if self.camera_phase != "offline":
             return
         self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
         if self.retiring_workers:
-            self._set_status("Camera driver is still releasing the previous attempt. Please wait.")
+            self._set_status("Previous camera connection is still closing. Please wait.")
             return
-        self.camera_worker = CameraWorker(*self.camera_settings)
-        self.camera_source = "USB"
+        worker = LocalCameraWorker(
+            self.local_device,
+            capture_factory=self.local_capture_factory,
+            frame_timeout_s=self.local_frame_timeout_s,
+            reopen_interval_s=self.local_reopen_interval_s,
+            max_frame_gap_s=self.local_max_frame_gap_s,
+            lock_exposure_gain=self.local_lock_exposure_gain,
+        )
+        processor = PoseProcessor(worker, self.pose_estimator)
+        processor.add_listener(self.pose_uplink.submit)   # luồng xử lý gửi thẳng, không qua GUI
+        self.local_worker, self.local_processor = worker, processor
+        self.camera_worker = worker
+        self.camera_source = "LOCAL CAMERA"
+        self.pose_stream = PoseStream()
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
-        self.pose_log_label.setText("POSE LOG  /  waiting for camera")
+        self.pose_log_label.setText("POSE LOG  /  waiting for LOCAL CAMERA")
+        self.pose_label.setText("POSE  —  opening LOCAL CAMERA")
         self.camera_phase = "opening"
         self.camera_opened_at = time.monotonic()
-        self.camera_state.setText("CAMERA CONNECTING")
-        self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
-        self.open_button.setEnabled(False)
+        self._set_camera_state("LOCAL CAMERA OPENING", "#f5c518")
+        self.marker_strip.show()
         self.demo_button.setEnabled(False)
-        self._set_status("Opening camera…")
-        self.camera_worker.start()
+        self.open_camera_button.setEnabled(False)
+        self._set_status(f"Opening local camera {self.local_device}…")
+        worker.start()
+        processor.start()
+
+    def _set_camera_state(self, text: str, color: str) -> None:
+        self.camera_state.setText(text)
+        self.camera_state.setStyleSheet(f"color: {color}; font-weight: 700;")
 
     def start_demo(self) -> None:
         if self.camera_phase != "offline":
@@ -1028,6 +1226,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self._set_demo_pi(True)
         self.camera_source = "DEMO"
         self.camera_worker = self.demo_source
+        self.demo_session_id = str(uuid.uuid4())
+        self.pose_uplink.open_session(self.demo_session_id)
         self.pose_rate = PoseRateTracker()
         self.pose_event_label.setText("LAST POSE EVENT  /  —")
         self.pose_log_label.setText("POSE LOG  /  waiting for demo")
@@ -1035,8 +1235,9 @@ class RobotApp(QtWidgets.QMainWindow):
         self.camera_opened_at = time.monotonic()
         self.camera_state.setText("DEMO STARTING")
         self.camera_state.setStyleSheet("color: #f5c518; font-weight: 700;")
-        self.open_button.setEnabled(False)
+        self.marker_strip.show()
         self.demo_button.setEnabled(False)
+        self.open_camera_button.setEnabled(False)
         self.hide_marker_checkbox.setEnabled(True)
         self.jump_button.setEnabled(True)
         self._set_status("Starting synthetic camera demo. No USB camera is used.")
@@ -1057,11 +1258,18 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pending_check_world = None
         self.corner_clicks.clear()
         was_active = self.camera_phase != "offline"
+        was_demo = self.demo_mode
+        was_local = self.local_worker is not None
+        processor = self.local_processor
+        self.local_worker = self.local_processor = None
+        if processor is not None:
+            processor.stop()
+            processor.join(0.5)    # estimator dùng chung với DEMO/hiệu chuẩn: đợi nó thôi dùng
         worker = self.camera_worker
         self.camera_worker = None
         if worker is not None:
             worker.stop()
-            if isinstance(worker, CameraWorker) and worker.is_alive():
+            if isinstance(worker, LocalCameraWorker) and worker.is_alive():
                 self.retiring_workers.append(worker)
         if self.demo_mode:
             self.calibration = self._real_calibration
@@ -1076,15 +1284,16 @@ class RobotApp(QtWidgets.QMainWindow):
         self.hide_marker_checkbox.setEnabled(False)
         self.jump_button.setEnabled(False)
         self.demo_button.setEnabled(True)
+        self.open_camera_button.setEnabled(not self.retiring_workers)
         self.camera_phase = "offline"
         self.camera_source = None
         self.camera_view.clear_frame()
+        self._clear_markers()
         self.camera_state.setText("CAMERA OFFLINE")
         self.camera_state.setStyleSheet("color: #e5484d; font-weight: 700;")
         self.pose_label.setText("POSE  —  camera closed")
         self.motor_pose.setText("Camera pose: waiting for marker")
-        self.open_button.setEnabled(not self.retiring_workers)
-        if was_active:
+        if was_active and (was_demo or was_local):
             now_ns = time.monotonic_ns()
             self._record_pose(
                 PoseSample(
@@ -1096,6 +1305,9 @@ class RobotApp(QtWidgets.QMainWindow):
                 ),
                 has_frame=False,
             )
+        self.pose_uplink.close_session()    # gửi /v1/pose/end ở luồng nền, không chặn GUI
+        self.demo_session_id = None
+        self._refresh_pose_link()
         self._finish_pose_log()
         self.pose_rate = PoseRateTracker()
         self.pose_rate_label.setText("POSE STREAM  /  0.0 Hz  /  valid 0/0")
@@ -1103,12 +1315,16 @@ class RobotApp(QtWidgets.QMainWindow):
 
     def _poll_camera(self) -> None:
         self.retiring_workers = [worker for worker in self.retiring_workers if worker.is_alive()]
+        self._refresh_pose_link()
         if self.camera_phase == "offline":
-            self.open_button.setEnabled(not self.retiring_workers)
             self.demo_button.setEnabled(True)
+            self.open_camera_button.setEnabled(not self.retiring_workers)
             return
         worker = self.camera_worker
         if worker is None:
+            return
+        if self.camera_source == "LOCAL CAMERA":
+            self._poll_local_camera()
             return
         for event, detail in worker.take_events():
             if event == "opened":
@@ -1116,12 +1332,9 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.camera_last_frame_at = time.monotonic()
                 self.pose_estimator.start_tracking(time.monotonic_ns())
                 self._start_pose_log()
-                self.camera_state.setText("DEMO LIVE" if self.demo_mode else "CAMERA LIVE")
+                self.camera_state.setText("DEMO LIVE")
                 self.camera_state.setStyleSheet("color: #2ecc71; font-weight: 700;")
-                self._set_status(
-                    "Demo live. Hide marker or inject a jump to test pose states."
-                    if self.demo_mode else "Camera open. Looking for vehicle marker."
-                )
+                self._set_status("Demo live. Hide marker or inject a jump to test pose states.")
             elif event == "error":
                 self.close_camera()
                 self._set_status(f"Camera error: {detail}")
@@ -1142,7 +1355,7 @@ class RobotApp(QtWidgets.QMainWindow):
         elif time.monotonic() - self.camera_last_frame_at > self.CAMERA_FRAME_TIMEOUT_S:
             self.close_camera()
             self._set_status("Camera stopped sending frames. Check the connection.")
-        if self.camera_phase == "live":
+        if self.camera_phase == "live" and self.demo_mode:
             lost = self.pose_estimator.poll_timeout(
                 time.monotonic_ns(), time.time_ns() // 1_000_000
             )
@@ -1153,6 +1366,60 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_pose.setText("Camera pose: lost")
             self._refresh_pose_metrics()
 
+    _LOCAL_STATE_STYLE = {
+        CameraState.OPENING: ("LOCAL CAMERA OPENING", "#f5c518"),
+        CameraState.LIVE: ("LOCAL CAMERA LIVE", "#2ecc71"),
+        CameraState.LOST: ("LOCAL CAMERA LOST", "#e5484d"),
+        CameraState.REOPENING: ("LOCAL CAMERA REOPENING", "#f5c518"),
+    }
+
+    def _poll_local_camera(self) -> None:
+        worker, processor = self.local_worker, self.local_processor
+        if worker is None or processor is None:
+            return
+        for event in worker.take_events():
+            if event.kind == "session_opened":
+                self.pose_uplink.open_session(event.session_id)
+                continue
+            if event.kind == "session_closed":
+                self.pose_uplink.camera_lost(event.session_id)
+                continue
+            if event.state is CameraState.CLOSED:
+                continue
+            text, color = self._LOCAL_STATE_STYLE[event.state]
+            self._set_camera_state(text, color)
+            if event.state is CameraState.LIVE:
+                self.camera_phase = "live"
+                if self.pose_logger is None:
+                    self._start_pose_log()
+                self._set_status(f"Local camera live. {event.detail}")
+            elif event.state in (CameraState.LOST, CameraState.REOPENING):
+                self.camera_phase = "reconnecting"
+                self.camera_view.clear_frame()
+                self._show_markers((), self.pose_estimator.marker_id)
+                if event.state is CameraState.LOST:
+                    self.pose_label.setText(f"POSE  —  camera lost: {event.detail}")
+                    self.motor_pose.setText("Camera pose: camera lost")
+                    self._set_status(f"Local camera lost: {event.detail}. Reopening automatically.")
+        for item in processor.drain_samples():
+            self._record_pose(item.sample, has_frame=item.has_frame, send=False)
+            self.pose_rate.add(item.sample)
+            if item.sample.status is PoseStatus.POSE_LOST and not item.has_frame:
+                self.pose_event_label.setText("LAST POSE EVENT  /  POSE_LOST")
+        result = processor.take_result()
+        if result is not None and worker.state is CameraState.LIVE:
+            self._show_estimate(result.captured, result.estimate, record=False)
+        self._refresh_pose_metrics()
+
+    def _apply_calibration_to_estimator(self, calibration: FloorCalibration | None) -> None:
+        """Đổi hiệu chuẩn của estimator; khi LOCAL CAMERA chạy thì đi qua luồng xử lý."""
+        processor = self.local_processor
+        if processor is not None:
+            processor.configure(lambda estimator: setattr(estimator, "calibration", calibration))
+            return
+        self.pose_estimator.calibration = calibration
+        self.pose_estimator.start_tracking(time.monotonic_ns())
+
     def _update_frame(self, captured: CapturedFrame) -> None:
         try:
             estimate = self.pose_estimator.estimate(captured)
@@ -1160,14 +1427,28 @@ class RobotApp(QtWidgets.QMainWindow):
             self.close_camera()
             self._set_status(f"Camera processing error: {exc}")
             return
+        self._show_estimate(captured, estimate, record=True)
+
+    def _show_estimate(self, captured: CapturedFrame, estimate, *, record: bool) -> None:
+        """Vẽ và hiển thị một kết quả ước lượng. `record=False` khi mẫu đã được ghi riêng
+        (LOCAL CAMERA: PoseProcessor giữ mọi mẫu, kể cả khi GUI bỏ qua khung hình)."""
         sample = estimate.sample
         observation = estimate.observation
-        self._record_pose(sample, has_frame=True)
-        self.pose_rate.add(sample)
+        if record:
+            self._record_pose(sample, has_frame=True)
+            self.pose_rate.add(sample)
         if not sample.valid:
             self.pose_event_label.setText(f"LAST POSE EVENT  /  {sample.status.value}")
         frame = captured.image
         self._draw_waypoints(frame)
+        vehicle_id = self.pose_estimator.marker_id
+        self._show_markers(estimate.markers, vehicle_id)
+        for marker in estimate.markers:
+            if marker.marker_id != vehicle_id:
+                corners = marker.corners.astype("int32")
+                cv2.polylines(frame, [corners], True, (0, 190, 255), 3)
+                cv2.putText(frame, str(marker.marker_id), tuple(int(v) for v in corners[0]),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 190, 255), 2)
         if observation is None:
             if sample.status is PoseStatus.POSE_LOST:
                 self.pose_label.setText("POSE LOST  —  marker absent beyond timeout")
@@ -1236,8 +1517,11 @@ class RobotApp(QtWidgets.QMainWindow):
         else:
             self.pose_log_label.setText(f"POSE LOG  /  {self.pose_logger.path}")
 
-    def _record_pose(self, sample: PoseSample, *, has_frame: bool) -> None:
+    def _record_pose(self, sample: PoseSample, *, has_frame: bool, send: bool = True) -> None:
+        """`send=False` khi mẫu đã được luồng xử lý gửi thẳng (LOCAL CAMERA)."""
         self.pose_stream.publish(sample)
+        if send and self.demo_session_id is not None:
+            self.pose_uplink.submit(self.demo_session_id, sample)
         if self.pose_logger is None:
             return
         try:
@@ -1380,8 +1664,7 @@ class RobotApp(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.critical(self, "Calibration", str(exc))
             else:
                 self.calibration = calibration
-                self.pose_estimator.calibration = calibration
-                self.pose_estimator.start_tracking(time.monotonic_ns())
+                self._apply_calibration_to_estimator(calibration)
                 self.check_points.clear()
                 self._refresh_calibration_report()
                 self._set_status(f"Calibration saved to {self.calibration_path}")
@@ -1544,6 +1827,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._reset_motor_telemetry()
         self.frame_timer.stop()
         self.close_camera()
+        self.pose_uplink.shutdown()
         self.connection_service.shutdown()
         self.mission_service.shutdown()
         self.command_service.shutdown()

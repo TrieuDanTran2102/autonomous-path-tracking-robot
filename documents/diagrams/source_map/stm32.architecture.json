@@ -1,0 +1,326 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Mã nguồn STM32 Cube Test",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/stm32.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "boot",
+      "type": "backend",
+      "label": "Core main",
+      "sublabel": "HAL và RTOS",
+      "sources": [
+        {
+          "path": "stm32_cube_test/Core/Src/main.c",
+          "line": 140,
+          "end_line": 235
+        }
+      ]
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "app_main",
+      "sublabel": "Vòng motor 10 ms",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 28,
+          "end_line": 113
+        }
+      ]
+    },
+    {
+      "id": "uart",
+      "type": "backend",
+      "label": "UART parser",
+      "sublabel": "Frame, seq, ACK",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 142,
+          "end_line": 188
+        }
+      ]
+    },
+    {
+      "id": "cmd",
+      "type": "backend",
+      "label": "Motor task",
+      "sublabel": "STOP ưu tiên",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 165,
+          "end_line": 235
+        }
+      ]
+    },
+    {
+      "id": "watchdog",
+      "type": "security",
+      "label": "Link watchdog",
+      "sublabel": "Timeout → FAILSAFE",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/link_watchdog.c",
+          "line": 62,
+          "end_line": 79
+        }
+      ]
+    },
+    {
+      "id": "speed",
+      "type": "backend",
+      "label": "Speed controller",
+      "sublabel": "P vòng tốc độ",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/speed_controller.c",
+          "line": 117,
+          "end_line": 160
+        }
+      ]
+    },
+    {
+      "id": "console",
+      "type": "backend",
+      "label": "Motor console",
+      "sublabel": "Applies P output",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_console.c",
+          "line": 944,
+          "end_line": 956
+        }
+      ]
+    },
+    {
+      "id": "encoder",
+      "type": "backend",
+      "label": "Encoder",
+      "sublabel": "RPM bánh sau",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/encoder.c",
+          "line": 87,
+          "end_line": 139
+        }
+      ]
+    },
+    {
+      "id": "motor",
+      "type": "backend",
+      "label": "Motor control",
+      "sublabel": "PWM và dừng",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_control.c",
+          "line": 282,
+          "end_line": 315
+        }
+      ]
+    },
+    {
+      "id": "status",
+      "type": "backend",
+      "label": "Status task",
+      "sublabel": "ACK / telemetry",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/status.c",
+          "line": 119,
+          "end_line": 175
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "boot",
+      "to": "app",
+      "label": "app_init",
+      "citations": [
+        {
+          "path": "stm32_cube_test/Core/Src/main.c",
+          "line": 218,
+          "end_line": 223
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "boot",
+      "to": "cmd",
+      "label": "Tạo motor task",
+      "citations": [
+        {
+          "path": "stm32_cube_test/Core/Src/main.c",
+          "line": 218,
+          "end_line": 224
+        }
+      ]
+    },
+    {
+      "from": "uart",
+      "to": "cmd",
+      "label": "Lệnh hợp lệ → queue",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 165,
+          "end_line": 186
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "cmd",
+      "to": "app",
+      "label": "app_step",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 204,
+          "end_line": 235
+        }
+      ]
+    },
+    {
+      "from": "app",
+      "to": "encoder",
+      "label": "Đọc RPM",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 81,
+          "end_line": 95
+        }
+      ]
+    },
+    {
+      "from": "encoder",
+      "to": "speed",
+      "label": "Feedback",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 88,
+          "end_line": 96
+        }
+      ]
+    },
+    {
+      "from": "speed",
+      "to": "console",
+      "label": "P mode: PWM output",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_console.c",
+          "line": 944,
+          "end_line": 953
+        }
+      ]
+    },
+    {
+      "from": "console",
+      "to": "motor",
+      "label": "P mode: apply PWM",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_console.c",
+          "line": 951,
+          "end_line": 956
+        }
+      ]
+    },
+    {
+      "from": "cmd",
+      "to": "motor",
+      "label": "STOP ưu tiên",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 165,
+          "end_line": 177
+        }
+      ],
+      "variant": "security"
+    },
+    {
+      "from": "uart",
+      "to": "watchdog",
+      "label": "Feed frame hợp lệ",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 142,
+          "end_line": 156
+        }
+      ]
+    },
+    {
+      "from": "watchdog",
+      "to": "cmd",
+      "label": "Timeout → cắt motor",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/link_watchdog.c",
+          "line": 62,
+          "end_line": 79
+        },
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 239,
+          "end_line": 244
+        }
+      ],
+      "variant": "security"
+    },
+    {
+      "from": "cmd",
+      "to": "status",
+      "label": "ACK motor",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 220,
+          "end_line": 226
+        }
+      ]
+    },
+    {
+      "from": "app",
+      "to": "status",
+      "label": "RPM",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 101,
+          "end_line": 110
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Phần chưa hoàn chỉnh",
+      "items": [
+        "safety_manager.c và tof_manager.c còn TODO, không nằm trong đường chạy đã chứng minh.",
+        "ACK UART và ACK motor là các mốc khác nhau."
+      ]
+    }
+  ]
+}

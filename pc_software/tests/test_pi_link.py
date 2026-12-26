@@ -430,9 +430,9 @@ def test_normal_dashboard_over_simulator_http(qapp, dashboard, monkeypatch, tmp_
 
     workspace = Path(__file__).resolve().parents[2] / "RaspberryPi" / "Workspace"
     monkeypatch.syspath_prepend(str(workspace))
-    from http_server import PiHttpServer
-    from mission_store import MissionStore
-    from simulate_stm32 import SimulatedStm32
+    from robot_pi.api.http_server import PiHttpServer
+    from robot_pi.mission.mission_store import MissionStore
+    from RaspberryPi.Workspace.test.simulate_stm32 import SimulatedStm32
 
     class SimulatedHeartbeat:
         age_ms = None
@@ -476,7 +476,7 @@ def test_normal_dashboard_over_simulator_http(qapp, dashboard, monkeypatch, tmp_
             _wait_idle(qapp, dashboard.pi_link)
             _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
             _wait_for(qapp, lambda: dashboard._motor_connected)
-            _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() != "—")
+            _wait_for(qapp, lambda: dashboard.motor_value_labels["RL"].text() != "—")
             assert dashboard._command_busy
             release.set()
             _wait_for(qapp, lambda: dashboard.command_status.text().startswith("Simulated"))
@@ -586,7 +586,6 @@ def demo_dashboard(qapp, dashboard, monkeypatch):
     assert not dashboard.robot_command_buttons["STOP"].isEnabled()
     assert not dashboard.robot_command_buttons["START"].isEnabled()
     dashboard.demo_motor_up.setChecked(True)
-    dashboard.demo_camera_up.setChecked(True)
     _wait_for(qapp, lambda: dashboard._motor_connected)
     return dashboard
 
@@ -596,26 +595,25 @@ def test_demo_motor_telemetry_clears_until_new_sample(qapp, demo_dashboard, lost
     dashboard = demo_dashboard
     values = dashboard.motor_value_labels
     notes = dashboard.motor_note_labels
+    assert set(values) == set(notes) == {"RL", "RR"}
 
     def readings():
         return {wheel: label.text() for wheel, label in values.items()}
 
-    empty = dict.fromkeys(("FL", "FR", "RL", "RR"), "—")
+    empty = dict.fromkeys(("RL", "RR"), "—")
     assert readings() == empty
     dashboard.frame_timer.stop()
     header = (dashboard.pi_state.text(), dashboard.motor_state.text(), dashboard.camera_state.text())
     assert dashboard.telemetry_timer.isActive()
     _wait_for(qapp, lambda: readings()["RR"] == "-35.2 rpm")
-    assert readings() == {"FL": "18 rpm", "FR": "-24 rpm", "RL": "36.5 rpm", "RR": "-35.2 rpm"}
+    assert readings() == {"RL": "36.5 rpm", "RR": "-35.2 rpm"}
     selector = dashboard.demo_telemetry_scenario
     selector.setCurrentIndex(selector.findData("zero"))
     _wait_for(qapp, lambda: readings()["RR"] == "0 rpm")
-    assert readings() == {"FL": "19 rpm", "FR": "-25 rpm", "RL": "37.5 rpm", "RR": "0 rpm"}
-    assert notes["FL"].text() == notes["FR"].text() == ""
+    assert readings() == {"RL": "37.5 rpm", "RR": "0 rpm"}
     selector.setCurrentIndex(selector.findData("rear_only"))
-    _wait_for(qapp, lambda: readings()["FL"] == "—")
-    assert readings() == {**empty, "RL": "38.5 rpm", "RR": "-37.2 rpm"}
-    assert notes["FL"].text() == notes["FR"].text() == "No telemetry"
+    _wait_for(qapp, lambda: readings()["RL"] == "38.5 rpm")
+    assert readings() == {"RL": "38.5 rpm", "RR": "-37.2 rpm"}
     assert notes["RR"].text() == ""
     assert (dashboard.pi_state.text(), dashboard.motor_state.text(),
             dashboard.camera_state.text()) == header
@@ -664,9 +662,8 @@ def test_motor_telemetry_signal_is_queued_and_invalid_readings_clear(dashboard, 
     )
     worker.start()
     worker.join()
-    assert values["FL"].text() == "—"
-    _wait_for(qapp, lambda: values["FL"].text() == "12 rpm")
-    assert values["FR"].text() == "-2 rpm"
+    assert values["RL"].text() == "—"
+    _wait_for(qapp, lambda: values["RL"].text() == "35 rpm")
     assert values["RR"].text() == "0 rpm"
     dashboard._on_motor_telemetry_received(
         {"FR": True, "RL": float("nan"), "RR": "invalid"}, generation
@@ -676,7 +673,7 @@ def test_motor_telemetry_signal_is_queued_and_invalid_readings_clear(dashboard, 
     assert values["RR"].text() == "—"
 
 
-def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
+def test_real_mode_motor_telemetry_displays_rear_wheels(
     qapp, dashboard, mock_http, monkeypatch,
 ):
     import requests
@@ -713,9 +710,9 @@ def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
     values = dashboard.motor_value_labels
     notes = dashboard.motor_note_labels
     for expected in (
-        {"FL": "0 rpm", "FR": "-2 rpm", "RL": "12 rpm", "RR": "-4.5 rpm"},
-        {"FL": "1 rpm", "FR": "—", "RL": "0 rpm", "RR": "8 rpm"},
-        {"FL": "—", "FR": "—", "RL": "3 rpm", "RR": "-9 rpm"},
+        {"RL": "12 rpm", "RR": "-4.5 rpm"},
+        {"RL": "0 rpm", "RR": "8 rpm"},
+        {"RL": "3 rpm", "RR": "-9 rpm"},
     ):
         _wait_for(qapp, lambda: values["RR"].text() == expected["RR"])
         assert {wheel: label.text() for wheel, label in values.items()} == expected
@@ -729,7 +726,7 @@ def test_real_mode_motor_telemetry_maps_all_wheels_and_clears_missing(
     ] * 3
 
 
-def test_demo_timer_polls_and_updates_all_four_wheels(qapp, demo_dashboard):
+def test_demo_timer_polls_and_updates_rear_wheels(qapp, demo_dashboard):
     dashboard = demo_dashboard
     dashboard.frame_timer.stop()
     service = dashboard.telemetry_service
@@ -757,9 +754,9 @@ def test_demo_timer_polls_and_updates_all_four_wheels(qapp, demo_dashboard):
     times = [started for started, _, _ in requests]
     assert all(0.30 <= second - first <= 0.85 for first, second in zip(times, times[1:]))
     assert displayed == [
-        ("18 rpm", "-24 rpm", "36.5 rpm", "-35.2 rpm"),
-        ("19 rpm", "-25 rpm", "37.5 rpm", "-36.2 rpm"),
-        ("20 rpm", "-26 rpm", "38.5 rpm", "-37.2 rpm"),
+        ("36.5 rpm", "-35.2 rpm"),
+        ("37.5 rpm", "-36.2 rpm"),
+        ("38.5 rpm", "-37.2 rpm"),
     ]
 
 
@@ -930,7 +927,6 @@ def test_periodic_demo_ping_threshold_and_recovery(qapp, demo_dashboard, monkeyp
     assert panel.ping_timer.interval() == 180
     assert reset.call_count == 1
     assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
-    assert not dashboard._pi_camera_connected
     assert dashboard.camera_source == frame_source
     assert not dashboard.telemetry_timer.isActive()
     assert all(label.text() == "—" for label in dashboard.motor_value_labels.values())
@@ -943,7 +939,6 @@ def test_periodic_demo_ping_threshold_and_recovery(qapp, demo_dashboard, monkeyp
     _wait_for(qapp, lambda: dashboard.pi_state.text() == "PI LINK: CONNECTED")
     assert panel.ping_timer.interval() == 120
     assert not dashboard._motor_connected
-    assert not dashboard._pi_camera_connected
     assert not dashboard.telemetry_timer.isActive()
     assert dashboard.send_mission_button.isEnabled()
     assert reset.call_count == 1
@@ -964,6 +959,8 @@ def test_periodic_ping_busy_is_independent_and_stale_on_demo_exit(qapp, demo_das
     calls = []
 
     def hold(method, url, **kwargs):
+        if "/v1/pose" in url:     # đường gửi pose chạy độc lập với ping và mission
+            return transport(method, url, **kwargs)
         calls.append(url)
         started.set()
         assert release.wait(5)
@@ -979,7 +976,7 @@ def test_periodic_ping_busy_is_independent_and_stale_on_demo_exit(qapp, demo_das
         dashboard.robot_command_buttons["ARM"].click()
         _wait_for(qapp, lambda: dashboard.mission_status.text() == "Mission accepted")
         _wait_for(qapp, lambda: "HTTP 202" in dashboard.command_status.text())
-        _wait_for(qapp, lambda: dashboard.motor_value_labels["FL"].text() == "18 rpm")
+        _wait_for(qapp, lambda: dashboard.motor_value_labels["RL"].text() == "36.5 rpm")
         _wait_for(qapp, lambda: time.monotonic() >= held_until)
         assert len(calls) == 1
         assert panel._failures == 0
@@ -1029,31 +1026,25 @@ def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     dashboard.demo_motor_up.setChecked(False)
     _wait_for(qapp, lambda: not dashboard._motor_connected)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
-    assert dashboard._pi_camera_connected
     assert not dashboard.robot_command_buttons["STOP"].isEnabled()
     assert not dashboard.robot_command_buttons["ARM"].isEnabled()
     dashboard.demo_motor_up.setChecked(True)
-    dashboard.demo_camera_up.setChecked(False)
     _wait_for(qapp, lambda: dashboard._motor_connected)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
     assert dashboard.motor_state.text() == "MOTOR LINK: CONNECTED"
     assert all(button.isEnabled() for button in dashboard.robot_command_buttons.values())
-    dashboard.demo_camera_up.setChecked(True)
     generation = dashboard._pi_link_generation
     dashboard.demo_pi_up.setChecked(False)
     dashboard.pi_link.test_button.click()
     _wait_idle(qapp, dashboard.pi_link)
     assert dashboard.pi_state.text() == "PI LINK: DOWN"
     assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
-    assert not dashboard._pi_camera_connected
     assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
     assert dashboard.camera_source == "DEMO"
     assert dashboard.camera_phase in {"opening", "live"}
     dashboard.demo_motor_up.setChecked(True)
-    dashboard.demo_camera_up.setChecked(True)
     assert dashboard.pi_state.text() == "PI LINK: DOWN"
     assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
-    assert not dashboard._pi_camera_connected
     assert not any(button.isEnabled() for button in dashboard.robot_command_buttons.values())
 
     dashboard.demo_pi_up.setChecked(True)
@@ -1061,17 +1052,12 @@ def test_demo_links_reset_only_from_failed_pi_test(qapp, demo_dashboard):
     _wait_idle(qapp, dashboard.pi_link)
     assert dashboard.pi_state.text() == "PI LINK: CONNECTED"
     dashboard._on_motor_link_state(True, link_generation=generation)
-    dashboard._on_pi_camera_state(True, link_generation=generation)
     assert dashboard.motor_state.text() == "MOTOR LINK: DISCONNECTED"
-    assert not dashboard._pi_camera_connected
     assert not dashboard.robot_command_buttons["STOP"].isEnabled()
     assert not dashboard.demo_motor_up.isChecked()
-    assert not dashboard.demo_camera_up.isChecked()
     dashboard.demo_motor_up.setChecked(True)
-    dashboard.demo_camera_up.setChecked(True)
     _wait_for(qapp, lambda: dashboard._motor_connected)
     assert dashboard.motor_state.text() == "MOTOR LINK: CONNECTED"
-    assert dashboard._pi_camera_connected
     assert all(button.isEnabled() for button in dashboard.robot_command_buttons.values())
 
 
@@ -1230,7 +1216,7 @@ def test_demo_write_token_validation_and_restore(qapp, demo_dashboard, monkeypat
     writes = []
 
     def record(transport, method, url, **kwargs):
-        if method == "POST":
+        if method == "POST" and "/v1/pose" not in url:   # DEMO cũng gửi pose nền; test này chỉ xét lệnh và mission
             writes.append((url, kwargs["headers"].get("Authorization")))
         return respond(transport, method, url, **kwargs)
 
@@ -1272,7 +1258,6 @@ def test_demo_write_token_validation_and_restore(qapp, demo_dashboard, monkeypat
         assert f"HTTP {status}" in dashboard.command_status.text()
         assert (dashboard.pi_state.text(), dashboard.motor_state.text(),
                 dashboard.camera_state.text()) == states
-        assert dashboard._pi_camera_connected
     dashboard.close_camera()
     assert token_edit.text() == "configured-real-token"
 
@@ -1309,7 +1294,7 @@ def test_motor_column_scrolls_without_clipping(qapp, demo_dashboard):
                 if demo:
                     widgets += [
                         dashboard.demo_pi_up, dashboard.demo_motor_up,
-                        dashboard.demo_camera_up, dashboard.demo_command_scenario,
+                        dashboard.demo_command_scenario,
                         dashboard.demo_telemetry_scenario,
                     ]
                 previous_bottom = -1

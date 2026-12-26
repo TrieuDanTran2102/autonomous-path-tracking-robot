@@ -1,0 +1,113 @@
+{
+  "name": "malformed_bodies",
+  "description": "Body quá lớn, JSON hỏng, NaN, Infinity, số tràn, schema lạ: mỗi cái bị từ chối bằng mã riêng và không làm đổi mẫu đang giữ.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 2,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 3,
+      "pad_bytes": 5000,
+      "expect": {
+        "ok": false,
+        "error": "too_large",
+        "kind": "pose_rejected"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 3,
+      "body_text": "{oops",
+      "expect": {
+        "ok": false,
+        "error": "invalid_json"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":NaN,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "expect": {
+        "ok": false,
+        "error": "non_finite"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":Infinity,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "expect": {
+        "ok": false,
+        "error": "non_finite"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "body_text": "{\"schema_version\":1,\"camera_session_id\":\"$A\",\"seq\":3,\"capture_time_ms\":1,\"status\":\"VALID\",\"pose\":{\"x_m\":1e999,\"y_m\":1,\"heading_rad\":0},\"quality\":0.9}",
+      "expect": {
+        "ok": false,
+        "error": "non_finite"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 3,
+      "fields": {
+        "schema_version": 2
+      },
+      "expect": {
+        "ok": false,
+        "error": "unsupported_schema"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 3,
+      "status": "NOT_A_STATUS",
+      "expect": {
+        "ok": false,
+        "error": "invalid_schema"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true,
+        "latest.seq": 2
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 2,
+          "rejected": {
+            "too_large": 1,
+            "invalid_json": 1,
+            "non_finite": 3,
+            "unsupported_schema": 1,
+            "invalid_schema": 1
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -2,14 +2,26 @@
 #include "encoder.h"
 #include "motor_control.h"
 #include "motor_console.h"
+#include "robot_motion.h"
 #include "speed_controller.h"
 #include "status.h"
 #include "system_error.h"
 #include "main.h"
+#include <math.h>
 
 #define CONTROL_PERIOD_MS 10U
+#define REAR_TELEMETRY_PERIOD_MS 200U
 static uint32_t previous_sample_ms;
+static uint32_t previous_telemetry_ms;
+static uint8_t telemetry_seq;
 static speed_controller_pair_t speed_controllers;
+
+static int16_t rpm_x10(float rpm)
+{
+    if (rpm >= 3276.7F) return INT16_MAX;
+    if (rpm <= -3276.8F) return INT16_MIN;
+    return (int16_t)roundf(rpm * 10.0F);
+}
 
 extern UART_HandleTypeDef huart1;
 
@@ -50,6 +62,7 @@ void app_init(void)
     speed_controller_pair_init(&speed_controllers);
 
     previous_sample_ms = HAL_GetTick();
+    previous_telemetry_ms = previous_sample_ms;
     speed_controller_start(&speed_controllers, previous_sample_ms);
     motor_console_init(&huart1);
     motor_console_set_speed_controllers(&speed_controllers);
@@ -84,4 +97,17 @@ void app_step(void)
     }
 
     motor_console_process(now_ms);
+
+    if ((uint32_t)(now_ms - previous_telemetry_ms) >= REAR_TELEMETRY_PERIOD_MS)
+    {
+        previous_telemetry_ms = now_ms;
+        robot_rear_speed_status_t rear;
+        if (robot_get_rear_speed_status(&rear) == ROBOT_OK &&
+            isfinite(rear.left_filtered_rpm) && isfinite(rear.right_filtered_rpm))
+        {
+            telemetry_seq = telemetry_seq == 255U ? 1U : telemetry_seq + 1U;
+            status_post_rear_rpm(rpm_x10(rear.left_filtered_rpm),
+                                 rpm_x10(rear.right_filtered_rpm), telemetry_seq);
+        }
+    }
 }

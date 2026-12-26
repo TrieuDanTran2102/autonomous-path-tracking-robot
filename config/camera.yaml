@@ -1,20 +1,15 @@
 schema_version: 1
-camera:
-  device_index: 0
-  width_px: 1920
-  height_px: 1080
-  fps: 30
 aruco:
   dictionary: DICT_4X4_50
-  vehicle_marker_id: 0
-  marker_size_m: 0.10
+  vehicle_marker_id: 0   # marker xe: pc_software/markers/aruco_4x4_50_id02.png
+  marker_size_m: 0.095   # cạnh ngoài hình vuông đen (không tính viền trắng); chưa được mã nào đọc ở đường homography
   # From marker centre to robot centre; marker's top edge points forward.
   marker_to_robot_center:
     forward_m: 0.0 # TODO: measure on the assembled robot
     left_m: 0.0    # positive is toward the robot's left
 calibration:
-  intrinsics_file: null
-  homography_file: null
+  intrinsics_file: null   # chưa hiệu chuẩn nội tại; hoãn cùng stage0/stage1 (.scratch/overhead-camera-pc/decisions.md)
+  pi_homography_file: camera_homography_pi.npy   # hiệu chuẩn sân của camera trên cao nối PC (bốn góc); tên "pi" là di sản, đừng đổi khi chưa di chuyển file
   world_origin_description: "Góc trái-dưới sân thử"
 pose_filter:
   position_alpha: 0.35
@@ -24,3 +19,10 @@ pose_filter:
   max_position_jump_m: 0.25
   max_heading_jump_rad: 1.57
   lost_timeout_ms: 300
+# Camera USB nối trực tiếp với PC (nguồn LOCAL CAMERA trong dashboard).
+local_camera:
+  device: 1              # chỉ số camera theo hệ điều hành; laptop: 0 là webcam tích hợp, 1 là camera USB
+  frame_timeout_s: 2.0   # không có khung hình quá lâu thì coi là LOST
+  max_frame_gap_s: 0.5   # hai khung liên tiếp cách nhau quá lâu thì coi là LOST (DirectShow sau khi rút dây ra khung đen mỗi 1 s)
+  reopen_interval_s: 1.0 # chờ giữa hai lần thử mở lại; mỗi lần mở là một Phiên camera mới
+  lock_exposure_gain: true

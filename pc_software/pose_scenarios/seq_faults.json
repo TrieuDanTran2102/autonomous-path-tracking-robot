@@ -1,0 +1,86 @@
+{
+  "name": "seq_faults",
+  "description": "Gói trùng seq bị bỏ qua (200), seq cũ hoặc đảo thứ tự bị 409 stale_seq, seq nhảy tới được nhận; chỉ mẫu được nhận vào file.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 5,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": "last",
+      "expect": {
+        "ok": true,
+        "duplicate": true
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": "last-1",
+      "expect": {
+        "ok": false,
+        "error": "stale_seq",
+        "kind": "stale_seq"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 8,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 7,
+      "expect": {
+        "ok": false,
+        "error": "stale_seq"
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 8,
+      "expect": {
+        "ok": true,
+        "duplicate": true
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "latest.seq": 8
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 6,
+          "samples": {
+            "VALID": 6
+          },
+          "rejected": {
+            "stale_seq": 2
+          }
+        }
+      ]
+    }
+  ]
+}

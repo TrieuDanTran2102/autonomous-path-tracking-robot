@@ -1,0 +1,88 @@
+{
+  "name": "marker_missing_and_pose_lost",
+  "description": "MARKER_MISSING và POSE_LOST làm usable sai ngay; VALID trở lại thì usable đúng; mọi mẫu đều được ghi.",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 3,
+      "rate_hz": 30,
+      "motion": {
+        "type": "line",
+        "x_m": 0.5,
+        "y_m": 0.5,
+        "speed_mps": 0.3
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "usable": true,
+        "latest.status": "VALID"
+      }
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 1,
+      "rate_hz": 30,
+      "status": "MARKER_MISSING"
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "usable": false,
+        "latest.status": "MARKER_MISSING",
+        "latest.pose": null,
+        "state": "ACTIVE"
+      }
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 2,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "usable": true
+      }
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 1,
+      "rate_hz": 30,
+      "status": "POSE_LOST"
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "usable": false,
+        "latest.status": "POSE_LOST"
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 7,
+          "samples": {
+            "VALID": 5,
+            "MARKER_MISSING": 1,
+            "POSE_LOST": 1
+          }
+        }
+      ]
+    }
+  ]
+}

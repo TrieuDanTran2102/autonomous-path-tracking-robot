@@ -1,7 +1,8 @@
 schema_version: 1
 heartbeat_period_ms: 200
 communication_timeout_ms: 1000
-pose_timeout_ms: 300
+pose_timeout_ms: 300 # Provisional, not yet measured. Pi reads PI_POSE_TIMEOUT_MS; keep equal.
+pose_session_expiry_ms: 2000 # Provisional, not yet measured. Pi reads PI_POSE_SESSION_EXPIRY_MS; keep equal.
 obstacle:
   warning_distance_mm: 500
   stop_distance_mm: 300

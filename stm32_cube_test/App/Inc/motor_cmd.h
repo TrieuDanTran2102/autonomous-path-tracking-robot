@@ -28,7 +28,7 @@
 typedef struct {
     uint8_t  cmd;           /* uart_command_t */
     uint8_t  seq;
-    uint16_t data;          /* hiện chưa dùng cho lệnh motor */
+    uint16_t data;          /* tag, hoặc hai phần trăm có dấu cho SET_REAR_SPEED_PERCENT */
     uint32_t timestamp;     /* DWT cycles lúc nhận gói, để tính latency */
 } motor_cmd_msg_t;
 

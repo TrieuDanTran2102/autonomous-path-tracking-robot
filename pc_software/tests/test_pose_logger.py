@@ -1,13 +1,6 @@
 import csv
-import time
-from pathlib import Path
 
-import numpy as np
-from PySide6 import QtWidgets
-
-from autonomous_robot_pc.camera.camera_stream import CapturedFrame
 from autonomous_robot_pc.camera.pose_stream import PoseSample, PoseStatus
-from autonomous_robot_pc.gui import RobotApp
 from autonomous_robot_pc.models import Pose
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 
@@ -39,54 +32,3 @@ def test_pose_csv_contains_invalid_frames_and_summary_excludes_timer_events(tmp_
     assert summary.duration_s == 3.0
     assert summary.frame_hz == 1.0
     assert summary.valid_hz == 0.5
-
-
-def test_gui_logs_real_camera_frames_and_shows_csv_summary(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = RobotApp(Path(__file__).resolve().parents[2] / "config")
-    window.pose_log_dir = tmp_path
-
-    class FakeCamera:
-        def __init__(self):
-            self.events = [("opened", None)]
-
-        def take_events(self):
-            events, self.events = self.events, []
-            return events
-
-        def take_frame(self):
-            return None
-
-        def stop(self):
-            pass
-
-        def is_alive(self):
-            return False
-
-    try:
-        window.camera_worker = FakeCamera()
-        window.camera_phase = "opening"
-        window._poll_camera()
-        assert window.pose_logger is not None
-        log_path = window.pose_logger.path
-        assert log_path.name.startswith("pose_real_")
-
-        now_ns = time.monotonic_ns()
-        frame = CapturedFrame(
-            np.zeros((540, 960, 3), dtype=np.uint8),
-            1000,
-            now_ns,
-        )
-        window._update_frame(frame)
-        assert window.pose_stream.latest().status is PoseStatus.MARKER_MISSING
-        window.close_camera()
-        assert "RUN SUMMARY" in window.pose_log_label.text()
-        assert "0/1 valid" in window.pose_log_label.text()
-        with log_path.open(newline="", encoding="utf-8") as stream:
-            rows = list(csv.DictReader(stream))
-        assert [row["status"] for row in rows] == ["MARKER_MISSING", "CAMERA_OFFLINE"]
-        assert [row["has_frame"] for row in rows] == ["1", "0"]
-    finally:
-        window.close()
-        app.processEvents()

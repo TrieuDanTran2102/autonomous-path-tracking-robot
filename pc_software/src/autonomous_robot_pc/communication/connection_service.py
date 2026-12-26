@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from PySide6 import QtCore
 
-from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient, PiReply
+from autonomous_robot_pc.communication.http_client import PiError, PiHttpClient
 
 PI_API_PORT = 8000
 
@@ -16,7 +16,7 @@ class _Worker(QtCore.QRunnable):
         self,
         host: str,
         token: str,
-        request: Callable[[PiHttpClient], PiReply],
+        request: Callable[[PiHttpClient], object],
         completed: QtCore.SignalInstance,
         transport: Callable | None,
     ) -> None:
@@ -57,7 +57,7 @@ class ConnectionService(QtCore.QObject):
         self._completed.connect(self._finish, QtCore.Qt.ConnectionType.QueuedConnection)
 
     def submit(
-        self, operation: str, host: str, token: str, request: Callable[[PiHttpClient], PiReply]
+        self, operation: str, host: str, token: str, request: Callable[[PiHttpClient], object]
     ) -> bool:
         if self._active is not None:
             return False
@@ -68,7 +68,7 @@ class ConnectionService(QtCore.QObject):
         return True
 
     @QtCore.Slot(object, object)
-    def _finish(self, reply: PiReply | None, error: PiError | None) -> None:
+    def _finish(self, reply: object | None, error: PiError | None) -> None:
         assert self._active is not None
         operation, host = self._active
         same_transport = self.transport is self._active_transport

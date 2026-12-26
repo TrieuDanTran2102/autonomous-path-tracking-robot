@@ -4,6 +4,7 @@
 #include "link_watchdog.h"
 #include "motor_control.h"
 #include "robot_motion.h"
+#include "speed_controller.h"
 
 #define MOTOR_CMD_QUEUE_LEN     8U
 #define MOTOR_TASK_PERIOD_MS    10U     /* nhịp app_step() khi không có lệnh */
@@ -17,6 +18,8 @@ static uint16_t stop_cookie;
 static uint16_t requested_cookie;
 static motor_cmd_msg_t stop_replies[MOTOR_CMD_QUEUE_LEN];
 static uint8_t stop_reply_count;
+/* UART must set fresh targets after STOP before enabling the rear controller. */
+static uint8_t rear_target_fresh;
 
 static const osThreadAttr_t motor_task_attr = {
     .name = "taskMotor",
@@ -67,6 +70,9 @@ static const motor_cmd_entry_t cmd_table[CMD_MAX_COMMANDS] = {
     [CMD_RAMP_STOP]         = HALT(robot_ramp_stop),
     [CMD_COAST]             = HALT(robot_coast),
     [CMD_BRAKE]             = HALT(robot_brake),
+    [CMD_SET_REAR_SPEED_PERCENT] = { NULL, MCF_KNOWN | MCF_MOTION | MCF_BLOCK_FAILSAFE },
+    [CMD_ENABLE_REAR_SPEED]      = RUN(robot_enable_rear_speed_control),
+    [CMD_DISABLE_REAR_SPEED]     = HALT(robot_disable_rear_speed_control),
 };
 
 uint8_t motor_cmd_flags(uint8_t cmd)
@@ -80,16 +86,41 @@ static void execute(const motor_cmd_msg_t *m)
     uint8_t flags = motor_cmd_flags(m->cmd);
     robot_fn_t fn = (m->cmd < CMD_MAX_COMMANDS) ? cmd_table[m->cmd].fn : NULL;
 
-    if (fn == NULL) return;
     if ((flags & MCF_BLOCK_FAILSAFE) != 0U && link_get_state() == LINK_FAILSAFE) {
         status_post_ack(SRC_SYSTEM, EVT_LINK_CMD_BLOCKED, m->data, m->seq);
         return;
     }
 
-    robot_result_t result = fn();
-    status_id_t code = result == ROBOT_OK ? ACK_MOTOR : ERR_MOTOR_INVALID_CMD;
+    robot_result_t result;
+    status_id_t code;
+    if (m->cmd == CMD_SET_REAR_SPEED_PERCENT) {
+        int16_t left = (int16_t)(uint8_t)m->data;
+        int16_t right = (int16_t)(uint8_t)(m->data >> 8);
+        if (left >= 128) left -= 256;
+        if (right >= 128) right -= 256;
+        if (left < -100 || left > 100 || right < -100 || right > 100)
+            result = ROBOT_ERROR_INVALID_ARGUMENT;
+        else
+            result = robot_set_rear_speed_targets(
+                (float)left * SPEED_CONTROLLER_MAX_TARGET_RPM / 100.0F,
+                (float)right * SPEED_CONTROLLER_MAX_TARGET_RPM / 100.0F);
+        code = result == ROBOT_OK ? ACK_MOTOR :
+               result == ROBOT_ERROR_INVALID_ARGUMENT ? ERR_MOTOR_SPEED_RANGE :
+               ERR_MOTOR_SPEED_NOT_READY;
+        if (result == ROBOT_OK) rear_target_fresh = 1U;
+    } else {
+        if (fn == NULL) return;
+        if (m->cmd == CMD_ENABLE_REAR_SPEED && !rear_target_fresh)
+            result = ROBOT_ERROR_INVALID_STATE;
+        else
+            result = fn();
+        code = result == ROBOT_OK ? ACK_MOTOR :
+               m->cmd == CMD_ENABLE_REAR_SPEED ? ERR_MOTOR_SPEED_NOT_READY :
+               ERR_MOTOR_INVALID_CMD;
+        if (m->cmd != CMD_ENABLE_REAR_SPEED) rear_target_fresh = 0U;
+    }
     uint32_t value = m->data;
-    if (value == 0U && result == ROBOT_OK)
+    if (value == 0U && result == ROBOT_OK && m->cmd != CMD_SET_REAR_SPEED_PERCENT)
         value = DWT_CyclesToUs(DWT_GetCycles() - m->timestamp);
     status_post_ack(SRC_MOTOR, code, value, m->seq);
 }
@@ -97,6 +128,7 @@ static void execute(const motor_cmd_msg_t *m)
 static int cut_motor(void)
 {
     motion_allowed = 0U;
+    rear_target_fresh = 0U;
     stop_cookie = 0U;
     requested_cookie = 0U;
     stop_request = 1U;
@@ -158,6 +190,7 @@ int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles)
 
 void motor_cmd_init(void)
 {
+    rear_target_fresh = 0U;
     motor_cmd_queue = osMessageQueueNew(MOTOR_CMD_QUEUE_LEN, sizeof(motor_cmd_msg_t), NULL);
     motor_task_handle = osThreadNew(taskMotor_handle, NULL, &motor_task_attr);
 }

@@ -1,0 +1,27 @@
+{
+  "name": "bad_token",
+  "description": "Sai token: gói bị 401 và Pi không mở phiên nào (epoch không đổi).",
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 1,
+      "token": "wrong",
+      "expect": {
+        "ok": false,
+        "kind": "unauthorized"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "camera_session_epoch": {
+          "delta": 0
+        }
+      }
+    }
+  ]
+}

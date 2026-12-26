@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Giao tiếp PC, Pi và STM32",
+    "locale": "vi",
+    "output": "documents/diagrams/source_map/interfaces.architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
+      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "pc",
+      "type": "backend",
+      "label": "PiHttpClient",
+      "sublabel": "HTTP từ PC",
+      "sources": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
+          "line": 112,
+          "end_line": 223
+        }
+      ]
+    },
+    {
+      "id": "pi_api",
+      "type": "backend",
+      "label": "Pi HTTP",
+      "sublabel": "Token và route",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 30,
+          "end_line": 143
+        }
+      ]
+    },
+    {
+      "id": "pose",
+      "type": "backend",
+      "label": "Pose intake",
+      "sublabel": "POST /v1/pose: hợp đồng tạm",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/pose/pose_intake.py",
+          "line": 116,
+          "end_line": 280
+        }
+      ]
+    },
+    {
+      "id": "mission",
+      "type": "database",
+      "label": "MissionStore",
+      "sublabel": "POST + SHA-256",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/mission/mission_store.py",
+          "line": 33,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "pi_uart",
+      "type": "backend",
+      "label": "Pi UART",
+      "sublabel": "STOP và status",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 188,
+          "end_line": 229
+        }
+      ]
+    },
+    {
+      "id": "stm_uart",
+      "type": "backend",
+      "label": "STM32 UART",
+      "sublabel": "CRC / seq / ACK",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 112,
+          "end_line": 188
+        }
+      ]
+    },
+    {
+      "id": "motor",
+      "type": "backend",
+      "label": "Motor task",
+      "sublabel": "Thực thi / STOP",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 165,
+          "end_line": 235
+        }
+      ]
+    },
+    {
+      "id": "status",
+      "type": "backend",
+      "label": "Status task",
+      "sublabel": "ACK / RPM",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/status.c",
+          "line": 119,
+          "end_line": 175
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "pc",
+      "to": "pi_api",
+      "label": "HTTP Bearer",
+      "citations": [
+        {
+          "path": "pc_software/src/autonomous_robot_pc/communication/http_client.py",
+          "line": 156,
+          "end_line": 223
+        }
+      ],
+      "variant": "security"
+    },
+    {
+      "from": "pi_api",
+      "to": "pose",
+      "label": "Pose xe, phiên camera",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 145,
+          "end_line": 164
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "pi_api",
+      "to": "mission",
+      "label": "POST mission",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 166,
+          "end_line": 175
+        }
+      ]
+    },
+    {
+      "from": "pi_api",
+      "to": "pi_uart",
+      "label": "STOP; ARM/START bị chặn",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 37,
+          "end_line": 50
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "pi_uart",
+      "to": "stm_uart",
+      "label": "UART frame",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 188,
+          "end_line": 188
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "stm_uart",
+      "to": "motor",
+      "label": "Lệnh hợp lệ",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/uart_protocol.c",
+          "line": 165,
+          "end_line": 165
+        }
+      ]
+    },
+    {
+      "from": "motor",
+      "to": "status",
+      "label": "ACK_MOTOR",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/motor_cmd.c",
+          "line": 120,
+          "end_line": 120
+        }
+      ]
+    },
+    {
+      "from": "status",
+      "to": "pi_uart",
+      "label": "Status / telemetry",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 213,
+          "end_line": 213
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Đọc ACK đúng nghĩa",
+      "items": [
+        "ACK_UART báo frame được STM32 nhận; ACK_MOTOR báo xử lý lệnh.",
+        "Không suy ra xe thật đã dừng chỉ từ ACK."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Hợp đồng pose còn tạm",
+      "items": [
+        "Gói POST /v1/pose có thể đổi tên trường sau khi chạy với camera thật.",
+        "Ngưỡng 300 ms và 2000 ms chưa đo trên Wi-Fi."
+      ]
+    }
+  ]
+}

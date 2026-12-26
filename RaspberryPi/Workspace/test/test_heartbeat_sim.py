@@ -2,8 +2,8 @@
 # test_heartbeat_sim.py - Kiểm tra cơ chế heartbeat phía Raspberry Pi (uart_protocol.py)
 # bằng STM32 giả lập có watchdog và ACK_HEARTBEAT như firmware trong stm32_cube_test/App.
 #
-# Cách dùng: đặt cùng thư mục với uart_protocol.py và test_uart_sim.py, rồi chạy
-#            python test_heartbeat_sim.py            (thêm --verbose để xem log từng frame)
+# Từ gốc repo: PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.test_heartbeat_sim
+# Thêm --verbose để xem log từng frame.
 # Nhãn log: [PI/uart_protocol] | [FAKE-STM32] | [TEST]; thời gian là giây tương đối từ lúc chạy.
 # Mã thoát: 0 = tất cả PASS, 1 = có FAIL, 2 = uart_protocol.py không khớp mô tả (chưa có heartbeat).
 from __future__ import annotations
@@ -19,7 +19,7 @@ import RaspberryPi.Workspace.test.test_uart_sim as ts  # lưu ý: module này đ
 ts.SIM_BAUD = None  # không mô phỏng trễ truyền: STM32 giả lập trả lời tức thì, tránh sai lệch phép đo
 from RaspberryPi.Workspace.test.test_uart_sim import BytePipe, Capture, FakeSerial, TagFormatter, build_frame, hexs, stm_crc8  # noqa: E402
 
-import uart_protocol as up  # noqa: E402
+import robot_pi.uart.uart_protocol as up  # noqa: E402
 
 check = ts.check  # ghi vào ts.results, dùng chung để tổng kết
 tlog = logging.getLogger("test")
@@ -293,19 +293,19 @@ def case05() -> None:
 
 
 def case06() -> None:
-    tlog.info("=== CA 6: alive() đã cũ rồi gửi START/SET_SPEED -> không phải bằng chứng sống ===")
+    tlog.info("=== CA 6: alive() đã cũ rồi gửi START/SET_REAR_SPEED_PERCENT -> không phải bằng chứng sống ===")
     with Env() as e:
         e.pi.alive()
         e.pi.send(C.START, 0)  # alive còn mới -> tính là bằng chứng sống, _last_tx có giá trị thật (không còn -inf)
         time.sleep(up._ALIVE_TIMEOUT + 0.2)  # alive cũ; các heartbeat cuối đã ra hết
         n0 = len(e.stm.frames)
         lt0 = getattr(e.pi, "_last_tx", None)
-        s1, s2 = e.pi.send(C.START, 0), e.pi.send(C.SET_SPEED, 100)
+        s1, s2 = e.pi.send(C.START, 0), e.pi.send(C.SET_REAR_SPEED_PERCENT, 100)
         time.sleep(0.6)
         new = e.stm.frames[n0:]
         cmds = [f[1] for f in new]
-        check("6a. send() không chặn: START và SET_SPEED vẫn ghi ra dây, không có heartbeat",
-              s1 != 0 and s2 != 0 and cmds == [0x01, 0x03], f"seq=({s1},{s2}) cmds={cmds}")
+        check("6a. send() không chặn: START và SET_REAR_SPEED_PERCENT vẫn ghi ra dây, không có heartbeat",
+              s1 != 0 and s2 != 0 and cmds == [0x01, 0x70], f"seq=({s1},{s2}) cmds={cmds}")
         lt1 = getattr(e.pi, "_last_tx", None)
         check("6b. _last_tx không đổi (lệnh gửi lúc alive cũ không tính là bằng chứng sống)",
               lt0 is not None and lt0 != float("-inf") and lt1 == lt0, f"trước={lt0} sau={lt1}")
@@ -319,15 +319,15 @@ def case07() -> None:
         e.pump.start()
         sent: list[int] = []
         for i in range(5):
-            sent.append(e.pi.send(C.SET_SPEED, 10 * (i + 1)))
+            sent.append(e.pi.send(C.SET_REAR_SPEED_PERCENT, 10 * (i + 1)))
             time.sleep(0.3)
         time.sleep(0.2)
         fr = list(e.stm.frames)
-        cmd_seqs = [f[3] for f in fr if f[1] == 0x03]
+        cmd_seqs = [f[3] for f in fr if f[1] == 0x70]
         check("7a. seq lệnh liên tục và xoay 255 -> 1, heartbeat luôn seq=0",
               cmd_seqs == [253, 254, 255, 1, 2] and all(f[3] == 0 for f in fr if f[1] == 0x05),
               str(cmd_seqs))
-        check("7b. send() trả đúng seq của frame SET_SPEED tương ứng", cmd_seqs == sent and 0 not in sent,
+        check("7b. send() trả đúng seq của frame SET_REAR_SPEED_PERCENT tương ứng", cmd_seqs == sent and 0 not in sent,
               f"trả về={sent} trên dây={cmd_seqs}")
         check("7c. heartbeat thực sự xen kẽ giữa các lệnh thưa", len(hb_times(fr)) >= 8, f"{len(hb_times(fr))} heartbeat")
 
@@ -348,7 +348,7 @@ def case08() -> None:
             e.pump.start()
             ok = []
             for i in range(40):  # 1 frame kẹt trong write + 16 trong hàng đợi, phần còn lại bị từ chối
-                s = e.pi.send(C.SET_SPEED, i)
+                s = e.pi.send(C.SET_REAR_SPEED_PERCENT, i)
                 if s:
                     ok.append(s)
             full = e.pi._tx_q.full() if hasattr(e.pi, "_tx_q") else None
@@ -455,9 +455,9 @@ def preflight() -> list[str]:
         if not hasattr(up, name):
             miss.append(f"thiếu hằng số/biến mức module: {name}")
     if hasattr(up, "LIVENESS_COMMANDS") and hasattr(up, "Command") and hasattr(up.Command, "HEARTBEAT"):
-        want = {up.Command.START, up.Command.SET_SPEED, up.Command.SET_DIRECTION}
+        want = {up.Command.START, up.Command.SET_REAR_SPEED_PERCENT}
         if set(up.LIVENESS_COMMANDS) != want:
-            miss.append(f"LIVENESS_COMMANDS = {set(up.LIVENESS_COMMANDS)}, cần START/SET_SPEED/SET_DIRECTION")
+            miss.append(f"LIVENESS_COMMANDS = {set(up.LIVENESS_COMMANDS)}, cần START/SET_REAR_SPEED_PERCENT")
     if not hasattr(up.UartProtocol, "alive"):
         miss.append("thiếu UartProtocol.alive()")
     return miss
@@ -484,7 +484,7 @@ def main() -> int:
 
     miss = preflight()
     if miss:
-        tlog.error("uart_protocol.py KHÔNG khớp mô tả heartbeat mức 1 (không tự sửa file này):")
+        tlog.error("robot_pi.uart.uart_protocol.py KHÔNG khớp mô tả heartbeat mức 1 (không tự sửa file này):")
         for m in miss:
             tlog.error("  - %s", m)
         tlog.error("Không chạy các ca kiểm tra. Hãy cập nhật uart_protocol.py rồi chạy lại.")

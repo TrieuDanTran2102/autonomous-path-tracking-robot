@@ -34,12 +34,16 @@ typedef enum {
     ERR_MOTOR_CMD_QUEUE_FULL    = 0x24,
     ERR_MOTOR_SPEED_RANGE       = 0x25,
     ERR_MOTOR_STOP_FAILED       = 0x26,
+    ERR_MOTOR_SPEED_NOT_READY   = 0x27,
 
     // System group (0x3_)
     ACK_HEARTBEAT               = 0x30,
     EVT_LINK_ACTIVE             = 0x31,
     EVT_LINK_FAILSAFE           = 0x32,
     EVT_LINK_CMD_BLOCKED        = 0x33,
+
+    TELEMETRY_REAR_LEFT_RPM     = 0x40,
+    TELEMETRY_REAR_RIGHT_RPM    = 0x41,
 } status_id_t;
 
 typedef struct {
@@ -68,6 +72,7 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
 #endif
 int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
+void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq);
 
 void taskStatus_handle(void *argument);
 

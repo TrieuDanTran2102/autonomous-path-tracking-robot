@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6 import QtWidgets
 
 from autonomous_robot_pc.camera.calibration import FloorCalibration
-from autonomous_robot_pc.camera.camera_stream import CapturedFrame
+from autonomous_robot_pc.camera.frame import CapturedFrame
 from autonomous_robot_pc.camera.demo_camera import DemoCamera
 from autonomous_robot_pc.camera.pose_stream import PoseEstimator, PoseStatus
 from autonomous_robot_pc.gui import RobotApp

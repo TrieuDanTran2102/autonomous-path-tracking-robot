@@ -1,0 +1,66 @@
+{
+  "name": "pi_restart",
+  "description": "Pi khởi động lại giữa phiên: không còn phiên nào; PC gửi tiếp cùng id thì Pi mở lại phiên, ghi nối vào file cũ.",
+  "requires": [
+    "restart_pi"
+  ],
+  "sessions": {
+    "A": "sim-a"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 5,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "restart_pi"
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "NO_SESSION",
+        "camera_session_id": null,
+        "camera_session_epoch": 0,
+        "usable": false
+      }
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 3,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "state": "ACTIVE",
+        "usable": true,
+        "camera_session_id": "$A",
+        "camera_session_epoch": 1,
+        "latest.seq": 8
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 8,
+          "samples": {
+            "VALID": 3
+          },
+          "end_reason": null
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "name": "session_replaced",
+  "description": "Phiên B thay phiên A: epoch tăng, gói đến muộn của A bị 409 session_superseded, A không tự giành lại; A đóng là SUPERSEDED.",
+  "sessions": {
+    "A": "sim-a",
+    "B": "sim-b"
+  },
+  "steps": [
+    {
+      "do": "open",
+      "session": "A"
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 5,
+      "rate_hz": 30,
+      "motion": {
+        "type": "stationary"
+      }
+    },
+    {
+      "do": "open",
+      "session": "B"
+    },
+    {
+      "do": "send",
+      "session": "B",
+      "count": 5,
+      "rate_hz": 30,
+      "motion": {
+        "type": "circle",
+        "cx_m": 2.0,
+        "cy_m": 1.0,
+        "radius_m": 0.5,
+        "speed_mps": 0.25
+      }
+    },
+    {
+      "do": "expect",
+      "pose": {
+        "camera_session_id": "$B",
+        "camera_session_epoch": {
+          "delta": 2
+        },
+        "usable": true
+      }
+    },
+    {
+      "do": "post",
+      "session": "A",
+      "seq": 9,
+      "expect": {
+        "ok": false,
+        "error": "session_superseded",
+        "kind": "session_superseded"
+      }
+    },
+    {
+      "do": "send",
+      "session": "A",
+      "count": 2,
+      "rate_hz": 30
+    },
+    {
+      "do": "expect",
+      "sender": {
+        "A": "SUPERSEDED",
+        "B": "SENDING"
+      },
+      "pose": {
+        "camera_session_id": "$B",
+        "camera_session_epoch": {
+          "delta": 2
+        },
+        "latest.seq": 5
+      },
+      "files": [
+        {
+          "session": "A",
+          "lines": 5,
+          "end_reason": "SUPERSEDED"
+        },
+        {
+          "session": "B",
+          "lines": 5,
+          "end_reason": null,
+          "rejected": {
+            "session_superseded": 2
+          }
+        }
+      ]
+    }
+  ]
+}

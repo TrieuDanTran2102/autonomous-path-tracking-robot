@@ -1,0 +1,1 @@
+"""Mission validation and storage."""

@@ -47,10 +47,9 @@ test_data/runs/*
 !test_data/processed/.gitkeep
 !test_data/runs/.gitkeep
 
-# Project test directories
-/pc_software/tests/
+# Project test directories (new tests must be committable; only local artefacts stay ignored)
 /RaspberryPi/tests/
-/RaspberryPi/Workspace/test/
+/RaspberryPi/Workspace/test/picture/
 /stm32_cube_test/Test/
 
 # Local secrets and overrides
@@ -63,6 +62,9 @@ config/secrets*.yaml
 /stm32_cube_test/App/TODO.md
 /pc_software/TODO.md
 /RaspberryPi/TODO.md
+
+# Local agent tooling cache
+.archify
 
 # Local KiCad settings, editor history and drawing backups
 /hardware/**/*.kicad_prl

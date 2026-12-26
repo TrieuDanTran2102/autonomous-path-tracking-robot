@@ -6,8 +6,8 @@
 # CRC-8/AUTOSAR (poly 0x2F, init 0xFF, xorout 0xFF) tính trên: cmd, len, data, seq
 # seq của lệnh gửi đi: 1..255 xoay vòng; seq = 0 ở status nghĩa là "không trả lời lệnh nào".
 #
-# Cách dùng: đặt cùng thư mục với uart_protocol.py rồi chạy   python test_uart_sim.py
-#            python test_uart_sim.py --fast   -> bỏ trễ truyền UART (STM32 giả lập trả lời tức thì)
+# Từ gốc repo: PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.test_uart_sim
+# Thêm --fast để bỏ trễ truyền UART (STM32 giả lập trả lời tức thì).
 # Log được gắn nhãn để không nhầm nguồn:
 #   [PI/uart_protocol]  log do uart_protocol.py in ra (logger "uart")
 #   [FAKE-STM32]        log của STM32 giả lập
@@ -26,7 +26,7 @@ except ImportError:  # laptop chưa cài pyserial: tạo module giả để impo
     serial = types.ModuleType("serial")
     sys.modules["serial"] = serial
 
-import uart_protocol as up
+import robot_pi.uart.uart_protocol as up
 
 # --------------------------------------------------------------------------- #
 # Log: mỗi nguồn một nhãn riêng
@@ -182,8 +182,18 @@ STM_STATUS = [
 STM_NAMES = dict(STM_STATUS)
 # Status không thuộc lệnh nào (seq = 0): gói hỏng (không tin được seq trong đó) và lỗi motor tự phát
 UNSOLICITED = {0x11, 0x12, 0x13, 0x14, 0x21, 0x22}
-CMD_NAMES = {0: "IDLE", 1: "START", 2: "STOP", 3: "SET_SPEED", 4: "SET_DIRECTION"}
-MAX_SPEED = 1000  # quy tắc giả lập: SET_SPEED vượt ngưỡng -> ERR_MOTOR_SPEED_RANGE
+CMD_NAMES = {0: "IDLE", 1: "START", 2: "STOP", 0x43: "START_FRONT_LEFT", 0x70: "SET_REAR_SPEED_PERCENT"}
+MAX_SPEED = 100  # quy tắc giả lập: SET_REAR_SPEED_PERCENT vượt ngưỡng -> ERR_MOTOR_SPEED_RANGE
+
+
+def speed_out_of_range(cmd: int, data: int) -> bool:
+    if cmd != 0x70:
+        return False
+    left = data & 0xFF
+    right = data >> 8
+    left = left - 256 if left >= 128 else left
+    right = right - 256 if right >= 128 else right
+    return abs(left) > MAX_SPEED or abs(right) > MAX_SPEED
 # Mô phỏng thời gian truyền thật của UART (10 bit/byte, ~0.7 ms/gói 8 byte).
 # Chạy với --fast để bỏ trễ này (STM32 giả lập trả lời tức thì, dễ làm tràn hàng đợi status của Pi).
 SIM_BAUD = None if "--fast" in sys.argv else 115200
@@ -240,7 +250,7 @@ class FakeStm32(threading.Thread):
         self.received.append((cmd, data, seq))
         self.log.info("OK  %s data=%u seq=%u", CMD_NAMES.get(cmd, f"0x{cmd:02X}"), data, seq)
         self.reply(ACK_UART, 500, seq)  # data cố định 500 như handle_ack trong status.c; echo seq của lệnh
-        if cmd == 3 and data > MAX_SPEED:
+        if speed_out_of_range(cmd, data):
             self.reply(ERR_MOTOR_SPEED_RANGE, data, seq)
         else:
             self.reply(ACK_MOTOR, 200, seq)
@@ -303,7 +313,7 @@ def selftest() -> None:
     check("encode(START, 0x0123, seq=1) == AA 01 02 23 01 01 9E 55",
           start == bytes.fromhex("AA01022301019E55"), hexs(start))
     check("PACKET_SIZE == 8 và SEQ_NONE == 0", up.PACKET_SIZE == 8 and getattr(up, "SEQ_NONE", None) == 0)
-    sample = [(c, d, s) for c in range(5) for d in (0, 1, 0xAA, 0xAA55, 0xFFFF) for s in (0, 1, 127, 255)]
+    sample = [(c, d, s) for c in (0, 1, 2, 0x43, 0x70) for d in (0, 1, 0xAA, 0xAA55, 0xFFFF) for s in (0, 1, 127, 255)]
     check("encode() của Pi == build_frame() của STM32 giả lập (mọi lệnh x data x seq)",
           all(up.encode(c, d, s) == build_frame(c, d, s) for c, d, s in sample))
     parsed = list(up.PacketParser().feed(build_frame(0x10, 500, 7)))
@@ -314,9 +324,9 @@ def selftest() -> None:
 def phase_pi_to_stm(pi: up.UartProtocol, stm: FakeStm32, cap: Capture) -> int:
     tlog.info("=== PHASE 1: Pi -> STM32 (Pi gửi nhiều packet, STM32 giả lập nhận, log và echo seq) ===")
     C = up.Command
-    packets = [(C.IDLE, 0), (C.START, 0x0123), (C.SET_SPEED, 500), (C.SET_DIRECTION, 1),
-               (C.SET_DIRECTION, 0xAA55), (C.SET_SPEED, 1500), (C.STOP, 0)]
-    packets += [(C.SET_SPEED, 10 * i) for i in range(1, 21)]
+    packets = [(C.IDLE, 0), (C.START, 0x0123), (C.SET_REAR_SPEED_PERCENT, 50), (C.START_FRONT_LEFT, 1),
+               (C.START_FRONT_LEFT, 0xAA55), (C.SET_REAR_SPEED_PERCENT, 101), (C.STOP, 0)]
+    packets += [(C.SET_REAR_SPEED_PERCENT, 5 * i) for i in range(1, 21)]
     n = len(packets)
 
     check("send() từ chối lệnh không hợp lệ (trả 0)", pi.send(0x7F, 0) == 0)
@@ -333,7 +343,7 @@ def phase_pi_to_stm(pi: up.UartProtocol, stm: FakeStm32, cap: Capture) -> int:
         seqs.append(seq)
 
     expected = [(int(c), d, s) for (c, d), s in zip(packets, seqs)]
-    n_range = sum(1 for c, d, _ in expected if c == 3 and d > MAX_SPEED)
+    n_range = sum(1 for c, d, _ in expected if speed_out_of_range(c, d))
     wait_for(lambda: len(stm.received) >= n)
     wait_for(lambda: cap.count("ACK_UART Command Valid (500 us)") >= n)
     time.sleep(0.2)  # chờ nốt các status còn lại
@@ -350,11 +360,11 @@ def phase_pi_to_stm(pi: up.UartProtocol, stm: FakeStm32, cap: Capture) -> int:
     miss = not_exactly_once(cap, [status_text(ACK_UART, 500, s) for _, _, s in expected])
     check(f"Pi log {n} ACK_UART, mỗi cái mang đúng seq của lệnh", not miss, miss[0] if miss else "")
     miss = not_exactly_once(cap, [status_text(ACK_MOTOR, 200, s) for c, d, s in expected
-                                  if not (c == 3 and d > MAX_SPEED)])
+                                  if not speed_out_of_range(c, d)])
     check(f"Pi log {n - n_range} ACK_MOTOR, mỗi cái mang đúng seq của lệnh", not miss, miss[0] if miss else "")
     miss = not_exactly_once(cap, [status_text(ERR_MOTOR_SPEED_RANGE, d, s) for c, d, s in expected
-                                  if c == 3 and d > MAX_SPEED])
-    check(f"Pi log {n_range} ERR_MOTOR_SPEED_RANGE (data=1500) đúng seq", not miss, miss[0] if miss else "")
+                                  if speed_out_of_range(c, d)])
+    check(f"Pi log {n_range} ERR_MOTOR_SPEED_RANGE (data=101) đúng seq", not miss, miss[0] if miss else "")
     return seqs[-1]
 
 
@@ -366,7 +376,7 @@ def phase_seq_wrap(pi: up.UartProtocol, stm: FakeStm32, last_seq: int) -> None:
     with quiet():
         for i in range(n):
             deadline = time.monotonic() + 2.0
-            while not (seq := pi.send(up.Command.SET_SPEED, i % 500)):
+            while not (seq := pi.send(up.Command.SET_REAR_SPEED_PERCENT, i % 100)):
                 if time.monotonic() > deadline:
                     break
                 time.sleep(0.002)
@@ -468,7 +478,7 @@ def main() -> int:
     logging.getLogger("uart").addHandler(cap)
 
     if not hasattr(up, "crc8") or getattr(up, "SEQ_NONE", None) != 0:
-        tlog.error("uart_protocol.py chưa phải phiên bản mới (CRC-8 + seq): thiếu crc8() hoặc SEQ_NONE")
+        tlog.error("robot_pi.uart.uart_protocol.py chưa phải phiên bản mới (CRC-8 + seq): thiếu crc8() hoặc SEQ_NONE")
         return 2
 
     up.serial.Serial = FakeSerial  # từ giờ UartProtocol dùng cổng giả

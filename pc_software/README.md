@@ -1,11 +1,12 @@
 # PC software
 
-Ứng dụng Python chạy trên máy tính, hiện xử lý camera USB local và quản lý quỹ đạo. Theo kiến trúc đích mới, camera USB sẽ cắm vào Raspberry Pi 4; pipeline local trên PC là bản thử thuật toán/giao diện và chưa phải client nhận ảnh/pose từ Pi.
+Ứng dụng Python chạy trên máy tính. Camera USB cố định trên cao nối thẳng với PC; dashboard nhận ảnh, tìm marker ArUco, tính **Pose xe** và gửi pose (không gửi ảnh) tới Raspberry Pi qua HTTP. Pi giữ phần lập đường và bám đường. Dashboard cũng quản lý quỹ đạo và gửi waypoint. Quyết định: [ADR 0004](../docs/adr/0004-overhead-camera-pc-computes-pose.md).
 
 ## Chức năng
 
 - Hiệu chuẩn camera và phép biến đổi pixel → tọa độ sân thử.
-- Nhận ArUco gắn trên xe, xuất pose `(x, y, heading, timestamp)`.
+- Mở camera USB nối PC (**Open CAMERA**), tự mở lại khi rút/cắm; mỗi lần mở là một phiên camera mới.
+- Nhận mọi marker ArUco trong ảnh (dải MARKERS IN VIEW), tính pose xe `(x, y, heading, timestamp)` từ marker xe và gửi về Pi; trạng thái hiện ở **POSE LINK**.
 - Vẽ, kiểm tra, lưu và nạp waypoint dạng CSV.
 - Kiểm tra kết nối Raspberry Pi và gửi waypoint qua HTTP. Hợp đồng nhận mission vẫn cần xác minh với Pi thật.
 - Nhận telemetry, hiển thị trạng thái và lưu log định lượng.
@@ -21,11 +22,27 @@ pythonw -m autonomous_robot_pc.main --config ./config
 
 Nếu prompt đã có `(.venv)`, chỉ cần chạy hai lệnh cuối. `pyproject.toml` nằm trong `pc_software`, còn thư mục cấu hình nằm tại `config` ở gốc repository.
 
-### Camera USB mở trên web nhưng không mở trong ứng dụng
+### Camera USB nối PC
 
-Ứng dụng dùng OpenCV, nên chỉ số `Device` có thể khác thứ tự camera trong trình duyệt. Nếu `Device 0` cho hình camera laptop, hãy chọn `Device 1` để thử camera USB. Nếu hình vẫn không đúng, thử `Device 2`, `3`; nhận diện nguồn bằng hình hiển thị trong dashboard. Trên Windows, ứng dụng mặc định dùng backend `dshow` (DirectShow). Hãy đóng tab web hoặc ứng dụng khác đang phát hình camera trước khi bấm **Open camera**. Nếu không mở được với `dshow`, thử `msmf`. Chỉ thử lại sau khi nút **Open camera** bật lên; driver có thể cần vài giây để giải phóng lần mở trước.
+Nối camera USB với PC, nhập IP Pi và token trong **PI LINK**, bấm **Test connection**, rồi bấm **Open CAMERA** trong khung CAMERA. Thiết bị lấy từ `local_camera.device` trong `config/camera.yaml` (laptop: `0` là webcam tích hợp, `1` là camera USB); dashboard không có ô chọn thiết bị. Dòng trạng thái LOCAL CAMERA báo `OPENING`, `LIVE`, `LOST`, `REOPENING`. Khi rút camera, dashboard báo `LOST` sau vài giây và tự mở lại, mỗi lần với phiên camera mới. Bấm **Close** để đóng camera và báo Pi kết thúc phiên.
 
-`Device` ban đầu lấy từ `camera.device_index` trong `config/camera.yaml`; bạn có thể sửa giá trị này để dùng làm mặc định ở lần chạy sau. Nếu đã mở được camera nhưng ứng dụng báo ngừng nhận frame, thử giảm `width_px`, `height_px`, `fps` trong cùng file xuống 640, 480, 15 rồi khởi động lại. Cần hiệu chuẩn lại mặt sàn sau khi thay độ phân giải ảnh.
+- **Marker xe** là ID 2 của `DICT_4X4_50` (`aruco.vehicle_marker_id` trong `config/camera.yaml`). Ảnh marker để in nằm trong [markers/](markers/) (ID 00–19, `aruco_4x4_50_idNN.png`). Mọi marker khác trong ảnh được vẽ khung màu hổ phách kèm ID; marker xe được vẽ khung xanh. Dải **MARKERS IN VIEW** liệt kê ID đang thấy. Chỉ pose của marker xe được gửi về Pi.
+- **Hiệu chuẩn sân** (bốn góc, xem dưới) là điều kiện để pose có tọa độ mét. Chưa hiệu chuẩn thì trạng thái pose là `UNCALIBRATED` và Pi báo pose không dùng được.
+- **POSE LINK** ở đầu cửa sổ: `OFF` (chưa mở camera), `NOT CONFIGURED` (thiếu IP hoặc token), `SENDING`, `RETRYING` (mất mạng hoặc Pi lỗi, chỉ giữ mẫu mới nhất, nối lại thì gửi tiếp), `SUPERSEDED` (một dashboard khác đã mở phiên camera trên Pi; bấm Close rồi Open CAMERA để lấy lại), `UNAUTHORIZED` (token sai). `SUPERSEDED` không tự thử lại. Sửa IP hoặc token khi camera đang mở thì áp dụng sau khoảng 0,4 giây, giữ nguyên phiên camera: token sai sang `UNAUTHORIZED`, sửa lại đúng thì gửi tiếp mà không cần mở lại camera.
+- Pi không còn nhận ảnh hay dò marker. Các route `/v1/camera/*` đã bị gỡ; dashboard chỉ gọi `POST /v1/pose` và `POST /v1/pose/end` cho pose.
+- Windows (DirectShow): sau khi rút camera, driver vẫn trả khung đen mỗi giây thay vì báo lỗi, nên dashboard coi hai khung liên tiếp cách nhau quá `max_frame_gap_s` là mất camera.
+
+Các tham số khác của camera cục bộ (`frame_timeout_s`, `max_frame_gap_s`, `reopen_interval_s`, `lock_exposure_gain`) nằm trong mục `local_camera` của `config/camera.yaml`.
+
+### Thử đường gửi pose không cần camera
+
+Bộ giả lập phát pose giả về Pi, kèm các lỗi chủ ý. Xem [POSE_SIMULATOR.md](docs/POSE_SIMULATOR.md); lệnh mẫu:
+
+```powershell
+$env:PI_API_TOKEN = "<token trong main.env của Pi>"
+cd pc_software
+.venv\Scripts\python.exe -m autonomous_robot_pc.pose_simulator --scenario pose_scenarios\normal_30hz.json --host <IP của Pi>
+```
 
 ## Nếu đang ở trong thư mục `pc_software`
 
@@ -34,7 +51,7 @@ python -m pip install -e .
 python -m autonomous_robot_pc.main --config ../config
 ```
 
-## Thử ngay khi chưa có camera USB
+## Thử khi chưa có camera
 
 Mở ứng dụng rồi bấm **Start demo** trong khung CAMERA, hoặc chạy thẳng từ gốc repository:
 
@@ -48,27 +65,25 @@ Sân và marker ArUco sẽ chuyển động giả lập; ảnh vẫn đi qua cù
 - Bấm **Inject jump** để tạo một frame nhảy vị trí; trạng thái thành `OUTLIER_REJECTED`, rồi trở lại `VALID` ở các frame sau. Dòng `LAST POSE EVENT` giữ lại sự kiện để bạn kịp xem.
 - Bấm **Close** để kết thúc demo. Hiệu chuẩn tạm trong demo không được lưu vào `config` và hiệu chuẩn camera thật được khôi phục.
 
-Demo giúp kiểm tra giao diện và pipeline xử lý; FPS, chất lượng ảnh và sai số tọa độ thực tế vẫn phải đo với camera USB trên sân thật.
+Demo giúp kiểm tra giao diện và pipeline xử lý; khi demo đang chạy dashboard cũng gửi pose demo về Pi như camera thật. FPS, chất lượng ảnh và sai số tọa độ thực tế vẫn phải đo với camera thật tại sân thật.
 
 Giao diện hiện có:
 
 - Dashboard Qt nền tối theo phong cách `stm32_cube_test/software_read_encoder/com_gui.py`, có sơ đồ robot bốn bánh và ô trạng thái FL/FR/RL/RR.
-- Mở camera và nhận diện ArUco theo `config/camera.yaml`.
-- Mở/đọc camera ở luồng riêng; khi không có camera hoặc driver không phản hồi, giao diện vẫn hoạt động và báo lỗi sau thời gian chờ.
-- Mỗi frame đã xử lý tạo một `PoseSample` trong `RobotApp.pose_stream`: thời điểm nhận frame, pose hoặc trạng thái không hợp lệ, và điểm chất lượng 0–1. Điểm chất lượng là ước lượng từ kích thước/hình dạng marker, không phải xác suất tin cậy đã hiệu chuẩn.
-- Dòng `POSE STREAM` dưới ảnh hiển thị tần số pose hợp lệ (Hz) và tỷ lệ hợp lệ trên số frame đã xử lý trong 5 giây gần nhất. Khi chưa hiệu chuẩn, marker có thể được nhận diện nhưng pose vẫn không hợp lệ.
-- `fps` trong `config/camera.yaml` được gửi tới driver camera như mức mong muốn; số Hz trên giao diện là tần số pose thực tế sau xử lý, có thể thấp hơn FPS camera.
-- Hiệu chuẩn mặt phẳng: nhập chiều rộng/cao sân theo mét, rồi nhấp 4 góc trên ảnh theo thứ tự trái-trên, phải-trên, phải-dưới, trái-dưới. Ma trận được lưu trong `config/camera_homography.npy` và tự nạp ở lần chạy sau.
-- Hiển thị pose tâm xe sau khi hiệu chuẩn. Hướng tiến được hiểu là phía cạnh trên của marker ArUco; gắn marker đúng chiều trên xe.
+- Đọc ảnh camera ở luồng riêng và xử lý pose ở luồng khác; khi camera tạm mất frame, giao diện vẫn hoạt động và chờ camera mở lại.
+- Mỗi frame đã xử lý (camera thật hoặc demo) tạo một `PoseSample` trong `RobotApp.pose_stream`: thời điểm nhận frame, pose hoặc trạng thái không hợp lệ, và điểm chất lượng 0–1. Điểm chất lượng là ước lượng từ kích thước/hình dạng marker, không phải xác suất tin cậy đã hiệu chuẩn.
+- Dòng `POSE STREAM` dưới ảnh hiển thị tần số pose hợp lệ (Hz) và tỷ lệ hợp lệ trên số frame đã xử lý trong 5 giây gần nhất.
+- Hiệu chuẩn mặt phẳng: nhập chiều rộng/cao sân theo mét, rồi nhấp 4 góc trên ảnh theo thứ tự trái-trên, phải-trên, phải-dưới, trái-dưới. Ma trận được lưu trong `config/camera_homography_pi.npy` và tự nạp ở lần chạy sau.
+- Hiển thị pose tâm xe sau khi hiệu chuẩn theo mô hình marker gắn trên xe.
 - Nhấp vào ảnh đã hiệu chuẩn để thêm waypoint; nạp/lưu CSV, xóa điểm hoặc xóa toàn bộ đường.
 
-`PoseStream.latest()` đọc mẫu mới nhất; `PoseStream.drain()` lấy các mẫu chờ xử lý để truyền mạng sau này. Logger CSV ghi trực tiếp từng mẫu, độc lập với bộ đệm này. Bộ đệm giữ tối đa 512 mẫu và bỏ mẫu cũ nhất nếu không được đọc kịp. Mẫu hợp lệ có `pose=(x_m, y_m, heading_rad, timestamp_ms)`, `capture_timestamp_ms`, `quality` và trạng thái `VALID`. Mẫu không hợp lệ có `pose=None` cùng trạng thái `MARKER_MISSING`, `OUTLIER_REJECTED`, `POSE_LOST`, `UNCALIBRATED`, `INVALID_GEOMETRY` hoặc `CAMERA_OFFLINE`.
+`PoseStream.latest()` đọc mẫu pose mới nhất; `PoseStream.drain()` lấy các mẫu chờ xử lý. Logger CSV ghi trực tiếp từng mẫu, độc lập với bộ đệm này. Bộ đệm giữ tối đa 512 mẫu và bỏ mẫu cũ nhất nếu không được đọc kịp. Các trạng thái pose demo gồm `VALID`, `MARKER_MISSING`, `OUTLIER_REJECTED`, `POSE_LOST`, `UNCALIBRATED`, `INVALID_GEOMETRY` và `CAMERA_OFFLINE`.
 
 ## Ghi pose và đo kết quả cả buổi chạy
 
-Mỗi lần camera mở thành công, ứng dụng tự tạo một CSV mới trong `test_data/runs/`: `pose_real_*.csv` cho camera thật hoặc `pose_demo_*.csv` cho demo. Mỗi frame đã xử lý có một dòng, kể cả khi không thấy marker hoặc pose bị loại. CSV gồm thời điểm nhận frame (`capture_timestamp_ms`), đồng hồ monotonic để đo Hz, `has_frame`, `status`, `valid`, `quality`, và tọa độ/hướng (để trống nếu không hợp lệ). Sự kiện `POSE_LOST` khi camera không trả frame và `CAMERA_OFFLINE` cũng được ghi với `has_frame=0`.
+Khi mở demo, ứng dụng tạo CSV `pose_demo_*.csv` trong `test_data/runs/`. Mỗi frame demo đã xử lý có một dòng, kể cả khi không thấy marker hoặc pose bị loại.
 
-Khi bấm **Close**, dòng `RUN SUMMARY` dưới ảnh hiển thị Hz pose hợp lệ, số frame hợp lệ/tổng frame, tỷ lệ hợp lệ, Hz frame và thời lượng. Thống kê được đọc lại từ CSV của cả buổi, không chỉ từ cửa sổ 5 giây trên dòng `POSE STREAM`. Mẫu số của tỷ lệ hợp lệ chỉ gồm các dòng `has_frame=1`; các sự kiện không có frame không được tính thành frame mất marker. Thời lượng là từ frame đầu tới frame cuối; `frame Hz = (số frame - 1) / thời lượng`, `valid Hz = frame Hz × tỷ lệ hợp lệ`. Buổi chỉ có 0–1 frame sẽ báo 0 Hz vì chưa thể đo chu kỳ.
+Khi đóng demo, dòng `RUN SUMMARY` dưới ảnh hiển thị Hz pose hợp lệ, số frame hợp lệ/tổng frame, tỷ lệ hợp lệ, Hz frame và thời lượng. Thống kê được đọc lại từ CSV của cả buổi, không chỉ từ cửa sổ 5 giây trên dòng `POSE STREAM`. Mẫu số của tỷ lệ hợp lệ chỉ gồm các dòng `has_frame=1`; các sự kiện không có frame không được tính thành frame mất marker. Thời lượng là từ frame đầu tới frame cuối; `frame Hz = (số frame - 1) / thời lượng`, `valid Hz = frame Hz × tỷ lệ hợp lệ`. Buổi chỉ có 0–1 frame sẽ báo 0 Hz vì chưa thể đo chu kỳ.
 
 Có thể tính lại từ file bất kỳ sau buổi chạy:
 
@@ -76,17 +91,17 @@ Có thể tính lại từ file bất kỳ sau buổi chạy:
 python -m autonomous_robot_pc.monitoring.logger .\test_data\runs\pose_real_YYYYMMDD_HHMMSS_xxxxxx_00.csv
 ```
 
-Tên file thực tế hiển thị ở dòng `RUN LOG`. Chưa có camera USB trong môi trường hiện tại nên chưa thể báo Hz hay tỷ lệ hợp lệ của một buổi chạy thật; hai số đó sẽ xuất hiện sau khi bạn chạy và đóng camera thật.
+Tên file demo thực tế hiển thị ở dòng `RUN LOG`.
 
 ## Lọc pose và mất marker
 
-Các ngưỡng nằm trong `pose_filter` của `config/camera.yaml`. Bộ lọc EMA làm mượt tọa độ và heading; chênh lệch heading được tính theo cung ngắn nhất qua ±180°. Mẫu vượt giới hạn quãng đường, tốc độ, góc hoặc tốc độ quay sẽ bị loại với trạng thái `OUTLIER_REJECTED` và không cập nhật bộ lọc. Các giới hạn mặc định chỉ là điểm khởi đầu; cần chỉnh theo tốc độ xe và nhiễu đo thật.
+Các ngưỡng nằm trong `pose_filter` của `config/camera.yaml`. Bộ lọc EMA làm mượt tọa độ và heading; chênh lệch heading được tính theo cung ngắn nhất qua ±180°. Mẫu vượt giới hạn quãng đường, tốc độ, góc hoặc tốc độ quay sẽ bị loại với trạng thái `OUTLIER_REJECTED` và không cập nhật bộ lọc.
 
-Khi không thấy marker, luồng xuất `MARKER_MISSING` với `pose=None`. Nếu quá `lost_timeout_ms` kể từ lần cuối thấy marker (mặc định 300 ms), luồng phát `POSE_LOST`, kể cả khi camera ngừng trả frame nhưng vẫn đang mở. Khi marker xuất hiện lại, bộ lọc bắt đầu một đoạn theo dõi mới. `POSE_LOST` chỉ là trạng thái PC; phần truyền trạng thái đến STM32 vẫn cần tích hợp giao thức.
+Khi không thấy marker, luồng xuất `MARKER_MISSING` với `pose=None`. Nếu quá `lost_timeout_ms` kể từ lần cuối thấy marker (mặc định 300 ms), luồng phát `POSE_LOST`, kể cả khi camera ngừng trả frame nhưng vẫn đang mở. Khi marker xuất hiện lại, bộ lọc bắt đầu một đoạn theo dõi mới.
 
 ## Offset marker → tâm xe
 
-Đo khoảng cách từ tâm marker tới tâm quay của xe trên xe thật, rồi sửa `aruco.marker_to_robot_center` trong `config/camera.yaml`. `forward_m` dương nếu tâm xe nằm về phía **trước** marker; `left_m` dương nếu tâm xe nằm về phía **trái** marker. Ví dụ marker nằm trước tâm xe 8 cm thì đặt `forward_m: -0.08`. Hai giá trị mặc định `0.0` chỉ phù hợp khi marker trùng tâm xe. Khởi động lại ứng dụng sau khi sửa file.
+Thông số `aruco.marker_to_robot_center` trong `config/camera.yaml` là khoảng cách từ tâm marker xe tới tâm xe (cạnh trên của marker hướng về phía trước); đang là 0 và còn **cần đo trên xe thật**.
 
 ## Kiểm tra sai số homography trên sân thật
 
@@ -101,7 +116,7 @@ Các con số này chỉ có ý nghĩa khi tọa độ thật được đo độ
 
 ## PI LINK và Send mission
 
-Nhập IP và token trong **PI LINK**. Biến môi trường `PI_API_TOKEN` điền sẵn token. Dashboard chỉ lưu IP. **Test connection** gửi `GET /v1/ping` trên cổng 8000 và hiển thị **CONNECTED** khi ping thành công. **Send text** gửi `POST /v1/echo` để kiểm tra token.
+Nhập IP và token trong **PI LINK**. Biến môi trường `PI_API_TOKEN` điền sẵn token. Dashboard chỉ lưu IP. **Test connection** gửi `GET /v1/ping` trên cổng 8000 và hiển thị **CONNECTED** khi ping thành công. Ping không kiểm tra token: token chỉ được kiểm khi dashboard gọi route có token (MOTOR LINK `GET /v1/status`, **Send mission**, các nút lệnh, hoặc gửi pose). Danh sách route PC gọi: [PI_CLIENT_ENDPOINTS.md](docs/PI_CLIENT_ENDPOINTS.md); phía Pi: [ENDPOINTS.md](../RaspberryPi/Workspace/docs/ENDPOINTS.md).
 
 Bấm **Send mission** trong **WAYPOINTS** để gửi danh sách điểm hiện tại sau khi chạy `validate_waypoints()`. Khi cửa sổ thấp, cuộn cột trái để tới danh sách và nút gửi. `gui.py` quản lý dashboard, `connection_panel.py` quản lý ô nhập và kết quả PI LINK, `communication/connection_service.py` chạy tác vụ nền dùng chung, và `communication/http_client.py` thực hiện HTTP, độc lập với Qt.
 
