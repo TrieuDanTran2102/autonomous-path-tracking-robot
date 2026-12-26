@@ -62,6 +62,7 @@ const char *system_error_name(system_error_code_t code)
     case SYSTEM_ERROR_MOTOR_INIT:            return "MOTOR_INIT";
     case SYSTEM_ERROR_ENCODER_INIT:          return "ENCODER_INIT";
     case SYSTEM_ERROR_MOTOR_COMMAND_TIMEOUT: return "MOTOR_COMMAND_TIMEOUT";
+    case SYSTEM_ERROR_IMU_INIT:              return "IMU_INIT";
     default:                                 return "UNKNOWN";
     }
 }

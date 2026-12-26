@@ -9,7 +9,8 @@ typedef enum
     SYSTEM_ERROR_FATAL,
     SYSTEM_ERROR_MOTOR_INIT,
     SYSTEM_ERROR_ENCODER_INIT,
-    SYSTEM_ERROR_MOTOR_COMMAND_TIMEOUT
+    SYSTEM_ERROR_MOTOR_COMMAND_TIMEOUT,
+    SYSTEM_ERROR_IMU_INIT /* non-fatal: MPU6050 not found at boot */
 } system_error_code_t;
 
 typedef struct

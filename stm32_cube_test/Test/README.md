@@ -24,6 +24,17 @@ gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_contro
 
 Đây là kiểm tra logic, chưa thay cho thử trên xe thật. Khi thử phần cứng, ghi lại PWM, dòng, nhiệt driver, thời gian tăng/giảm và hành vi coast/brake cho từng bánh.
 
+## Gyro MPU6050 (gz)
+
+`Test/mpu6050_test.c` kiểm tra driver thật `App/Src/mpu6050.c` với I2C và đồng hồ giả: cấu hình thanh ghi, hiệu chuẩn bias 100 mẫu, đổi sang mrad/s, tích phân yaw, nhịp 50 Hz, khởi động lại hiệu chuẩn khi xe chuyển động hoặc motor bật, mất/cắm muộn cảm biến và luồng `imu on` 5 Hz. Lệnh `imu`/`imu on`/`imu off` của console được kiểm tra trong `motor_console_open_loop_test.c`.
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/mpu6050.c Test/mpu6050_test.c -lm -o mpu6050_test.exe
+.\mpu6050_test.exe
+```
+
+Test này không thay cho thử trên xe thật: dấu của gz, góc xoay 360° và độ ồn khi đứng yên phải đo trên phần cứng.
+
 ## Cấu trúc điều khiển tốc độ trái/phải
 
 `speed_controller_pair_t` giữ hai trạng thái riêng. Mỗi phía liên kết encoder bánh sau

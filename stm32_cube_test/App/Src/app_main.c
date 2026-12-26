@@ -1,6 +1,7 @@
 #include "app_main.h"
 #include "encoder.h"
 #include "motor_control.h"
+#include "mpu6050.h"
 #include "motor_console.h"
 #include "robot_motion.h"
 #include "speed_controller.h"
@@ -70,6 +71,7 @@ void app_init(void)
     speed_controller_start(&speed_controllers, previous_sample_ms);
     motor_console_init(&huart1);
     motor_console_set_speed_controllers(&speed_controllers);
+    mpu6050_init(); /* a missing MPU only warns; the robot still runs */
     (void)STATUS_INFO("application initialized; PWM outputs are disabled");
 }
 
@@ -100,6 +102,7 @@ void app_step(void)
         (void)speed_controller_update_p(&speed_controllers);
     }
 
+    mpu6050_update();
     motor_console_process(now_ms);
 
     if ((uint32_t)(now_ms - previous_telemetry_ms) >= REAR_TELEMETRY_PERIOD_MS)

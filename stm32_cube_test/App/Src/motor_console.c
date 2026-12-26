@@ -3,6 +3,7 @@
 #include "status.h"
 #include "encoder.h"
 #include "motor_control.h"
+#include "mpu6050.h"
 #include "robot_motion.h"
 
 #include <math.h>
@@ -130,6 +131,8 @@ static void print_help(void)
         "PI timing: pi period | pi period 10..100 (milliseconds)");
     (void)STATUS_INFO(
         "P speed: p | p target <left_rpm> <right_rpm> | p gain <left> <right> | p on | p off");
+    (void)STATUS_INFO(
+        "gyro: imu (one line) | imu on (5 Hz stream) | imu off");
 }
 
 static robot_result_t apply_motor_command(void);
@@ -785,6 +788,18 @@ static void execute_command(uint32_t now_ms)
             command[index] = (char)(command[index] - 'A' + 'a');
     }
 
+    if (strcmp(command, "imu") == 0)
+    {
+        mpu6050_print_status();
+        return;
+    }
+    if ((strcmp(command, "imu on") == 0) || (strcmp(command, "imu off") == 0))
+    {
+        int stream_on = strcmp(command, "imu on") == 0;
+        mpu6050_set_stream(stream_on);
+        (void)STATUS_INFO("imu stream %s", stream_on ? "on" : "off");
+        return;
+    }
     if (strcmp(command, "route demo") == 0)
     {
         start_auto_route(now_ms);
