@@ -1,6 +1,6 @@
 # Source map
 
-Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ tổng quan, PC, Pi và giao tiếp ghim tại commit `52788c5a40a8831b218697b98f2ac25f69e9c462`, nơi mỗi dẫn chứng trong chúng đã được kiểm với mã. Sơ đồ STM32 vẫn ghim tại `0364f4416eeafa7cbd261970652ee513d6edfc60` (mã STM32 không đổi từ đó). Sơ đồ thu ảnh ArUco là **lịch sử, đã hoãn**: nó mô tả mã đã bị xóa và ghim tại `3a4856a1f2494a67265bf6cc953e1a9c2a1e87d9`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
+Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đọc file. Các sơ đồ tổng quan, PC, Pi, STM32 và giao tiếp ghim tại commit `e6cf553bd42b9366ea56a0424459c90507c5b438`, nơi mỗi dẫn chứng trong chúng đã được kiểm với mã. Từ commit này các sơ đồ có thêm đường gyro MPU6050 (STM32 → UART3 → bộ đệm IMU trên Pi) và tốc độ bánh sau tính bằng mm/s (STM32) và m/s (Pi). Sơ đồ thu ảnh ArUco là **lịch sử, đã hoãn**: nó mô tả mã đã bị xóa và ghim tại `3a4856a1f2494a67265bf6cc953e1a9c2a1e87d9`. Nếu `HEAD` hoặc working tree đã thay đổi, kiểm tra lại những file liên quan tới task trước khi tin vào một mũi tên hay kết luận trong sơ đồ.
 
 ## Bắt đầu từ đâu
 
@@ -30,10 +30,11 @@ Mục lục này giúp agent chọn một lát cắt mã nguồn trước khi đ
 | Hiệu chuẩn nội tại ngoại tuyến (tham chiếu, không còn nguồn ảnh) | `RaspberryPi/Workspace/robot_pi/diagnostics/calibrate_camera.py`, `robot_pi/vision/camera_intrinsics.py` | `robot_pi/app/paths.py`, `RaspberryPi/Workspace/test/test_camera_intrinsics.py` |
 | Pose camera ArUco từ mốc khảo sát (ngoại tuyến, tham chiếu) | `RaspberryPi/Workspace/robot_pi/diagnostics/replay_aruco_pose.py`, `robot_pi/vision/camera_pose.py`, `robot_pi/vision/marker_map.py` | `robot_pi/vision/pose_inputs.py`, `robot_pi/vision/aruco_scan.py`, `RaspberryPi/Workspace/test/test_aruco_camera_pose.py` |
 | Mission và lệnh Pi | `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `robot_pi/mission/mission_store.py`, `robot_pi/app/pi_service.py` | `robot_pi/uart/uart_protocol.py`, `robot_pi/uart/uart_commands.py` |
-| UART, heartbeat, telemetry Pi | `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `uart_frame.py` | `uart_link.py`, `heartbeat_state.py`, `uart_commands.py`, `uart_telemetry.py` trong cùng thư mục |
+| UART, heartbeat, telemetry Pi | `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `uart_frame.py` | `uart_link.py`, `heartbeat_state.py`, `uart_commands.py`, `uart_telemetry.py` (tốc độ bánh), `uart_imu.py` (gyro) trong cùng thư mục |
 | Boot và lệnh STM32 | `stm32_cube_test/Core/Src/main.c`, `App/Src/uart_protocol.c`, `App/Src/motor_cmd.c` | `App/Src/link_watchdog.c`, `App/Src/status.c`, các header tương ứng trong `App/Inc/` |
 | Motor, encoder, vòng tốc độ STM32 | `stm32_cube_test/App/Src/app_main.c`, `encoder.c`, `speed_controller.c`, `motor_control.c` | `motor_console.c`, `pid_controller.c`, các header tương ứng trong `App/Inc/` |
-| Giao tiếp PC–Pi–STM32 | `pc_software/src/autonomous_robot_pc/communication/http_client.py`, `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `stm32_cube_test/App/Src/uart_protocol.c` | `RaspberryPi/Workspace/robot_pi/app/pi_service.py`, `stm32_cube_test/App/Src/motor_cmd.c`, `stm32_cube_test/App/Src/status.c` |
+| Gyro MPU6050 (gz) từ STM32 lên Pi | `stm32_cube_test/App/Src/mpu6050.c`, `imu_telemetry.c`, `status.c`, `RaspberryPi/Workspace/robot_pi/uart/uart_imu.py` | `stm32_cube_test/App/Src/app_main.c`, `motor_console.c` (lệnh `imu`), `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `robot_pi/api/http_server.py` (`GET /v1/telemetry/imu`), `docs/feature-imu-gyro/imu-gyro-codebase-design.md`, `docs/adr/0005-imu-on-stm32-gz-over-uart3-ekf-on-pi.md` |
+| Giao tiếp PC–Pi–STM32 | `pc_software/src/autonomous_robot_pc/communication/http_client.py`, `RaspberryPi/Workspace/robot_pi/api/http_server.py`, `RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py`, `stm32_cube_test/App/Src/uart_protocol.c` | `RaspberryPi/Workspace/robot_pi/app/pi_service.py`, `stm32_cube_test/App/Src/motor_cmd.c`, `stm32_cube_test/App/Src/status.c` (ACK, tốc độ bánh `0x40/0x41`, IMU `0x42/0x43`) |
 
 ## Ranh giới cần giữ đúng
 

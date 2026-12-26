@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "0364f4416eeafa7cbd261970652ee513d6edfc60"
+      "revision": "e6cf553bd42b9366ea56a0424459c90507c5b438"
     }
   },
   "layout": {
@@ -36,8 +36,8 @@
       "sources": [
         {
           "path": "stm32_cube_test/App/Src/app_main.c",
-          "line": 28,
-          "end_line": 113
+          "line": 34,
+          "end_line": 123
         }
       ]
     },
@@ -101,8 +101,8 @@
       "sources": [
         {
           "path": "stm32_cube_test/App/Src/motor_console.c",
-          "line": 944,
-          "end_line": 956
+          "line": 968,
+          "end_line": 980
         }
       ]
     },
@@ -136,12 +136,51 @@
       "id": "status",
       "type": "backend",
       "label": "Status task",
-      "sublabel": "ACK / telemetry",
+      "sublabel": "ACK, bánh sau, IMU",
       "sources": [
         {
           "path": "stm32_cube_test/App/Src/status.c",
-          "line": 119,
-          "end_line": 175
+          "line": 142,
+          "end_line": 221
+        }
+      ]
+    },
+    {
+      "id": "imu_hw",
+      "type": "external",
+      "label": "MPU6050",
+      "sublabel": "I2C1 PB8/PB9, gz",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/mpu6050.c",
+          "line": 59,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "mpu",
+      "type": "backend",
+      "label": "mpu6050",
+      "sublabel": "50 Hz, bias 100 mẫu",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/mpu6050.c",
+          "line": 170,
+          "end_line": 228
+        }
+      ]
+    },
+    {
+      "id": "imu",
+      "type": "backend",
+      "label": "imu_telemetry",
+      "sublabel": "Trạng thái và gz → Pi",
+      "sources": [
+        {
+          "path": "stm32_cube_test/App/Src/imu_telemetry.c",
+          "line": 12,
+          "end_line": 32
         }
       ]
     }
@@ -204,8 +243,8 @@
       "citations": [
         {
           "path": "stm32_cube_test/App/Src/app_main.c",
-          "line": 81,
-          "end_line": 95
+          "line": 88,
+          "end_line": 102
         }
       ]
     },
@@ -216,8 +255,8 @@
       "citations": [
         {
           "path": "stm32_cube_test/App/Src/app_main.c",
-          "line": 88,
-          "end_line": 96
+          "line": 95,
+          "end_line": 103
         }
       ]
     },
@@ -228,8 +267,8 @@
       "citations": [
         {
           "path": "stm32_cube_test/App/Src/motor_console.c",
-          "line": 944,
-          "end_line": 953
+          "line": 968,
+          "end_line": 977
         }
       ]
     },
@@ -240,8 +279,8 @@
       "citations": [
         {
           "path": "stm32_cube_test/App/Src/motor_console.c",
-          "line": 951,
-          "end_line": 956
+          "line": 975,
+          "end_line": 980
         }
       ]
     },
@@ -303,12 +342,88 @@
     {
       "from": "app",
       "to": "status",
-      "label": "RPM",
+      "label": "Tốc độ bánh sau (mm/s)",
       "citations": [
         {
           "path": "stm32_cube_test/App/Src/app_main.c",
-          "line": 101,
-          "end_line": 110
+          "line": 110,
+          "end_line": 122
+        }
+      ]
+    },
+    {
+      "from": "imu_hw",
+      "to": "mpu",
+      "label": "I2C đọc gz",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/mpu6050.c",
+          "line": 188,
+          "end_line": 195
+        }
+      ]
+    },
+    {
+      "from": "app",
+      "to": "mpu",
+      "label": "mpu6050_update",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 106,
+          "end_line": 106
+        }
+      ]
+    },
+    {
+      "from": "app",
+      "to": "imu",
+      "label": "imu_telemetry_step",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/app_main.c",
+          "line": 107,
+          "end_line": 107
+        }
+      ]
+    },
+    {
+      "from": "mpu",
+      "to": "imu",
+      "label": "Mẫu gz mới",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/imu_telemetry.c",
+          "line": 14,
+          "end_line": 15
+        },
+        {
+          "path": "stm32_cube_test/App/Src/imu_telemetry.c",
+          "line": 23,
+          "end_line": 30
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "imu",
+      "to": "status",
+      "label": "0x43 trạng thái, 0x42 gz",
+      "citations": [
+        {
+          "path": "stm32_cube_test/App/Src/imu_telemetry.c",
+          "line": 21,
+          "end_line": 21
+        },
+        {
+          "path": "stm32_cube_test/App/Src/imu_telemetry.c",
+          "line": 29,
+          "end_line": 29
+        },
+        {
+          "path": "stm32_cube_test/App/Src/status.c",
+          "line": 200,
+          "end_line": 219
         }
       ]
     }
@@ -319,7 +434,8 @@
       "title": "Phần chưa hoàn chỉnh",
       "items": [
         "safety_manager.c và tof_manager.c còn TODO, không nằm trong đường chạy đã chứng minh.",
-        "ACK UART và ACK motor là các mốc khác nhau."
+        "ACK UART và ACK motor là các mốc khác nhau.",
+        "IMU: sau mỗi lần cấp nguồn xe phải đứng yên 2 giây để đo bias; chưa xong thì chưa gửi gz (trạng thái 1)."
       ]
     }
   ]
