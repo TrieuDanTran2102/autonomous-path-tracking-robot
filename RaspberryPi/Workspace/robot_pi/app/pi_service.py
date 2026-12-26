@@ -17,6 +17,9 @@ from robot_pi.mission.mission_store import MissionStore, default_mission_directo
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
 from robot_pi.app.paths import aruco_data_directory
+from robot_pi.ekf.ekf_config import EkfConfig, load_ekf_config
+from robot_pi.ekf.ekf_log import EkfRecorder
+from robot_pi.ekf.ekf_runner import EkfRunner
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.pose.pose_store import PoseStore
@@ -153,6 +156,52 @@ class PoseComponent:
         self.intake.close()
 
 
+class EkfComponent:
+    """Runs the Bộ lọc vị trí at 50 Hz; it only reads, and a fault never stops the Pi."""
+
+    name = "ekf"
+    depends_on = ("uart_task", "pose_intake")
+    before = ("http_task",)
+
+    def __init__(self, config: EkfConfig | None = None):
+        # A bad PI_EKF_* value raises ValueError here, before anything is started.
+        self._config = config or load_ekf_config()
+        self.runner: EkfRunner | None = None
+        self.recorder: EkfRecorder | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self, service: PiService) -> None:
+        uart = service.uart
+        try:
+            data_root = aruco_data_directory()
+        except ValueError:
+            data_root = None   # a bad data path only turns recording off
+        self.recorder = EkfRecorder(data_root, self._config)
+        self.runner = EkfRunner(
+            service.pose.intake.samples_since,
+            uart.imu_samples_since if uart is not None else (lambda _id: []),
+            uart.read_motor_telemetry if uart is not None else (lambda: None),
+            config=self._config, recorder=self.recorder,
+        )
+        self._thread = threading.Thread(target=self.runner.run, args=(self._stop,),
+                                        name="EKF", daemon=True)
+        self._thread.start()
+
+    def health(self) -> ComponentHealth:
+        return ComponentHealth()  # A filter fault must not change motor safety or stop the Pi.
+
+    def essential_when(self, service: PiService) -> bool:
+        return False
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        if self.recorder is not None:
+            self.recorder.close()
+
+
 class HttpComponent:
     name = "http_task"
     depends_on = ("uart_task",)
@@ -171,6 +220,7 @@ class HttpComponent:
         self.server.mission_store = MissionStore(default_mission_directory())
         self.server.command_backend = lambda command: robot_command(uart, command)
         self.server.pose_intake = service.pose.intake
+        self.server.read_pose_estimate = service.ekf.runner.read_estimate
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (
@@ -234,7 +284,8 @@ class PiService:
     def __init__(self, stop_event: threading.Event, report: ShutdownReport, *,
                  token: str, bench: bool = False, shutdown_log: Path = DEFAULT_LOG,
                  extra_components: tuple[Component, ...] = (),
-                 pose_thresholds: PoseThresholds | None = None):
+                 pose_thresholds: PoseThresholds | None = None,
+                 ekf_config: EkfConfig | None = None):
         self.stop_event = stop_event
         self.report = report
         self.token = token
@@ -244,9 +295,11 @@ class PiService:
         self._started = False
         self._uart_component = UartComponent()
         self._pose_component = PoseComponent(pose_thresholds)
+        self._ekf_component = EkfComponent(ekf_config)
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
-                                             self._pose_component, self._http_component]
+                                             self._pose_component, self._ekf_component,
+                                             self._http_component]
         if bench:
             self._components.append(BenchComponent())
         self._components.extend(extra_components)
@@ -291,6 +344,10 @@ class PiService:
     @property
     def pose(self) -> PoseComponent:
         return self._pose_component
+
+    @property
+    def ekf(self) -> EkfComponent:
+        return self._ekf_component
 
     def start(self) -> None:
         if self._started or self._stopped:

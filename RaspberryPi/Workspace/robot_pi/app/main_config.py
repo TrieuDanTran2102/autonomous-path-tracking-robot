@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from robot_pi.ekf.ekf_config import ekf_environment_names
+
 
 CONFIG_PATH = Path.home() / ".config" / "robot-pi" / "main.env"
 CONFIG_KEYS = frozenset(("PI_API_TOKEN", "PI_ARUCO_DATA_DIR",
-                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS"))
+                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS")
+                        ) | ekf_environment_names()
 # The camera is on the PC now. A `main.env` written for the old Pi camera must still load,
 # so these keys are read and ignored instead of stopping the Pi at start-up.
 IGNORED_CAMERA_KEYS = frozenset(("PI_CAMERA_DEVICE", "PI_CAMERA_ENABLED"))

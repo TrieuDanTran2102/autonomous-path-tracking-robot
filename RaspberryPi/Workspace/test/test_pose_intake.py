@@ -4,7 +4,7 @@ import math
 import unittest
 
 from robot_pi.pose.pose_config import PoseThresholds
-from robot_pi.pose.pose_intake import PoseIntake, PoseRejected
+from robot_pi.pose.pose_intake import POSE_BUFFER_SIZE, PoseIntake, PoseRejected
 
 
 class FakeClock:
@@ -370,6 +370,71 @@ class FreshnessTest(unittest.TestCase):
         self.assertFalse(self.intake.snapshot()["usable"])
         self.clock.now = 200.0
         self.assertEqual(self.intake.snapshot()["state"], "ENDED")
+
+
+class SamplesSinceTest(unittest.TestCase):
+    """Each accepted VALID pose is readable once, with its Pi receive time (EKF input)."""
+
+    def setUp(self):
+        self.clock = FakeClock(100.0)
+        self.intake = PoseIntake(clock=self.clock)
+
+    def test_nothing_is_buffered_before_a_sample(self):
+        self.assertEqual(self.intake.samples_since(0), [])
+
+    def test_a_valid_sample_carries_its_receive_time_epoch_and_pose(self):
+        self.clock.now = 101.5
+        self.intake.submit(sample(seq=1))
+        [item] = self.intake.samples_since(0)
+        self.assertEqual((item.sample_id, item.received_at, item.camera_session_epoch),
+                         (1, 101.5, 1))
+        self.assertEqual((item.x_m, item.y_m, item.heading_rad, item.quality),
+                         (1.0, 2.0, 0.5, 0.9))
+
+    def test_reading_from_a_known_id_neither_skips_nor_repeats(self):
+        for seq in (1, 2, 3):
+            self.intake.submit(sample(seq=seq))
+        self.assertEqual([s.sample_id for s in self.intake.samples_since(0)], [1, 2, 3])
+        self.assertEqual([s.sample_id for s in self.intake.samples_since(2)], [3])
+        self.assertEqual(self.intake.samples_since(3), [])
+
+    def test_samples_that_are_not_valid_poses_are_not_buffered(self):
+        self.intake.submit(sample(seq=1, status="MARKER_MISSING", pose=None))
+        self.intake.submit(sample(seq=2, status="POSE_LOST", pose=None))
+        self.intake.submit(sample(seq=3, status="OUTLIER_REJECTED"))
+        self.assertEqual(self.intake.samples_since(0), [])
+
+    def test_rejected_duplicate_and_stale_samples_are_not_buffered(self):
+        self.intake.submit(sample(seq=5))
+        self.intake.submit(sample(seq=5))                  # duplicate, accepted as a no-op
+        with self.assertRaises(PoseRejected):
+            self.intake.submit(sample(seq=4))              # stale
+        with self.assertRaises(PoseRejected):
+            self.intake.submit(sample(seq=0))              # invalid
+        self.assertEqual([s.sample_id for s in self.intake.samples_since(0)], [1])
+
+    def test_a_full_buffer_drops_the_oldest_and_ids_keep_growing(self):
+        total = POSE_BUFFER_SIZE + 5
+        for seq in range(1, total + 1):
+            self.intake.submit(sample(seq=seq))
+        ids = [s.sample_id for s in self.intake.samples_since(0)]
+        self.assertEqual(len(ids), POSE_BUFFER_SIZE)
+        self.assertEqual((ids[0], ids[-1]), (6, total))    # the gap tells the reader it lost some
+
+    def test_ids_are_never_reused_across_camera_sessions(self):
+        self.intake.submit(sample(camera_session_id="cam-1", seq=1))
+        self.intake.submit(sample(camera_session_id="cam-1", seq=2))
+        self.intake.submit(sample(camera_session_id="cam-2", seq=1))
+        items = self.intake.samples_since(0)
+        self.assertEqual([s.sample_id for s in items], [1, 2, 3])
+        self.assertEqual([s.camera_session_epoch for s in items], [1, 1, 2])
+
+    def test_the_snapshot_does_not_change(self):
+        self.intake.submit(sample(seq=1))
+        keys = set(self.intake.snapshot())
+        self.assertEqual(keys, {"state", "camera_session_id", "camera_session_epoch",
+                                "session_changed_at", "latest", "sample_age_ms",
+                                "pose_age_ms", "usable", "storage_ok"})
 
 
 if __name__ == "__main__":
