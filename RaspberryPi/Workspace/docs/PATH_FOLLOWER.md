@@ -47,3 +47,20 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 
 - `test/test_path_follower.py`: chiều quay, ngưỡng, chuyển điểm, các lý do dừng, cấu hình.
 - `test/test_mission_runner.py`: mô phỏng khép kín với `PoseIntake` thật và STM32 giả: 1 điểm, chữ L, hình vuông, điểm phía sau; mất marker, PC ngừng gửi, đổi phiên camera, mất heartbeat, bấm STOP, UART im, xe kẹt. Mô hình xe (tốc độ theo %, bề rộng, trễ motor, bánh lệch, nhiễu pose) là **giả định của mô phỏng**, không phải số đo.
+
+## Thử trên xe, theo thứ tự
+
+Chưa đạt bước nào thì dừng ở đó. Luôn có người cầm sẵn công tắc nguồn motor.
+
+1. **Nạp firmware mới** (có watchdog `0x70` 500 ms): build bằng `make -j4` trong `stm32_cube_test`, rồi nạp `build/stm32_cube_test.elf`.
+2. **Kê bánh khỏi mặt đất.** Trên Pi, từ gốc repo, chạy bàn thử web:
+   `PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.motor_web --real-uart`
+   - Đặt tốc độ `RL=10, RR=10`, bật điều tốc: cả hai bên phải **quay tiến**. Bên nào quay lùi thì đặt `PI_FOLLOWER_LEFT_SIGN=-1` hoặc `PI_FOLLOWER_RIGHT_SIGN=-1`; nếu lệnh trái làm bên phải quay thì đặt `PI_FOLLOWER_SWAP_SIDES=1`.
+   - Giảm dần đến mức % nhỏ nhất bánh còn quay; ghi vào `PI_FOLLOWER_MIN_PERCENT`, và đặt `DRIVE_PERCENT`, `TURN_PERCENT` cao hơn mức đó.
+   - Tắt `motor_web` (Ctrl+C) trước khi chạy `main.py`, vì hai chương trình không dùng chung UART được.
+3. **Vẫn kê bánh**, đặt `PI_FOLLOWER_ENABLED=1`, chạy `python3 RaspberryPi/Workspace/main.py`. Trên dashboard: mở camera, **Send mission** với 1 điểm, bấm **START**.
+   - Xoay xe bằng tay: chiều bánh phải đổi theo hướng tới điểm.
+   - Che marker: bánh dừng ngay, `GET /v1/mission/status` báo `pose_unusable`.
+   - Bấm STOP giữa chừng: bánh dừng, báo `operator_stop`.
+   - Tắt Wi-Fi của laptop: bánh dừng (`pose_unusable`).
+4. **Hạ xe xuống sân**: 1 điểm → chữ L → hình vuông. Ghi sai số điểm cuối, chỉnh `DRIVE_PERCENT`, `TURN_PERCENT` và `GOAL_TOLERANCE_M`.
