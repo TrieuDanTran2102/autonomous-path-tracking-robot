@@ -276,6 +276,14 @@ int main(void)
     assert(imu_stream == 1);
     send("imu off");
     assert(imu_stream == 0);
+    send("enc off");
+    assert(strstr(last_log, "encoder log off") != NULL);
+    step(300U);
+    assert(strstr(last_log, "encoder rear:") == NULL);   /* muted */
+    send("ENC ON");
+    assert(strstr(last_log, "encoder log on") != NULL);
+    step(300U);
+    assert(strstr(last_log, "encoder rear: RL total=") != NULL);
     puts("motor_console open-loop checks passed");
     return 0;
 }

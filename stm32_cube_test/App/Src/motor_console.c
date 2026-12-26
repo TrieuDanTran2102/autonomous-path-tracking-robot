@@ -76,6 +76,7 @@ static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
 static uint32_t console_line_length;
 static uint32_t next_report_ms;
+static uint8_t encoder_log_enabled = 1U;  /* `enc off` mutes only the USART1 line */
 static uint32_t previous_report_ms;
 static int64_t previous_left_total;
 static int64_t previous_right_total;
@@ -133,6 +134,8 @@ static void print_help(void)
         "P speed: p | p target <left_rpm> <right_rpm> | p gain <left> <right> | p on | p off");
     (void)STATUS_INFO(
         "gyro: imu (one line) | imu on (5 Hz stream) | imu off");
+    (void)STATUS_INFO(
+        "log: enc off (mute encoder rear line on USART1) | enc on");
 }
 
 static robot_result_t apply_motor_command(void);
@@ -788,6 +791,12 @@ static void execute_command(uint32_t now_ms)
             command[index] = (char)(command[index] - 'A' + 'a');
     }
 
+    if ((strcmp(command, "enc on") == 0) || (strcmp(command, "enc off") == 0))
+    {
+        encoder_log_enabled = (uint8_t)(strcmp(command, "enc on") == 0);
+        (void)STATUS_INFO("encoder log %s", encoder_log_enabled ? "on" : "off");
+        return;
+    }
     if (strcmp(command, "imu") == 0)
     {
         mpu6050_print_status();
@@ -1106,6 +1115,7 @@ static void report_encoder(uint32_t now_ms)
     previous_left_total = left_total;
     previous_right_total = right_total;
     previous_report_ms = now_ms;
+    if (!encoder_log_enabled) return;
     (void)STATUS_INFO(
         "encoder rear: RL total=%ld, period=%ld, rpm_x100=%ld, rpm_ema_x100=%ld, "
         "rad_s_x1000=%ld, rad_s_ema_x1000=%ld, speed_mm_s=%ld, speed_ema_mm_s=%ld, "
