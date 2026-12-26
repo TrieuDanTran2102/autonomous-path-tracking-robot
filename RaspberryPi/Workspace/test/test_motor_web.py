@@ -123,9 +123,17 @@ class MotorWebTest(unittest.TestCase):
         stopped = self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"]
                                 and state["result"] and state["result"]["command"] == "AUTO_STOP")
         self.assertTrue(stopped["result"]["confirmed"])
-        self.assertEqual(self.commands(), [Command.STOP, Command.SYNC, Command.START,
-                                           Command.SET_REAR_SPEED_PERCENT, Command.ENABLE_REAR_SPEED,
-                                           Command.SET_REAR_SPEED_PERCENT, Command.STOP])
+        commands = self.commands()
+        # The bench repeats the active target every 0.2 s for the firmware's 500 ms
+        # target watchdog; collapse those repeats before checking the sequence.
+        collapsed = [c for i, c in enumerate(commands)
+                     if not (c == Command.SET_REAR_SPEED_PERCENT
+                             and commands[i - 1] == Command.SET_REAR_SPEED_PERCENT)]
+        self.assertEqual(collapsed, [Command.STOP, Command.SYNC, Command.START,
+                                     Command.SET_REAR_SPEED_PERCENT, Command.ENABLE_REAR_SPEED,
+                                     Command.SET_REAR_SPEED_PERCENT, Command.STOP])
+        self.assertGreaterEqual(commands.count(Command.SET_REAR_SPEED_PERCENT), 5,
+                                "an active 1 s hold must refresh the target")
 
     def test_zero_target_and_disable_stop(self):
         self.assertEqual(self.request("POST", "/rear-speed", {"left": 0, "right": 0})[0], 202)

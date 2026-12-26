@@ -29,6 +29,9 @@ HALT_COMMANDS = (Command.RAMP_STOP, Command.COAST, Command.BRAKE)
 COMMAND_GROUPS = {"wheels": WHEEL_COMMANDS, "drive": DRIVE_COMMANDS, "halt": HALT_COMMANDS}
 assert set(WHEEL_COMMANDS + DRIVE_COMMANDS + HALT_COMMANDS) == MOTOR_COMMANDS
 TARGET_WAIT_S = 5.0
+# Firmware cuts the motors when no 0x70 arrives for 500 ms while rear speed control is on
+# (rear_speed_watchdog.c), so an active speed hold repeats the confirmed target.
+TARGET_REFRESH_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,7 @@ class Bench(logging.Handler):
         self.result: dict | None = None
         self.session = SpeedSession()
         self.generation = 0
+        self.refreshed_at = 0.0
         self.stop_id: str | None = None
         self.stop_guard = threading.Lock()
         self.worker = threading.Thread(target=self.work, name="motor-bench")
@@ -324,6 +328,7 @@ class Bench(logging.Handler):
             with self.guard:
                 self.session.phase = "active"
                 self.session.deadline = time.monotonic() + action.hold
+                self.refreshed_at = time.monotonic()
             logging.info("Speed hold started duration_s=%.3f", action.hold)
             return True
         except (OSError, RuntimeError) as exc:
@@ -370,10 +375,29 @@ class Bench(logging.Handler):
                 self.job = None
         return True
 
+    def _refresh_target(self) -> None:
+        """Repeat the active target so the firmware's 500 ms target watchdog stays fed."""
+        with self.guard:
+            session = self.session
+            if (session.phase != "active" or self.cancelled.is_set()
+                    or time.monotonic() - self.refreshed_at < TARGET_REFRESH_S):
+                return
+            left, right, deadline = session.left, session.right, session.deadline
+            self.refreshed_at = time.monotonic()
+        try:
+            self._require_link(deadline=deadline)
+            self._confirmed(self.uart.request_rear_speed_percent(left, right), deadline=deadline)
+        except (OSError, RuntimeError) as exc:
+            if self._expired():
+                return
+            logging.error("Speed target refresh failed: %s", exc)
+            self._stop_and_reset()
+
     def work(self) -> None:
         while True:
             self.uart.alive()
-            self._expired()
+            if not self._expired():
+                self._refresh_target()
             try:
                 action = self.jobs.get(timeout=0.025)
             except queue.Empty:

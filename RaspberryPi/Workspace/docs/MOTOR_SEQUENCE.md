@@ -135,6 +135,12 @@ chỉ `ACK_MOTOR` đúng sequence và đúng data mới xác nhận API firmware
 Payload của `0x70` dùng cả hai byte nên không có nonce độc lập; Pi ghép ACK
 bằng sequence và payload,
 không được coi ACK đến muộn sau khi sequence quay vòng là bằng chứng tuyệt đối.
+Khi điều tốc đang bật qua `0x71`, firmware cắt motor nếu quá 500 ms
+(`REAR_SPEED_TARGET_TIMEOUT_MS`, [rear_speed_watchdog.c](../../../stm32_cube_test/App/Src/rear_speed_watchdog.c))
+không có `0x70` nào được thực thi; Pi phải STOP → SYNC → START lại mới chạy tiếp.
+Heartbeat vẫn đến khi bộ bám đường trên Pi bị treo, nên watchdog liên kết 400 ms không thay được
+watchdog này. `motor_bench` gửi lại mục tiêu mỗi 0,2 s trong lúc giữ tốc độ; Bộ bám đường gửi mỗi 0,1 s.
+Bộ STM32 giả lập `simulate_stm32.py` chưa mô phỏng watchdog này.
 Chức năng này chưa được thử trên robot thật và chưa được mở trên dashboard.
 Các lệnh CLI và web ở trên hiện chỉ chạy lệnh motor cố định; chưa có ô hoặc
 lệnh dòng lệnh để đặt phần trăm tốc độ qua opcode `0x70`.

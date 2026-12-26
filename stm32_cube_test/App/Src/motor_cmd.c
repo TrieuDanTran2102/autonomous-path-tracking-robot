@@ -3,6 +3,7 @@
 #include "app_main.h"
 #include "link_watchdog.h"
 #include "motor_control.h"
+#include "rear_speed_watchdog.h"
 #include "robot_motion.h"
 #include "speed_controller.h"
 
@@ -20,6 +21,9 @@ static motor_cmd_msg_t stop_replies[MOTOR_CMD_QUEUE_LEN];
 static uint8_t stop_reply_count;
 /* UART must set fresh targets after STOP before enabling the rear controller. */
 static uint8_t rear_target_fresh;
+/* Armed by a UART 0x71; each executed 0x70 feeds it; STOP, 0x72 and cuts disarm it. */
+static rear_speed_watchdog_t rear_watchdog;
+static uint32_t ms_to_ticks(uint32_t ms);
 
 static const osThreadAttr_t motor_task_attr = {
     .name = "taskMotor",
@@ -107,7 +111,10 @@ static void execute(const motor_cmd_msg_t *m)
         code = result == ROBOT_OK ? ACK_MOTOR :
                result == ROBOT_ERROR_INVALID_ARGUMENT ? ERR_MOTOR_SPEED_RANGE :
                ERR_MOTOR_SPEED_NOT_READY;
-        if (result == ROBOT_OK) rear_target_fresh = 1U;
+        if (result == ROBOT_OK) {
+            rear_target_fresh = 1U;
+            rear_speed_watchdog_feed(&rear_watchdog, osKernelGetTickCount());
+        }
     } else {
         if (fn == NULL) return;
         if (m->cmd == CMD_ENABLE_REAR_SPEED && !rear_target_fresh)
@@ -118,6 +125,11 @@ static void execute(const motor_cmd_msg_t *m)
                m->cmd == CMD_ENABLE_REAR_SPEED ? ERR_MOTOR_SPEED_NOT_READY :
                ERR_MOTOR_INVALID_CMD;
         if (m->cmd != CMD_ENABLE_REAR_SPEED) rear_target_fresh = 0U;
+        if (m->cmd == CMD_ENABLE_REAR_SPEED && result == ROBOT_OK)
+            rear_speed_watchdog_arm(&rear_watchdog, osKernelGetTickCount(),
+                                    ms_to_ticks(REAR_SPEED_TARGET_TIMEOUT_MS));
+        else if (m->cmd != CMD_ENABLE_REAR_SPEED)
+            rear_speed_watchdog_disarm(&rear_watchdog);
     }
     uint32_t value = m->data;
     if (value == 0U && result == ROBOT_OK && m->cmd != CMD_SET_REAR_SPEED_PERCENT)
@@ -129,6 +141,7 @@ static int cut_motor(void)
 {
     motion_allowed = 0U;
     rear_target_fresh = 0U;
+    rear_speed_watchdog_disarm(&rear_watchdog);
     stop_cookie = 0U;
     requested_cookie = 0U;
     stop_request = 1U;
@@ -191,6 +204,7 @@ int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles)
 void motor_cmd_init(void)
 {
     rear_target_fresh = 0U;
+    rear_speed_watchdog_disarm(&rear_watchdog);
     motor_cmd_queue = osMessageQueueNew(MOTOR_CMD_QUEUE_LEN, sizeof(motor_cmd_msg_t), NULL);
     motor_task_handle = osThreadNew(taskMotor_handle, NULL, &motor_task_attr);
 }
@@ -228,6 +242,12 @@ void taskMotor_handle(void *argument)
             stop_reply_count = 0U;
         } else {
             if (st == osOK && motion_allowed) execute(&msg);
+            if (rear_speed_watchdog_expired(&rear_watchdog, osKernelGetTickCount())) {
+                /* Same cut as a lost link: Pi must STOP -> SYNC -> START again. */
+                (void)cut_motor();
+                (void)STATUS_INFO("rear speed target older than %lu ms; motors cut",
+                                  (unsigned long)REAR_SPEED_TARGET_TIMEOUT_MS);
+            }
             /* The bounded console step may enable outputs. Serialize it with
              * emergency cuts as well as queue dispatch. */
             app_step();
