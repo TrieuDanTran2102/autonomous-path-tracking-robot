@@ -79,7 +79,7 @@ flowchart LR
    UART phát heartbeat khoảng 100 ms. `/v1/status` lấy tuổi ACK
    để báo `motor_link`. Link xanh không xác nhận lệnh điều
    khiển đã được STM32 thực thi.
-3. HTTP trả RPM từ UART khi có mẫu cùng ACK
+3. HTTP trả tốc độ bánh sau (m/s) từ UART khi có mẫu cùng ACK
    heartbeat còn mới. HTTP kiểm tra hash/waypoint rồi lưu mission; mission hiện
    chỉ được lưu. Với entry
    point thật, ARM và START chưa có backend điều khiển; STOP được xếp qua UART

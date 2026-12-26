@@ -78,8 +78,9 @@ class Status(IntEnum):
     EVT_LINK_FAILSAFE = 0x32
     EVT_LINK_CMD_BLOCKED = 0x33
     ERR_LINK_CMD_BLOCKED = EVT_LINK_CMD_BLOCKED  # legacy import; canonical firmware name is EVT_*
-    TELEMETRY_REAR_LEFT_RPM = 0x40
-    TELEMETRY_REAR_RIGHT_RPM = 0x41
+    # Payload is int16 wheel tangential speed in mm/s (not RPM).
+    TELEMETRY_REAR_LEFT_SPEED_MMPS = 0x40
+    TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41
 
 
 class StatusMsg(NamedTuple):

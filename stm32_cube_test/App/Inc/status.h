@@ -42,8 +42,9 @@ typedef enum {
     EVT_LINK_FAILSAFE           = 0x32,
     EVT_LINK_CMD_BLOCKED        = 0x33,
 
-    TELEMETRY_REAR_LEFT_RPM     = 0x40,
-    TELEMETRY_REAR_RIGHT_RPM    = 0x41,
+    /* Payload: int16 wheel tangential speed, mm/s (signed). Same seq = one sample. */
+    TELEMETRY_REAR_LEFT_SPEED_MMPS  = 0x40,
+    TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41,
 } status_id_t;
 
 typedef struct {
@@ -72,7 +73,7 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
 #endif
 int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
-void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq);
+void status_post_rear_speed_mmps(int16_t left_mm_s, int16_t right_mm_s, uint8_t sample_seq);
 
 void taskStatus_handle(void *argument);
 

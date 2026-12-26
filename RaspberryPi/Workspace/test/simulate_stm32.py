@@ -11,14 +11,14 @@ from robot_pi.uart.heartbeat_state import HEARTBEAT_PERIOD_MS, HeartbeatState
 from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
 from robot_pi.mission.mission_store import MissionStore, default_mission_directory
 
-RPM_PROFILES = {
-    "normal": (36.5, -35.2),
-    "zero": (0, -35.2),
-    "missing": (None, -35.2),
+SPEED_PROFILES = {
+    "normal": (0.124, -0.120),
+    "zero": (0, -0.120),
+    "missing": (None, -0.120),
 }
 WHEELS = ("RL", "RR")
-RANDOM_RPM_LIMIT = 50
-TERMINAL_HELP = "Commands: on, off, rpm normal|zero|missing|random|off, quit."
+RANDOM_SPEED_LIMIT_MPS = 0.5
+TERMINAL_HELP = "Commands: on, off, speed normal|zero|missing|random|off, quit."
 
 
 class SimulatedStm32:
@@ -48,22 +48,23 @@ class SimulatedStm32:
 
     def publish(self, profile):
         if profile == "random":
-            rpm = tuple(round(random.uniform(-RANDOM_RPM_LIMIT, RANDOM_RPM_LIMIT), 1) for _ in WHEELS)
+            speed = tuple(round(random.uniform(-RANDOM_SPEED_LIMIT_MPS, RANDOM_SPEED_LIMIT_MPS), 3)
+                          for _ in WHEELS)
         else:
-            rpm = RPM_PROFILES[profile]
+            speed = SPEED_PROFILES[profile]
         with self._lock:
             self._sample_id += 1
-            self._sample = (self._sample_id, time.monotonic(), rpm)
+            self._sample = (self._sample_id, time.monotonic(), speed)
 
     def telemetry(self):
         with self._lock:
             if self._sample is None:
                 return None
-            sample_id, sampled_at, rpm = self._sample
+            sample_id, sampled_at, speed = self._sample
             return {
                 "sample_id": sample_id,
                 "age_ms": int((time.monotonic() - sampled_at) * 1000),
-                "wheel_rpm": dict(zip(WHEELS, rpm)),
+                "wheel_speed_mps": dict(zip(WHEELS, speed)),
             }
 
 
@@ -113,13 +114,13 @@ def main() -> None:
                 command = input().strip().lower()
                 if command == "quit":
                     break
-                if command.startswith("rpm "):
-                    mode = command[4:]
-                    if mode in RPM_PROFILES or mode in ("random", "off"):
+                if command.startswith("speed "):
+                    mode = command[6:]
+                    if mode in SPEED_PROFILES or mode in ("random", "off"):
                         with control:
                             profile = mode
                             control.notify()
-                        print(f"RPM profile: {mode}.")
+                        print(f"Speed profile: {mode}.")
                         continue
                 if command not in ("on", "off"):
                     print(TERMINAL_HELP)

@@ -18,49 +18,64 @@ class RearTelemetryTest(unittest.TestCase):
         uart = UartProtocol(serial_factory=FakeSerial)
         parser = PacketParser()
         try:
-            left = encode(Status.TELEMETRY_REAR_LEFT_RPM, (-1234) & 0xFFFF, 255)
-            right = encode(Status.TELEMETRY_REAR_RIGHT_RPM, 1234, 255)
+            left = encode(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, (-1234) & 0xFFFF, 255)
+            right = encode(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 1234, 255)
             for message in parser.feed(left[:3]):
-                uart._record_rear_rpm(message)
+                uart._record_rear_speed(message)
             self.assertIsNone(uart.read_motor_telemetry())
             for message in parser.feed(left[3:] + right):
-                uart._record_rear_rpm(message)
-            self.assertEqual(uart.read_motor_telemetry()["wheel_rpm"]["RL"], -123.4)
-            self.assertEqual(uart.read_motor_telemetry()["wheel_rpm"]["RR"], 123.4)
-            for message in parser.feed(encode(Status.TELEMETRY_REAR_LEFT_RPM, 10, 1) +
-                                       encode(Status.TELEMETRY_REAR_RIGHT_RPM, 20, 1)):
-                uart._record_rear_rpm(message)
+                uart._record_rear_speed(message)
+            self.assertEqual(uart.read_motor_telemetry()["wheel_speed_mps"]["RL"], -1.234)
+            self.assertEqual(uart.read_motor_telemetry()["wheel_speed_mps"]["RR"], 1.234)
+            for message in parser.feed(encode(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 10, 1) +
+                                       encode(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 20, 1)):
+                uart._record_rear_speed(message)
             self.assertEqual(uart.read_motor_telemetry()["sample_id"], 2)
         finally:
             uart._ser.close()
 
-    def test_pairing_signed_rpm_and_freshness(self):
+    def test_pairing_signed_speed_and_freshness(self):
         uart = UartProtocol(serial_factory=FakeSerial)
         try:
             with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=10.0):
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 0xFB2E, 7))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 0xFB2E, 7))
                 self.assertIsNone(uart.read_motor_telemetry())
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 1234, 8))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 1234, 8))
                 self.assertIsNone(uart.read_motor_telemetry())
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 0xFB2E, 8))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 0xFB2E, 8))
                 sample = uart.read_motor_telemetry()
-                self.assertEqual(sample["wheel_rpm"],
-                                 {"FL": None, "FR": None, "RL": -123.4, "RR": 123.4})
+                self.assertEqual(sample["wheel_speed_mps"],
+                                 {"FL": None, "FR": None, "RL": -1.234, "RR": 1.234})
                 self.assertEqual(sample["sample_id"], 1)
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 999, 8))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 999, 8))
                 self.assertEqual(uart.read_motor_telemetry()["sample_id"], 1)
             with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.1):
                 self.assertIsNone(uart.read_motor_telemetry())
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 200, 9))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 200, 9))
             with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.3):
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 300, 9))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 300, 9))
                 self.assertIsNone(uart.read_motor_telemetry())
             with patch("robot_pi.uart.uart_protocol.time.monotonic", return_value=11.4):
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_LEFT_RPM, 400, 10))
-                uart._record_rear_rpm(StatusMsg(Status.TELEMETRY_REAR_RIGHT_RPM, 500, 10))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 400, 10))
+                uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 500, 10))
                 self.assertEqual(uart.read_motor_telemetry()["sample_id"], 2)
                 uart.clear_motor_telemetry()
                 self.assertIsNone(uart.read_motor_telemetry())
+        finally:
+            uart._ser.close()
+
+
+    def test_payload_is_signed_int16_mm_per_second(self):
+        uart = UartProtocol(serial_factory=FakeSerial)
+        try:
+            uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 0x8000, 3))
+            uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 0x7FFF, 3))
+            wheels = uart.read_motor_telemetry()["wheel_speed_mps"]
+            self.assertEqual((wheels["RL"], wheels["RR"]), (-32.768, 32.767))
+            uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, 0, 4))
+            uart._record_rear_speed(StatusMsg(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS, 0xFFFF, 4))
+            wheels = uart.read_motor_telemetry()["wheel_speed_mps"]
+            self.assertEqual((wheels["RL"], wheels["RR"]), (0.0, -0.001))
         finally:
             uart._ser.close()
 

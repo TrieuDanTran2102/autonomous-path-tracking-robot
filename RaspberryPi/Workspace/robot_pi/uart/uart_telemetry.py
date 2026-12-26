@@ -1,4 +1,4 @@
-"""Assemble paired STM32 rear-wheel RPM frames into one immutable sample."""
+"""Assemble paired STM32 rear-wheel speed frames (int16 mm/s) into one immutable sample."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class TelemetryAssembler:
         if msg.seq == SEQ_NONE:
             return
         now = time.monotonic()
-        rpm = (msg.data - 65536 if msg.data >= 32768 else msg.data) / 10.0
+        speed_mps = (msg.data - 65536 if msg.data >= 32768 else msg.data) / 1000.0
         with self.lock:
             if msg.seq == self.last_seq:
                 return
@@ -33,9 +33,9 @@ class TelemetryAssembler:
                 self.partial_seq = msg.seq
                 self.partial_at = now
                 self.partial = {}
-            self.partial[msg.id] = rpm
-            left = self.partial.get(Status.TELEMETRY_REAR_LEFT_RPM)
-            right = self.partial.get(Status.TELEMETRY_REAR_RIGHT_RPM)
+            self.partial[msg.id] = speed_mps
+            left = self.partial.get(Status.TELEMETRY_REAR_LEFT_SPEED_MMPS)
+            right = self.partial.get(Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS)
             if left is not None and right is not None:
                 self.sample_id += 1
                 self.latest = (self.sample_id, now, left, right)
@@ -53,7 +53,7 @@ class TelemetryAssembler:
         if age_ms >= int(TELEMETRY_MAX_AGE_S * 1000):
             return None
         return {"sample_id": sample_id, "age_ms": age_ms,
-                "wheel_rpm": {"FL": None, "FR": None, "RL": left, "RR": right}}
+                "wheel_speed_mps": {"FL": None, "FR": None, "RL": left, "RR": right}}
 
     def clear(self) -> None:
         with self.lock:

@@ -17,11 +17,11 @@ Trong terminal của simulator, nhập `on` để phát ACK, `off` để ngừng
 simulator.
 
 Telemetry khởi động ở trạng thái chưa có mẫu. Trong terminal, nhập
-`rpm normal` để phát mẫu có dấu cho hai bánh sau, `rpm zero` để RL bằng 0,
-`rpm missing` để RL là `null`, hoặc `rpm random` để tạo RPM ngẫu nhiên
-độc lập cho hai bánh sau trong khoảng −50 đến +50 rpm mỗi 100 ms. Nhập `rpm off`
+`speed normal` để phát mẫu có dấu cho hai bánh sau, `speed zero` để RL bằng 0,
+`speed missing` để RL là `null`, hoặc `speed random` để tạo tốc độ bánh ngẫu nhiên
+độc lập cho hai bánh sau trong khoảng −0,5 đến +0,5 m/s mỗi 100 ms. Nhập `speed off`
 để ngừng tạo mẫu. Khi ngừng
-tạo mẫu, tuổi mẫu cuối vẫn tăng và dashboard xóa RPM quá hạn. Heartbeat
+tạo mẫu, tuổi mẫu cuối vẫn tăng và dashboard xóa tốc độ quá hạn. Heartbeat
 được điều khiển riêng bằng `on` và `off`.
 
 Từ một terminal khác có đặt cùng `PI_API_TOKEN`, thay IP ví dụ bằng IP LAN
@@ -53,22 +53,23 @@ thất bại liên tiếp để kiểm tra **PI LINK** xuống và **MOTOR LINK*
 2. Nhập `on`, chờ **MOTOR LINK** xanh và bấm **ARM**, **START**, **STOP** theo
    thứ tự. Dashboard hiển thị nhãn Simulated và HTTP 202.
    Bấm **START** sau **STOP** mà chưa **ARM** để kiểm tra HTTP 409.
-3. Thử `rpm normal`, `rpm zero`, `rpm missing`, `rpm random`, `rpm off` rồi `rpm normal`.
-   Kiểm tra hai ô RPM của bánh sau, giá trị 0, giá trị thiếu, mẫu quá hạn và phục hồi.
+3. Thử `speed normal`, `speed zero`, `speed missing`, `speed random`, `speed off` rồi `speed normal`.
+   Kiểm tra hai ô tốc độ (m/s) của bánh sau, giá trị 0, giá trị thiếu, mẫu quá hạn và phục hồi.
    PI LINK và MOTOR LINK vẫn kết nối trong khi telemetry dừng.
 
 | Endpoint | Thành công | Lỗi hoặc kết quả bổ sung |
 | --- | --- | --- |
 | `POST /v1/mission` | 200, `{"accepted":true,"sha256":"..."}`. Header `X-Mission-SHA256` phải khớp SHA-256 của đúng byte body. | 400 cho hash hoặc waypoint sai, 413 khi body vượt 256 KiB, 500 khi lưu lỗi. |
 | `POST /v1/commands` | 202, `{"accepted":true,"simulated":true}` khi backend chấp nhận JSON `{"command":"ARM"}` (hoặc `START`, `STOP`). | 400 cho lệnh sai, 409 khi ACK quá hạn hoặc START chưa ARM, 503 khi thiếu backend. Simulator vẫn chấp nhận STOP khi ACK quá hạn. |
-| `GET /v1/telemetry/motors` | 200 với `sample_id`, `age_ms` và `wheel_rpm` cho RL, RR. | 204 với body rỗng khi chưa có mẫu. Đọc lại giữ nguyên ID và tuổi tiếp tục tăng. |
+| `GET /v1/telemetry/motors` | 200 với `sample_id`, `age_ms` và `wheel_speed_mps` (m/s) cho RL, RR; FL, FR là `null`. | 204 với body rỗng khi chưa có mẫu. Đọc lại giữ nguyên ID và tuổi tiếp tục tăng. |
 
 Cả ba route yêu cầu Bearer token và trả 401 khi token thiếu hoặc sai. HTTP
-202 chỉ xác nhận yêu cầu được Pi chấp nhận. RPM lấy từ cấu hình mô phỏng
-độc lập với các lệnh. Chế độ thật trả 204 khi chưa có cặp RPM hợp lệ, mẫu quá hạn
-hoặc MOTOR LINK ngắt; Pi xóa mẫu cũ khi link ngắt. STM32 chụp hai RPM đã lọc mỗi 200 ms và gửi hai frame
+202 chỉ xác nhận yêu cầu được Pi chấp nhận. Tốc độ bánh lấy từ cấu hình mô phỏng
+độc lập với các lệnh. Chế độ thật trả 204 khi chưa có cặp tốc độ hợp lệ, mẫu quá hạn
+hoặc MOTOR LINK ngắt; Pi xóa mẫu cũ khi link ngắt. STM32 chụp hai RPM đã lọc mỗi 200 ms, đổi sang vận tốc tiếp tuyến của bánh
+(`rpm × π × đường kính bánh / 60`) và gửi hai frame
 8 byte cùng sample sequence: `0x40` cho RL, `0x41` cho RR; `data` là `int16`
-RPM × 10. Pi chỉ công bố khi nhận đủ cặp, trả FL/FR là `null`.
+mm/s có dấu, Pi chia 1000 để ra m/s. Firmware và Pi phải cùng phiên bản: frame vẫn hợp lệ nếu lệch phiên bản nhưng số sẽ sai. Pi chỉ công bố khi nhận đủ cặp, trả FL/FR là `null`.
 
 Mission simulator lưu tại
 `~/.autonomous-path-tracking-robot/simulator/missions/<sha256>.json`.
@@ -156,4 +157,4 @@ hoặc tách tải động cơ và chuẩn bị ngắt nguồn motor.
 - [ ] Chặn đường ACK từ STM32 đến Pi. Gửi STOP qua API Pi trên bàn thử khi MOTOR LINK đã xuống. Kiểm tra kết quả `unconfirmed` và nút STOP trên dashboard bị vô hiệu hóa. Khôi phục ACK heartbeat, xác nhận không có STOP phát lại, START hoặc chuyển động tự khởi động.
 - [ ] Sau STOP thành công, nhập `sync`, `recover` nếu có FAILSAFE, rồi `front-left` và `stop`. Quan sát chỉ bánh trước trái có lệnh chạy và xác minh ngõ ra dừng sau STOP.
 - [ ] Khởi động lại Pi. Xác minh heartbeat lên mà không có chuyển động. Dùng STOP mới, SYNC và RECOVER tường minh trước khi gửi lại lệnh cố định.
-- [ ] Gửi START và ARM, kiểm tra 409 và không có opcode điều khiển tương ứng trên UART. Kiểm tra telemetry thật trả 204 khi chưa có cặp RPM hợp lệ.
+- [ ] Gửi START và ARM, kiểm tra 409 và không có opcode điều khiển tương ứng trên UART. Kiểm tra telemetry thật trả 204 khi chưa có cặp tốc độ hợp lệ.

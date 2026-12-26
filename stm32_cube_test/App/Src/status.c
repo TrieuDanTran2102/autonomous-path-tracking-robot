@@ -159,15 +159,15 @@ static void taskWireStatus(void *argument)
     }
 }
 
-void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq)
+void status_post_rear_speed_mmps(int16_t left_mm_s, int16_t right_mm_s, uint8_t sample_seq)
 {
     if (wire_task == NULL || sample_seq == 0U) return;
     int32_t lock = osKernelLock();
     if (telemetry_pending_valid) ++telemetry_replaced;
     telemetry_pending[0] = (status_event_t){ .src = SRC_MOTOR,
-        .code = TELEMETRY_REAR_LEFT_RPM, .arg0 = (uint16_t)left_x10, .seq = sample_seq };
+        .code = TELEMETRY_REAR_LEFT_SPEED_MMPS, .arg0 = (uint16_t)left_mm_s, .seq = sample_seq };
     telemetry_pending[1] = (status_event_t){ .src = SRC_MOTOR,
-        .code = TELEMETRY_REAR_RIGHT_RPM, .arg0 = (uint16_t)right_x10, .seq = sample_seq };
+        .code = TELEMETRY_REAR_RIGHT_SPEED_MMPS, .arg0 = (uint16_t)right_mm_s, .seq = sample_seq };
     telemetry_pending_valid = 1U;
     if (lock == 0) osKernelRestoreLock(lock);
 }

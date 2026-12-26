@@ -218,7 +218,8 @@ class UartProtocol:
                 log.error("UART read failed: %s", exc)
                 return
             for msg in self._parser.feed(chunk):
-                if msg.id in (Status.TELEMETRY_REAR_LEFT_RPM, Status.TELEMETRY_REAR_RIGHT_RPM):
+                if msg.id in (Status.TELEMETRY_REAR_LEFT_SPEED_MMPS,
+                              Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS):
                     self._telemetry.accept(msg)
                     continue
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
@@ -299,7 +300,7 @@ class UartProtocol:
         with self._link.lock:
             self._link.tx_fault = value
 
-    def _record_rear_rpm(self, msg: StatusMsg) -> None:
+    def _record_rear_speed(self, msg: StatusMsg) -> None:
         self._telemetry.accept(msg)
 
     def _command_status(self, msg: StatusMsg) -> None:

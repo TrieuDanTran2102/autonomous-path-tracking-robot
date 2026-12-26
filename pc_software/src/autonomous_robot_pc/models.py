@@ -5,7 +5,7 @@ from typing import Literal, TypedDict
 
 
 class MotorTelemetrySample(TypedDict, total=False):
-    """Internal PC sample of signed wheel RPM. Missing keys or None mean no reading."""
+    """Internal PC sample of signed wheel tangential speed in m/s. Missing keys or None mean no reading."""
 
     FL: float | int | None
     FR: float | int | None
@@ -23,7 +23,7 @@ class MotorTelemetryReading:
 
     sample_id: int
     sampled_at: float
-    rpm: MotorTelemetrySample
+    speed_mps: MotorTelemetrySample
 
 
 @dataclass(frozen=True, slots=True)

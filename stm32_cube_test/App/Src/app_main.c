@@ -16,11 +16,15 @@ static uint32_t previous_telemetry_ms;
 static uint8_t telemetry_seq;
 static speed_controller_pair_t speed_controllers;
 
-static int16_t rpm_x10(float rpm)
+/* Wheel tangential speed in mm/s from a filtered RPM, saturated to int16. The
+ * wheel diameter comes from encoder_set_wheel_diameter_m(), so it stays the
+ * single source of truth. The speed loop itself keeps working in RPM. */
+static int16_t rpm_to_speed_mm_s(float rpm)
 {
-    if (rpm >= 3276.7F) return INT16_MAX;
-    if (rpm <= -3276.8F) return INT16_MIN;
-    return (int16_t)roundf(rpm * 10.0F);
+    float mm_s = roundf(encoder_rpm_to_speed_mps(rpm) * 1000.0F);
+    if (mm_s >= 32767.0F) return INT16_MAX;
+    if (mm_s <= -32768.0F) return INT16_MIN;
+    return (int16_t)mm_s;
 }
 
 extern UART_HandleTypeDef huart1;
@@ -106,8 +110,9 @@ void app_step(void)
             isfinite(rear.left_filtered_rpm) && isfinite(rear.right_filtered_rpm))
         {
             telemetry_seq = telemetry_seq == 255U ? 1U : telemetry_seq + 1U;
-            status_post_rear_rpm(rpm_x10(rear.left_filtered_rpm),
-                                 rpm_x10(rear.right_filtered_rpm), telemetry_seq);
+            status_post_rear_speed_mmps(rpm_to_speed_mm_s(rear.left_filtered_rpm),
+                                        rpm_to_speed_mm_s(rear.right_filtered_rpm),
+                                        telemetry_seq);
         }
     }
 }
