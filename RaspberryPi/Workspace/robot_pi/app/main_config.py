@@ -7,8 +7,10 @@ from pathlib import Path
 
 
 CONFIG_PATH = Path.home() / ".config" / "robot-pi" / "main.env"
+from robot_pi.follower.follower_config import known_variables as _follower_variables
+
 CONFIG_KEYS = frozenset(("PI_API_TOKEN", "PI_ARUCO_DATA_DIR",
-                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS"))
+                         "PI_POSE_TIMEOUT_MS", "PI_POSE_SESSION_EXPIRY_MS")) | _follower_variables()
 # The camera is on the PC now. A `main.env` written for the old Pi camera must still load,
 # so these keys are read and ignored instead of stopping the Pi at start-up.
 IGNORED_CAMERA_KEYS = frozenset(("PI_CAMERA_DEVICE", "PI_CAMERA_ENABLED"))

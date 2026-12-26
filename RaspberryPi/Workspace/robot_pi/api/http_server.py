@@ -17,6 +17,7 @@ COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
+MISSION_STATUS_ROUTE = "/v1/mission/status"
 
 
 class _NonFiniteConstant(ValueError):
@@ -83,6 +84,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.pose_intake is None:
                 return self._send(503, {"error": "pose_unavailable"})
             self._send(200, self.server.pose_intake.snapshot(), no_store=True)
+        elif self.path == MISSION_STATUS_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            if self.server.mission_status is None:
+                return self._send(503, {"error": "mission_runner_unavailable"})
+            self._send(200, self.server.mission_status(), no_store=True)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -172,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": str(exc)})
         except OSError:
             return self._send(500, {"error": "mission_storage_failed"})
+        if self.server.on_mission_accepted is not None:
+            self.server.on_mission_accepted(json.loads(raw), digest)   # already validated
         self._send(200, {"accepted": True, "sha256": digest})
 
     def _command(self, raw):
@@ -192,8 +201,8 @@ class Handler(BaseHTTPRequestHandler):
                 payload["simulated"] = True
             if result == "mission_start_unavailable":
                 payload["detail"] = (
-                    "Mission selection, live pose, map requirements, mission execution "
-                    "and STM32 setpoints are not verified."
+                    "The path follower is off. Set PI_FOLLOWER_ENABLED=1 on the Pi "
+                    "after the wheels-off-the-ground checks."
                 )
             return self._send(code, payload)
         payload = {"accepted": True}
@@ -213,8 +222,10 @@ class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
                  read_command_result=None, simulated=False,
-                 pose_intake=None):
+                 pose_intake=None, mission_status=None, on_mission_accepted=None):
         self.token = token
+        self.mission_status = mission_status
+        self.on_mission_accepted = on_mission_accepted
         self.pose_intake = pose_intake
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store

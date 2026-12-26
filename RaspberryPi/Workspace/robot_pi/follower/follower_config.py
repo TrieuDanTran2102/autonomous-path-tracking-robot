@@ -1,0 +1,100 @@
+"""Path follower settings from PI_FOLLOWER_* variables; defaults are untuned starting values."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+
+PREFIX = "PI_FOLLOWER_"
+_INTEGER = re.compile(r"-?[0-9]+")
+_NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+@dataclass(frozen=True)
+class FollowerConfig:
+    """Percent values are the 0x70 units: 100 % = SPEED_CONTROLLER_MAX_TARGET_RPM (500 RPM).
+
+    None of the numbers below has been tuned on the vehicle yet.
+    """
+
+    enabled: bool = False              # START stays refused until PI_FOLLOWER_ENABLED=1
+    drive_percent: int = 10            # straight driving speed
+    turn_percent: int = 12             # rotate-in-place speed
+    min_percent: int = 5               # below this the wheels do not move (measure on the bench)
+    max_percent: int = 20              # hard cap for any wheel command
+    steer_max_percent: int = 4         # largest left/right difference while driving
+    steer_gain: float = 12.0           # percent per radian of heading error while driving
+    goal_tolerance_m: float = 0.08     # a waypoint closer than this is reached
+    slow_radius_m: float = 0.20        # start slowing down this far from a waypoint
+    turn_enter_deg: float = 25.0       # driving: stop and rotate when the error grows past this
+    turn_exit_deg: float = 10.0        # rotating: drive again when the error falls below this
+    period_s: float = 0.1              # control period (10 Hz)
+    mission_timeout_s: float = 180.0
+    progress_window_s: float = 4.0     # no progress for this long stops the mission
+    min_progress_m: float = 0.02
+    min_turn_progress_deg: float = 4.0
+    left_sign: int = 1                 # -1 when a positive percent turns the left side backward
+    right_sign: int = 1
+    swap_sides: bool = False           # 1 when the left and right commands are wired swapped
+
+    def __post_init__(self) -> None:
+        def require(condition: bool, message: str) -> None:
+            if not condition:
+                raise ValueError(f"follower config: {message}")
+
+        for name in ("drive_percent", "turn_percent", "min_percent", "max_percent",
+                     "steer_max_percent"):
+            require(0 <= getattr(self, name) <= 100, f"{name} must be 0..100")
+        require(self.max_percent >= 1, "max_percent must be at least 1")
+        require(self.min_percent <= self.drive_percent <= self.max_percent,
+                "need min_percent <= drive_percent <= max_percent")
+        require(self.min_percent <= self.turn_percent <= self.max_percent,
+                "need min_percent <= turn_percent <= max_percent")
+        require(self.drive_percent >= 1 and self.turn_percent >= 1,
+                "drive_percent and turn_percent must be at least 1")
+        for name in ("steer_gain", "goal_tolerance_m", "slow_radius_m", "turn_enter_deg",
+                     "turn_exit_deg", "period_s", "mission_timeout_s", "progress_window_s",
+                     "min_progress_m", "min_turn_progress_deg"):
+            value = getattr(self, name)
+            require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
+        require(self.goal_tolerance_m < 1.0, "goal_tolerance_m must be below 1 m")
+        require(self.turn_exit_deg < self.turn_enter_deg <= 180,
+                "need turn_exit_deg < turn_enter_deg <= 180")
+        require(0.02 <= self.period_s <= 0.5, "period_s must be 0.02..0.5")
+        require(self.left_sign in (1, -1) and self.right_sign in (1, -1), "signs must be 1 or -1")
+
+
+def _env_name(field_name: str) -> str:
+    return PREFIX + field_name.upper()
+
+
+def known_variables() -> frozenset[str]:
+    return frozenset(_env_name(field.name) for field in fields(FollowerConfig))
+
+
+def load_follower_config(environ: Mapping[str, str] | None = None) -> FollowerConfig:
+    """Read every PI_FOLLOWER_<FIELD> that is set; a bad value raises ValueError."""
+    environ = os.environ if environ is None else environ
+    values = {}
+    for field in fields(FollowerConfig):
+        name = _env_name(field.name)
+        raw = environ.get(name)
+        if raw is None:
+            continue
+        text = raw.strip()
+        if field.type in (bool, "bool"):
+            if text not in ("0", "1"):
+                raise ValueError(f"{name} must be 0 or 1, got {raw!r}")
+            values[field.name] = text == "1"
+        elif field.type in (int, "int"):
+            if not _INTEGER.fullmatch(text):
+                raise ValueError(f"{name} must be a whole number, got {raw!r}")
+            values[field.name] = int(text)
+        else:
+            if not _NUMBER.fullmatch(text):
+                raise ValueError(f"{name} must be a number, got {raw!r}")
+            values[field.name] = float(text)
+    return FollowerConfig(**values)

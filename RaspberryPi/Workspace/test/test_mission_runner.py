@@ -1,0 +1,374 @@
+"""MissionRunner in a closed loop: real PoseIntake and PathFollower, a fake STM32 and a
+simulated vehicle, all on one simulated clock (the runner's sleep advances the world).
+
+The vehicle model (speed per percent, track width, motor lag, wheel mismatch, pose noise)
+is an assumption of this simulation, not a measurement of the real robot.
+"""
+
+import http.client
+import itertools
+import json
+import math
+import random
+import threading
+import unittest
+
+from robot_pi.api.http_server import PiHttpServer
+from robot_pi.app.pi_service import robot_command
+from robot_pi.follower.follower_config import FollowerConfig
+from robot_pi.follower.mission_runner import DONE, STOPPED, MissionRunner
+from robot_pi.pose.pose_intake import PoseIntake
+from robot_pi.uart.uart_frame import Command
+
+SPEED_PER_PERCENT = 0.004     # m/s per percent (assumed): 10 % -> 4 cm/s
+TRACK_M = 0.16
+MOTOR_TAU_S = 0.15
+POSE_PERIOD_S = 1 / 30
+PHYSICS_DT = 0.005
+
+
+class FakeStm32:
+    """Answers like the firmware: STOP/SYNC/START, then 0x70 and 0x71 while ready."""
+
+    def __init__(self, world):
+        self.world = world
+        self.log = []                 # (sim time, command name, args)
+        self.results = {}
+        self.ready = False
+        self.target_fresh = False
+        self.silent = False
+        self.heartbeat_ok = True
+        self._next = 0
+
+    def _queue(self, name, *args, ok=True, error=None):
+        self._next += 1
+        command_id = f"c{self._next}"
+        self.log.append((self.world.now, name, args))
+        state = "sent" if self.silent and name != "STOP" else "executed" if ok else "failed"
+        self.results[command_id] = {"command_id": command_id, "command": name, "state": state,
+                                    "error": error, "seq": self._next, "frame_ack": True}
+        return command_id
+
+    def heartbeat_ack_age_ms(self):
+        return 40 if self.heartbeat_ok else None
+
+    def request_stop(self):
+        self.ready = False
+        self.target_fresh = False
+        self.world.set_wheels(0, 0)
+        return self._queue("STOP")
+
+    def request_bench_command(self, command):
+        if command == Command.SYNC:
+            return self._queue("SYNC")
+        if command == Command.START:
+            self.ready = True
+            return self._queue("START")
+        raise RuntimeError("unexpected_bench_command")
+
+    def request_rear_speed_percent(self, left, right):
+        if not self.ready:
+            raise RuntimeError("confirmed_stop_and_sync_required")
+        self.target_fresh = True
+        if self.world.motors_enabled and not self.silent:
+            self.world.set_wheels(left, right)
+        self.world.target = (left, right)
+        return self._queue("SPEED", left, right)
+
+    def request_rear_speed_control(self, enabled):
+        if not self.ready:
+            raise RuntimeError("confirmed_stop_and_sync_required")
+        ok = enabled and self.target_fresh and self.world.target != (0, 0)
+        if ok:
+            self.world.motors_enabled = True
+            self.world.set_wheels(*self.world.target)
+        return self._queue("ENABLE", enabled, ok=ok,
+                           error=None if ok else "ERR_MOTOR_SPEED_NOT_READY")
+
+    def command_result(self, command_id):
+        result = self.results.get(command_id)
+        if result and result["state"] == "sent" and self.world.now - self._sent_at(command_id) > 0.75:
+            result = {**result, "state": "unconfirmed", "error": "ack_timeout"}
+            self.results[command_id] = result
+        return result
+
+    def _sent_at(self, command_id):
+        return self.log[int(command_id[1:]) - 1][0]
+
+    def names(self):
+        return [name for _, name, _ in self.log]
+
+
+class World:
+    """Skid-steer vehicle; the runner's sleep() advances it and posts poses to PoseIntake."""
+
+    def __init__(self, x=0.0, y=0.0, heading=0.0, *, left_gain=0.92, right_gain=1.0, seed=1):
+        self.now = 0.0
+        self.x, self.y, self.heading = x, y, heading
+        self.left_gain = left_gain
+        self.right_gain = right_gain
+        self.cmd = (0.0, 0.0)
+        self.actual = [0.0, 0.0]
+        self.target = (0, 0)
+        self.motors_enabled = False
+        self.random = random.Random(seed)
+        self.intake = PoseIntake(clock=lambda: self.now, wall_clock=lambda: 1_000_000 + self.now)
+        self.session = "cam-1"
+        self.seq = 0
+        self.pose_status = "VALID"
+        self.next_pose_at = 0.0
+        self.events = []          # (time, callback) run once when reached
+        self.post_pose()
+
+    def set_wheels(self, left, right):
+        self.cmd = (float(left), float(right))
+        if (left, right) == (0, 0):
+            self.motors_enabled = False
+
+    def at(self, time_s, callback):
+        self.events.append((time_s, callback))
+
+    def post_pose(self):
+        self.seq += 1
+        pose = None
+        if self.pose_status == "VALID":
+            pose = {"x_m": self.x + self.random.gauss(0, 0.004),
+                    "y_m": self.y + self.random.gauss(0, 0.004),
+                    "heading_rad": self.heading + self.random.gauss(0, math.radians(0.8))}
+        self.intake.submit({"schema_version": 1, "camera_session_id": self.session,
+                            "seq": self.seq, "capture_time_ms": int(self.now * 1000),
+                            "status": self.pose_status, "pose": pose, "quality": 1.0})
+
+    def sleep(self, seconds):
+        end = self.now + max(seconds, 1e-4)
+        while self.now < end:
+            dt = min(PHYSICS_DT, end - self.now)
+            alpha = dt / MOTOR_TAU_S
+            for side in (0, 1):
+                self.actual[side] += (self.cmd[side] - self.actual[side]) * alpha
+            left = self.actual[0] * SPEED_PER_PERCENT * self.left_gain
+            right = self.actual[1] * SPEED_PER_PERCENT * self.right_gain
+            self.heading += (right - left) / TRACK_M * dt
+            speed = (left + right) / 2
+            self.x += speed * math.cos(self.heading) * dt
+            self.y += speed * math.sin(self.heading) * dt
+            self.now += dt
+            if self.now >= self.next_pose_at:
+                self.next_pose_at += POSE_PERIOD_S
+                self.post_pose()
+            for event in [e for e in self.events if e[0] <= self.now]:
+                self.events.remove(event)
+                event[1]()
+
+
+def run_mission(points, world=None, config=None):
+    world = world or World()
+    stm32 = FakeStm32(world)
+    runner = MissionRunner(stm32, world.intake, config or FollowerConfig(enabled=True),
+                           clock=lambda: world.now, sleep=world.sleep)
+    runner.set_mission({"waypoints": [{"x_m": x, "y_m": y} for x, y in points]}, "f" * 64)
+    started = runner.start()
+    return world, stm32, runner, started
+
+
+def finish(test, runner):
+    runner._thread.join(timeout=30)
+    test.assertFalse(runner._thread.is_alive(), "runner thread did not finish")
+    return runner.status()
+
+
+class PathTest(unittest.TestCase):
+    def check_path(self, points, tolerance=0.15):
+        world, stm32, runner, started = run_mission(points)
+        self.assertEqual(started, {"mission_state": "STARTING"})
+        status = finish(self, runner)
+        self.assertEqual(status["state"], DONE, status)
+        self.assertEqual(status["reason"], "mission_complete")
+        self.assertTrue(status["stop_confirmed"])
+        self.assertEqual(stm32.names()[:3], ["STOP", "SYNC", "START"])
+        self.assertEqual(stm32.names()[-1], "STOP")
+        final = math.hypot(world.x - points[-1][0], world.y - points[-1][1])
+        self.assertLessEqual(final, tolerance, f"final error {final:.3f} m")
+        speeds = [args for _, name, args in stm32.log if name == "SPEED"]
+        self.assertTrue(all(max(abs(v) for v in args) <= 20 for args in speeds))
+        return world, stm32
+
+    def test_one_point(self):
+        self.check_path([(0.6, 0.0)])
+
+    def test_l_shape(self):
+        self.check_path([(0.5, 0.0), (0.5, 0.4)])
+
+    def test_square(self):
+        world, _ = self.check_path([(0.5, 0.0), (0.5, 0.5), (0.0, 0.5), (0.0, 0.0)])
+        self.assertLess(world.now, 120)
+
+    def test_point_behind_the_vehicle_turns_first(self):
+        _, stm32 = self.check_path([(-0.4, 0.0)])
+        first = next(args for _, name, args in stm32.log if name == "SPEED")
+        self.assertLess(first[0] * first[1], 0, "should rotate in place first")
+
+    def test_speed_commands_keep_coming_at_the_control_rate(self):
+        _, stm32 = self.check_path([(0.6, 0.0)])
+        times = [t for t, name, _ in stm32.log if name == "SPEED"]
+        gaps = [b - a for a, b in itertools.pairwise(times)]
+        self.assertLess(max(gaps), 0.2)
+
+
+class StopTest(unittest.TestCase):
+    def stop_after(self, change, *, at=3.0, reason, points=((1.5, 0.0),)):
+        world, stm32, runner, _ = run_mission(list(points))
+        world.at(at, lambda: change(world, stm32, runner))
+        status = finish(self, runner)
+        self.assertEqual(status["state"], STOPPED, status)
+        self.assertEqual(status["reason"], reason)
+        stop_time = [t for t, name, _ in stm32.log if name == "STOP"][-1]
+        self.assertLessEqual(stop_time - at, 0.5, "STOP must follow within 0.5 s")
+        later = [name for t, name, _ in stm32.log if t > stop_time and name != "STOP"]
+        self.assertEqual(later, [], "no motion command after STOP")
+        return world, stm32, status
+
+    def test_marker_lost(self):
+        def lose(world, *_):
+            world.pose_status = "MARKER_MISSING"
+        self.stop_after(lose, reason="pose_unusable")
+
+    def test_pose_stream_stops(self):
+        def silence(world, *_):
+            world.next_pose_at = float("inf")
+        self.stop_after(silence, reason="pose_unusable")
+
+    def test_camera_session_changes(self):
+        def reopen(world, *_):
+            world.session, world.seq = "cam-2", 0
+        self.stop_after(reopen, reason="camera_session_changed")
+
+    def test_motor_link_lost(self):
+        def unplug(_, stm32, __):
+            stm32.heartbeat_ok = False
+        self.stop_after(unplug, reason="motor_link_lost")
+
+    def test_operator_stop_blocks_every_later_runner_command(self):
+        def press_stop(_, stm32, runner):
+            self.assertEqual(set(robot_command(stm32, "STOP", runner)), {"command_id"})
+        _, _, status = self.stop_after(press_stop, reason="operator_stop")
+        self.assertEqual(status["state"], STOPPED)
+
+    def test_uart_stops_answering(self):
+        world, stm32, runner, _ = run_mission([(1.5, 0.0)])
+        world.at(3.0, lambda: setattr(stm32, "silent", True))
+        status = finish(self, runner)
+        self.assertEqual(status["state"], STOPPED)
+        self.assertEqual(status["reason"], "uart_speed_ack_timeout")
+        self.assertEqual(stm32.names()[-1], "STOP")
+
+    def test_stalled_vehicle_stops_with_no_progress(self):
+        world, stm32, runner, _ = run_mission([(1.0, 0.0)], World(left_gain=0.0, right_gain=0.0))
+        status = finish(self, runner)
+        self.assertEqual((status["state"], status["reason"]), (STOPPED, "no_progress"))
+        self.assertLess(world.now, 6.0)
+        self.assertEqual(stm32.names()[-1], "STOP")
+
+
+class StartRulesTest(unittest.TestCase):
+    def runner(self, config=None, *, mission=True, world=None):
+        config = config or FollowerConfig(enabled=True)
+        world = world or World()
+        stm32 = FakeStm32(world)
+        runner = MissionRunner(stm32, world.intake, config, clock=lambda: world.now,
+                               sleep=world.sleep)
+        if mission:
+            runner.set_mission({"waypoints": [{"x_m": 0.5, "y_m": 0.0}]}, "a" * 64)
+        return world, stm32, runner
+
+    def test_disabled_follower_keeps_the_old_answer(self):
+        _, stm32, runner = self.runner(FollowerConfig(enabled=False))
+        self.assertEqual(robot_command(stm32, "START", runner), "mission_start_unavailable")
+        self.assertEqual(robot_command(stm32, "START", None), "mission_start_unavailable")
+        self.assertEqual(stm32.log, [])
+
+    def test_refusals(self):
+        _, stm32, runner = self.runner(mission=False)
+        self.assertEqual(runner.start(), "no_mission")
+        world, stm32, runner = self.runner()
+        world.pose_status = "MARKER_MISSING"
+        world.post_pose()
+        self.assertEqual(runner.start(), "pose_unusable")
+        _, stm32, runner = self.runner()
+        stm32.heartbeat_ok = False
+        self.assertEqual(runner.start(), "motor_link_offline")
+        self.assertEqual(stm32.log, [])
+        self.assertEqual(MissionRunner(None, World().intake, FollowerConfig(enabled=True)).start(),
+                         "uart_unavailable")
+
+    def test_second_start_while_running_is_refused_and_no_auto_restart(self):
+        world, stm32, runner = self.runner()
+        replies = []
+        world.at(1.0, lambda: replies.append(runner.start()))
+        self.assertEqual(runner.start(), {"mission_state": "STARTING"})
+        status = finish(self, runner)
+        self.assertEqual(replies, ["mission_running"])
+        self.assertEqual(status["state"], DONE)
+        self.assertEqual(stm32.names().count("START"), 1)
+
+    def test_start_failure_in_preparation_stops(self):
+        _, stm32, runner = self.runner()
+        original = stm32.request_bench_command
+
+        def refuse_start(command):
+            if command == Command.START:
+                return stm32._queue("START", ok=False, error="ERR_UART_SYNC_REQUIRED")
+            return original(command)
+        stm32.request_bench_command = refuse_start
+        runner.start()
+        status = finish(self, runner)
+        self.assertEqual(status["state"], STOPPED)
+        self.assertEqual(status["reason"], "uart_start_ERR_UART_SYNC_REQUIRED")
+        self.assertNotIn("SPEED", stm32.names())
+
+    def test_close_aborts_a_running_mission(self):
+        world, _, runner = self.runner()
+        world.at(1.0, runner.close)
+        runner.start()
+        status = finish(self, runner)
+        self.assertEqual((status["state"], status["reason"]), (STOPPED, "pi_stopping"))
+        self.assertEqual(runner.start(), "mission_runner_closed")
+
+
+class HttpTest(unittest.TestCase):
+    def test_mission_upload_feeds_the_runner_and_status_is_served(self):
+        world = World()
+        runner = MissionRunner(FakeStm32(world), world.intake, FollowerConfig(enabled=True))
+        server = PiHttpServer(("127.0.0.1", 0), "secret", mission_status=runner.status,
+                              on_mission_accepted=runner.set_mission)
+
+        class Store:
+            def accept(self, body, digest):
+                return "b" * 64
+        server.mission_store = Store()
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02},
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
+
+        def call(method, path, body=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+            try:
+                connection.request(method, path, body=None if body is None else json.dumps(body),
+                                   headers={"Authorization": "Bearer secret"})
+                reply = connection.getresponse()
+                return reply.status, json.loads(reply.read() or b"{}")
+            finally:
+                connection.close()
+
+        mission = {"waypoints": [{"index": 0, "x_m": 0.0, "y_m": 0.0, "target_speed_mps": 0.1},
+                                 {"index": 1, "x_m": 0.5, "y_m": 0.0, "target_speed_mps": 0.1}]}
+        self.assertEqual(call("POST", "/v1/mission", mission)[0], 200)
+        status, body = call("GET", "/v1/mission/status")
+        self.assertEqual(status, 200)
+        self.assertEqual((body["state"], body["mission_ready"], body["enabled"]),
+                         ("IDLE", "b" * 64, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

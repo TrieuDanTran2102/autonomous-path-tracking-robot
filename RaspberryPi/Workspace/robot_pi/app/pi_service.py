@@ -17,6 +17,8 @@ from robot_pi.mission.mission_store import MissionStore, default_mission_directo
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
 from robot_pi.app.paths import aruco_data_directory
+from robot_pi.follower.follower_config import FollowerConfig, load_follower_config
+from robot_pi.follower.mission_runner import MissionRunner
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.pose.pose_store import PoseStore
@@ -34,13 +36,17 @@ class ComponentHealth:
     last_progress_at: float | None = None  # monotonic; component defines its own stall limit
 
 
-def robot_command(uart, command):
+def robot_command(uart, command, runner=None):
     if command == "START":
-        return "mission_start_unavailable"
+        if runner is None or not runner.enabled:
+            return "mission_start_unavailable"
+        return runner.start()
     if command == "ARM":
         return "arm_unsupported"
     if command != "STOP":
         return "invalid_command"
+    if runner is not None:
+        runner.abort("operator_stop")   # before STOP, so the runner cannot queue motion after it
     if uart is None:
         return "uart_unavailable"
     try:
@@ -153,6 +159,33 @@ class PoseComponent:
         self.intake.close()
 
 
+class MissionComponent:
+    """Runs one accepted mission after START; idle (and harmless) while disabled."""
+
+    name = "mission_runner"
+    depends_on = ("uart_task", "pose_intake")
+    before = ("http_task",)
+
+    def __init__(self, config: FollowerConfig):
+        self.config = config
+        self.runner: MissionRunner | None = None
+
+    def start(self, service: PiService) -> None:
+        self.runner = MissionRunner(service.uart, service.pose.intake, self.config)
+        log.info("Path follower %s", "enabled" if self.config.enabled else
+                 "disabled (PI_FOLLOWER_ENABLED=0): START is refused")
+
+    def health(self) -> ComponentHealth:
+        return ComponentHealth()   # the runner stops the vehicle itself on any fault
+
+    def essential_when(self, service: PiService) -> bool:
+        return False
+
+    def stop(self) -> None:
+        if self.runner is not None:
+            self.runner.close()
+
+
 class HttpComponent:
     name = "http_task"
     depends_on = ("uart_task",)
@@ -169,8 +202,11 @@ class HttpComponent:
             PiHttpServer(("0.0.0.0", PORT), service.token, age)
         )
         self.server.mission_store = MissionStore(default_mission_directory())
-        self.server.command_backend = lambda command: robot_command(uart, command)
+        runner = service.mission.runner
+        self.server.command_backend = lambda command: robot_command(uart, command, runner)
         self.server.pose_intake = service.pose.intake
+        self.server.mission_status = runner.status
+        self.server.on_mission_accepted = runner.set_mission
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (
@@ -230,7 +266,8 @@ class PiService:
     def __init__(self, stop_event: threading.Event, report: ShutdownReport, *,
                  token: str, bench: bool = False, shutdown_log: Path = DEFAULT_LOG,
                  extra_components: tuple[Component, ...] = (),
-                 pose_thresholds: PoseThresholds | None = None):
+                 pose_thresholds: PoseThresholds | None = None,
+                 follower_config: FollowerConfig | None = None):
         self.stop_event = stop_event
         self.report = report
         self.token = token
@@ -240,9 +277,11 @@ class PiService:
         self._started = False
         self._uart_component = UartComponent()
         self._pose_component = PoseComponent(pose_thresholds)
+        self._mission_component = MissionComponent(follower_config or load_follower_config())
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
-                                             self._pose_component, self._http_component]
+                                             self._pose_component, self._mission_component,
+                                             self._http_component]
         if bench:
             self._components.append(BenchComponent())
         self._components.extend(extra_components)
@@ -287,6 +326,10 @@ class PiService:
     @property
     def pose(self) -> PoseComponent:
         return self._pose_component
+
+    @property
+    def mission(self) -> MissionComponent:
+        return self._mission_component
 
     def start(self) -> None:
         if self._started or self._stopped:
