@@ -5,7 +5,12 @@
 
 /* MPU6050 on I2C1 (PB8 SCL, PB9 SDA), gz only. Mount it flat with +Z up: a
  * positive gz then means the robot turns left (counter-clockwise from above).
- * If it is mounted differently, change MPU6050_GZ_SIGN, not the logic. */
+ * If it is mounted differently, change MPU6050_GZ_SIGN, not the logic.
+ *
+ * Current mounting: the pin header faces the front of the robot and the yellow
+ * capacitor faces the rear. That turns the board 180 degrees about Z, so the
+ * board's +X points to the rear and +Y to the right. This does not change gz,
+ * but ax/ay would need both signs flipped: a_forward = -ax, a_left = -ay. */
 #define MPU6050_GZ_SIGN (1.0F)
 
 typedef enum

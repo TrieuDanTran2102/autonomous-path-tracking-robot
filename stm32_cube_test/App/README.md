@@ -88,7 +88,7 @@ UART console để thử motor đã hoạt động; PID tốc độ, giao thức
 
 ## Gyro MPU6050 (gz)
 
-MPU6050 (module GY-521) nối I2C1: PB8 = SCL, PB9 = SDA, VCC 3,3 V, GND chung, AD0 nối GND (địa chỉ 0x68), chân INT để trống. Đặt module nằm phẳng, trục Z hướng lên: gz dương khi xe quay trái. Nếu lắp khác, đổi `MPU6050_GZ_SIGN` trong `mpu6050.h`, không sửa logic. Quyết định kiến trúc: [ADR 0005](../../docs/adr/0005-imu-on-stm32-gz-over-uart3-ekf-on-pi.md).
+MPU6050 (module GY-521) nối I2C1: PB8 = SCL, PB9 = SDA, VCC 3,3 V, GND chung, AD0 nối GND (địa chỉ 0x68), chân INT để trống. Đặt module nằm phẳng, trục Z hướng lên: gz dương khi xe quay trái. Chiều lắp hiện tại: hàng chân pin về đầu xe, tụ vàng về đuôi xe (module xoay 180° quanh Z; gz không đổi, nhưng `ax/ay` nếu dùng sau này phải đảo dấu cả hai). Nếu lắp khác, đổi `MPU6050_GZ_SIGN` trong `mpu6050.h`, không sửa logic. Quyết định kiến trúc: [ADR 0005](../../docs/adr/0005-imu-on-stm32-gz-over-uart3-ekf-on-pi.md).
 
 `mpu6050_update()` chạy trong `app_step()` và đọc gz ở 50 Hz (±500 dps, DLPF 21 Hz, đơn vị mrad/s). **Sau mỗi lần cấp nguồn hoặc reset, để xe đứng yên và motor tắt khoảng 2 giây**: firmware lấy trung bình 100 mẫu làm **Bias gyro**. Quay xe, hoặc bật motor trong lúc đó, làm việc đo bắt đầu lại. Chưa đo xong thì chưa có gz (trạng thái 1); đo xong là trạng thái 2 và bật motor sau đó không làm mất dữ liệu.
 
