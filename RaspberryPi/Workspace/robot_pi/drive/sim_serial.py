@@ -15,7 +15,7 @@ from robot_pi.uart.uart_frame import (
     MAX_SPEED_KP_X10000, MOTOR_COMMANDS, WHEELS, Command, PacketParser, Status, encode,
 )
 
-CONSOLE_DUTY = 84
+CONSOLE_DUTY = 90
 RAMP_UP_PER_S = 200.0
 TELEMETRY_PERIOD_S = 0.2
 MM_S_PER_PERCENT = 5.0

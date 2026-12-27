@@ -2,7 +2,7 @@
 
 Firmware nhận `route box <turn_ms>` qua USART1 (CH340, 921600 baud, 8N1). STM32 tự chạy lặp: đi thẳng 10 giây, dừng 0,5 giây, quay phải tại chỗ trong `turn_ms`, dừng 0,5 giây; lặp bốn cạnh rồi bắt đầu vòng mới. Script đóng COM sau khi nhận xác nhận. STM32 tiếp tục chạy nếu nguồn STM32 và driver còn ổn định khi tháo CH340. Góc quay được tính theo thời gian, **chưa có phản hồi góc**, nên cần chỉnh `turn_ms` trên mặt sàn thực để đạt khoảng 90°.
 
-Khi quay phải, demo đặt PWM đích 90% cho cả bốn bánh. Khi đi thẳng, xe dùng duty của từng bánh (mặc định 84%). Cả hai pha đều áp dụng ramp và giới hạn PWM chung `limit`.
+Khi quay phải, demo đặt PWM đích 90% cho cả bốn bánh. Khi đi thẳng, xe dùng duty của từng bánh (mặc định 90%). Cả hai pha đều áp dụng ramp và giới hạn PWM chung `limit`.
 
 Từ thư mục `stm32_cube_test`:
 

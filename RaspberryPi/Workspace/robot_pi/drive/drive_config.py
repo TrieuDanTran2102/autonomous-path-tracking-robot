@@ -16,7 +16,7 @@ ACTIONS = {
     "rotate-left": Command.ROTATE_LEFT,
     "rotate-right": Command.ROTATE_RIGHT,
 }
-DEFAULT_PWM = {"forward": 84, "reverse": 84, "rotate-left": 90, "rotate-right": 90}
+DEFAULT_PWM = {"forward": 90, "reverse": 90, "rotate-left": 90, "rotate-right": 90}
 # Must match MOTOR_CONSOLE_TURN_INNER_SCALE in the firmware.
 TURN_INNER_SCALE = 0.80
 _LEFT, _RIGHT = ("FL", "RL"), ("FR", "RR")

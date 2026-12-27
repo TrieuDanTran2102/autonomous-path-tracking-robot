@@ -289,8 +289,8 @@ int main(void)
     for (int side = 0; side < 4; ++side)
     {
         advance_route(500U);
-        assert(htim1.compare[TIM_CHANNEL_1] == 840U);
-        assert(htim1.compare[TIM_CHANNEL_3] == 840U);
+        assert(htim1.compare[TIM_CHANNEL_1] == 900U);
+        assert(htim1.compare[TIM_CHANNEL_3] == 900U);
         advance_route(9500U);
         assert(sleep_pin == GPIO_PIN_SET);
         assert(motor_control_is_idle());
@@ -334,7 +334,7 @@ int main(void)
     }
     assert(motor_control_get_test_pwm_limit() == 1.0F);
     advance_route(500U);
-    assert(htim1.compare[TIM_CHANNEL_2] == 840U);
+    assert(htim1.compare[TIM_CHANNEL_2] == 900U);
     send("stop");
     assert(sleep_pin == GPIO_PIN_RESET);
     send("route status");

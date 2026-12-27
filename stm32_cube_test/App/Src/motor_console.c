@@ -28,11 +28,11 @@
 #define SQUARE_ROUTE_MAX_TURN_MS     5000U
 #define SQUARE_ROUTE_TURN_DUTY       0.90F
 
-/* User-measured starting duty for the four-wheel timed route. */
-#define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.84F
-#define MOTOR_CONSOLE_DUTY_FRONT_RIGHT  0.84F
-#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.84F
-#define MOTOR_CONSOLE_DUTY_REAR_RIGHT   0.84F
+/* User-chosen default duty, same as DEFAULT_PWM on the Pi (drive_config.py). */
+#define MOTOR_CONSOLE_DUTY_FRONT_LEFT   0.90F
+#define MOTOR_CONSOLE_DUTY_FRONT_RIGHT  0.90F
+#define MOTOR_CONSOLE_DUTY_REAR_LEFT    0.90F
+#define MOTOR_CONSOLE_DUTY_REAR_RIGHT   0.90F
 
 typedef enum
 {

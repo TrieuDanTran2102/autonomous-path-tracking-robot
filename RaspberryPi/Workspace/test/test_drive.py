@@ -77,7 +77,7 @@ class DriveRunTest(DriveCase):
                 self.manager.start(action, 1.1)
                 result = self.finish()
                 self.assertEqual(result["outcome"], "complete", result)
-                percent = 84 if action in ("forward", "reverse") else 90
+                percent = 90
                 target = {w: s * percent for w, s in zip(WHEELS, SIGNS[action])}
                 self.assertEqual(result["target_pwm"], target)
                 self.assertEqual(result["applied_pwm"], target)
@@ -158,7 +158,7 @@ class DriveRunTest(DriveCase):
     def test_changed_config_applies_to_the_next_run(self):
         self.config.update("forward", {"FL": 96, "RR": 100})
         self.manager.start("forward", 1.1)
-        self.assertEqual(self.finish()["applied_pwm"], {"FL": 96, "FR": 84, "RL": 84, "RR": 100})
+        self.assertEqual(self.finish()["applied_pwm"], {"FL": 96, "FR": 90, "RL": 90, "RR": 100})
 
 
 class LimitedTest(DriveCase):

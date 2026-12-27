@@ -343,7 +343,7 @@ class MotorWebTest(unittest.TestCase):
                                       token=False)[0], 403)
         pwm = self.request("GET", "/state")[1]["drive_pwm"]
         self.assertEqual(pwm["rotate-right"], duty)
-        self.assertEqual(pwm["forward"], {"FL": 80, "FR": 84, "RL": 84, "RR": 84})
+        self.assertEqual(pwm["forward"], {"FL": 80, "FR": 90, "RL": 90, "RR": 90})
         self.assertEqual(self.commands(), [])   # saving never touches the motors
 
         self.assertEqual(self.request("POST", "/run", {"command": "ROTATE_RIGHT", "hold": 1})[0], 202)

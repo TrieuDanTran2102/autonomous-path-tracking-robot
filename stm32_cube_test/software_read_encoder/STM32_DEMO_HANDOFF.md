@@ -13,7 +13,7 @@
 | --- | --- |
 | Bánh trước trái (FL), trước phải (FR) | Motor TT, không có encoder |
 | Bánh sau trái (RL), sau phải (RR) | Motor TT có encoder A/B |
-| Đi thẳng | PWM đích mặc định **84%** mỗi bánh, chạy **10 giây** mỗi cạnh |
+| Đi thẳng | PWM đích mặc định **90%** mỗi bánh, chạy **10 giây** mỗi cạnh |
 | Dừng ở góc | Phanh **0,5 giây trước** và **0,5 giây sau** khi xoay |
 | Quay phải tại chỗ | PWM đích **90%** mỗi bánh, bên trái tiến và bên phải lùi |
 | Thời gian quay | `--turn-ms 2000` là giá trị đã dùng để thử. Script mặc định `1000`, hỗ trợ `100–5000 ms` |
@@ -62,7 +62,7 @@ Pi dùng `/dev/serial0` với **115200 baud, 8N1**. USART3 dùng khung nhị ph�
 
 1. Kiểm tra UART Pi trên bàn thử. Dùng luồng `STOP → SYNC → START` của giao thức và kiểm tra ACK. `SYNC` dùng lại tag của `STOP` đã được xác nhận. Duy trì heartbeat khoảng **100 ms**. Watchdog STM32 có ngưỡng **400 ms** khi link đã hoạt động.
 2. Thử từng thao tác qua Pi trước khi ghép lộ trình. Firmware có `FORWARD` (`0x50`), `BRAKE` (`0x62`), `ROTATE_LEFT` (`0x54`) và `ROTATE_RIGHT` (`0x55`). Dùng `BRAKE` cho các khoảng dừng ở góc và `STOP` (`0x02`) để kết thúc hoặc ngắt khẩn cấp. Dùng module lệnh hiện có để nhận ACK và giữ đúng sequence.
-3. Mã đã có cách đặt **84% khi tiến/lùi và 90% khi xoay** từ Pi qua `SET_WHEEL_DUTY` (`0x74`), **chưa thử trên xe**. Cần nạp firmware mới trước khi dùng. Cách chạy và file CSV: [DRIVE.md](../../RaspberryPi/Workspace/docs/DRIVE.md).
+3. Mã đã có cách đặt **duty 90% cho cả tiến, lùi và xoay** từ Pi qua `SET_WHEEL_DUTY` (`0x74`), **chưa thử trên xe**. Cần nạp firmware mới trước khi dùng. Cách chạy và file CSV: [DRIVE.md](../../RaspberryPi/Workspace/docs/DRIVE.md).
 4. Ghép chuỗi `FORWARD 10 s → BRAKE 0,5 s → ROTATE_RIGHT theo thời gian đã chỉnh → BRAKE 0,5 s`, lặp bốn cạnh. Ghi ACK, thời gian quay và góc thực tế từng góc trước khi chạy lặp liên tục.
 
 [Giao thức UART và bàn thử STM32](../App/README.md) · [Module gửi lệnh Pi](../../RaspberryPi/Workspace/robot_pi/uart/uart_commands.py)

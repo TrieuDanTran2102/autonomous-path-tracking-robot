@@ -24,7 +24,7 @@ Nếu `main.py` đang chạy, nó giữ `/dev/serial0` nên script gửi yêu c�
 
 ## PWM đã lưu
 
-Mặc định tiến/lùi 84%, xoay 90% cho cả bốn bánh. File `~/.config/robot-pi/drive.json` được tạo ở lần chạy đầu và đọc lại trước mỗi lượt.
+Mặc định 90% cho cả bốn bánh, khi tiến, lùi và xoay. File `~/.config/robot-pi/drive.json` được tạo ở lần chạy đầu và đọc lại trước mỗi lượt.
 
 ```bash
 python3 RaspberryPi/Workspace/drive.py show-pwm
