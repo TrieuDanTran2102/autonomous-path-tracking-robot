@@ -67,8 +67,11 @@ void app_init(void)
         Error_Handler();
     }
 
-    /* With the calibrated forward direction, TIM4 counts decrease on REAR_RIGHT. */
-    encoder_set_inverted(MOTOR_REAR_RIGHT, 1);
+    /* The encoder sign must match the motor command: the P speed loop runs away otherwise.
+     * Bench 2026-12-27: a forward command read negative on both rear wheels, so TIM2
+     * (REAR_LEFT) is now the inverted one. Recheck this after any motor or encoder rewiring. */
+    encoder_set_inverted(MOTOR_REAR_LEFT, 1);
+    encoder_set_inverted(MOTOR_REAR_RIGHT, 0);
 
     /* The P speed loop remains disarmed until an explicit UART/GUI command. */
     speed_controller_pair_init(&speed_controllers);
