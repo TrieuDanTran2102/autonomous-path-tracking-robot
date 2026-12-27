@@ -83,7 +83,10 @@ class Status(IntEnum):
     # Payload is int16 wheel tangential speed in mm/s (not RPM).
     TELEMETRY_REAR_LEFT_SPEED_MMPS = 0x40
     TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41
-    # 0x42 and 0x43 belong to the IMU telemetry on final_26_12.
+    # Payload is int16 yaw rate gz in mrad/s (+ = left), own seq 1..255; sent only while ready.
+    TELEMETRY_IMU_GZ_MRAD_S = 0x42
+    # Payload is the IMU state: 0 absent, 1 calibrating, 2 ready.
+    TELEMETRY_IMU_STATE = 0x43
     TELEMETRY_LEFT_PWM = 0x44
     TELEMETRY_RIGHT_PWM = 0x45
 

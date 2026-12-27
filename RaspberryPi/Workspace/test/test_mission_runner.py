@@ -19,16 +19,20 @@ from pathlib import Path
 
 from robot_pi.api.http_server import PiHttpServer
 from robot_pi.app.pi_service import robot_command
+from robot_pi.ekf.ekf_config import EkfConfig
+from robot_pi.ekf.ekf_runner import EkfRunner
 from robot_pi.follower.follower_config import FollowerConfig
 from robot_pi.follower.mission_runner import DONE, STOPPED, MissionRunner
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.uart.uart_frame import Command
+from robot_pi.uart.uart_imu import ImuSample
 
 SPEED_PER_PERCENT = 0.004     # m/s per percent (assumed): 10 % -> 4 cm/s
 TRACK_M = 0.16
 MOTOR_TAU_S = 0.15
 POSE_PERIOD_S = 1 / 30
 PHYSICS_DT = 0.005
+CAMERA = FollowerConfig(pose_source="camera")
 
 
 class FakeStm32:
@@ -168,7 +172,7 @@ class World:
 def run_mission(points, world=None, config=None):
     world = world or World()
     stm32 = FakeStm32(world)
-    runner = MissionRunner(stm32, world.intake, config or FollowerConfig(enabled=True),
+    runner = MissionRunner(stm32, world.intake, config or CAMERA,
                            clock=lambda: world.now, sleep=world.sleep)
     runner.set_mission({"waypoints": [{"x_m": x, "y_m": y} for x, y in points]}, "f" * 64)
     started = runner.start()
@@ -277,7 +281,7 @@ class StopTest(unittest.TestCase):
 
 class StartRulesTest(unittest.TestCase):
     def runner(self, config=None, *, mission=True, world=None):
-        config = config or FollowerConfig(enabled=True)
+        config = config or CAMERA
         world = world or World()
         stm32 = FakeStm32(world)
         runner = MissionRunner(stm32, world.intake, config, clock=lambda: world.now,
@@ -303,7 +307,7 @@ class StartRulesTest(unittest.TestCase):
         stm32.heartbeat_ok = False
         self.assertEqual(runner.start(), "motor_link_offline")
         self.assertEqual(stm32.log, [])
-        self.assertEqual(MissionRunner(None, World().intake, FollowerConfig(enabled=True)).start(),
+        self.assertEqual(MissionRunner(None, World().intake, CAMERA).start(),
                          "uart_unavailable")
 
     def test_second_start_while_running_is_refused_and_no_auto_restart(self):
@@ -343,7 +347,7 @@ class StartRulesTest(unittest.TestCase):
 class HttpTest(unittest.TestCase):
     def test_mission_upload_feeds_the_runner_and_status_is_served(self):
         world = World()
-        runner = MissionRunner(FakeStm32(world), world.intake, FollowerConfig(enabled=True))
+        runner = MissionRunner(FakeStm32(world), world.intake, CAMERA)
         server = PiHttpServer(("127.0.0.1", 0), "secret", mission_status=runner.status,
                               on_mission_accepted=runner.set_mission)
 
@@ -379,7 +383,7 @@ class RunLogTest(unittest.TestCase):
     def run_logged(self, directory, points=((0.6, 0.0), (0.6, 0.4))):
         world = World()
         stm32 = FakeStm32(world)
-        runner = MissionRunner(stm32, world.intake, FollowerConfig(enabled=True),
+        runner = MissionRunner(stm32, world.intake, CAMERA,
                                clock=lambda: world.now, sleep=world.sleep, log_dir=directory)
         runner.set_mission({"waypoints": [{"x_m": x, "y_m": y} for x, y in points]}, "c" * 64)
         self.assertEqual(runner.start(), {"mission_state": "STARTING"})
@@ -408,7 +412,7 @@ class RunLogTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             world = World()
             stm32 = FakeStm32(world)
-            runner = MissionRunner(stm32, world.intake, FollowerConfig(enabled=True),
+            runner = MissionRunner(stm32, world.intake, CAMERA,
                                    clock=lambda: world.now, sleep=world.sleep,
                                    log_dir=Path(tmp))
             runner.set_mission({"waypoints": [{"x_m": 1.5, "y_m": 0.0}]}, "d" * 64)
@@ -429,6 +433,148 @@ class RunLogTest(unittest.TestCase):
 
     def test_no_folder_no_log(self):
         self.assertIsNone(self.run_logged(None)["log_file"])
+
+
+class EkfWorld(World):
+    """World plus gyro (50 Hz), wheel speeds (5 Hz), a late camera and the real EkfRunner."""
+
+    DELAY_S = 0.17
+
+    def __init__(self, *args, **kwargs):
+        self.pending = []                # (arrival time, pose) still on the way from the PC
+        self.imu, self.imu_id, self.next_imu_at = [], 0, 0.0
+        self.wheel, self.next_wheel_at, self.next_step_at = None, 0.0, 0.0
+        self.gyro_on = self.wheels_on = self.camera_on = self.ekf_on = True
+        super().__init__(*args, **kwargs)
+        self.ekf = EkfRunner(self.intake.samples_since,
+                             lambda last: [s for s in self.imu if s.sample_id > last],
+                             lambda: self.wheel and {**self.wheel, "age_ms": 0},
+                             config=EkfConfig(), clock=lambda: self.now)
+        self.sleep(1.0)                  # the car stands still while the filter settles
+
+    def post_pose(self):
+        if not self.camera_on:
+            return
+        self.pending.append((self.now + self.DELAY_S, self.x, self.y, self.heading))
+        while self.pending and self.pending[0][0] <= self.now:
+            _, *pose = self.pending.pop(0)
+            current = self.x, self.y, self.heading
+            self.x, self.y, self.heading = pose
+            super().post_pose()
+            self.x, self.y, self.heading = current
+
+    def sleep(self, seconds):
+        end = self.now + max(seconds, 1e-4)
+        while self.now < end - 1e-9:
+            before = self.heading, self.x, self.y, self.now
+            super().sleep(min(PHYSICS_DT, end - self.now))
+            dt = self.now - before[3]
+            if self.gyro_on and self.now >= self.next_imu_at:
+                self.next_imu_at = self.now + 0.02
+                self.imu_id += 1
+                self.imu = [*self.imu[-50:], ImuSample(self.imu_id, self.now,
+                                                       (self.heading - before[0]) / dt)]
+            if self.wheels_on and self.now >= self.next_wheel_at:
+                self.next_wheel_at = self.now + 0.2
+                sides = [self.actual[0] * SPEED_PER_PERCENT * self.left_gain,
+                         self.actual[1] * SPEED_PER_PERCENT * self.right_gain]
+                self.wheel = {"sample_id": (self.wheel or {"sample_id": 0})["sample_id"] + 1,
+                              "wheel_speed_mps": {"RL": sides[0], "RR": sides[1]}}
+            if self.ekf_on and self.now >= self.next_step_at:
+                self.next_step_at = self.now + 0.02
+                self.ekf.step()
+
+
+class EkfPoseTest(unittest.TestCase):
+    """pose_source="ekf": steer by the filter and drive through short camera gaps."""
+
+    def start(self, points, world=None, log_dir=None):
+        world = world or EkfWorld()
+        stm32 = FakeStm32(world)
+        runner = MissionRunner(stm32, world.intake, FollowerConfig(), clock=lambda: world.now,
+                               sleep=world.sleep, log_dir=log_dir, estimate=world.ekf.estimate)
+        runner.set_mission({"waypoints": [{"x_m": x, "y_m": y} for x, y in points]}, "e" * 64)
+        return world, stm32, runner
+
+    @staticmethod
+    def camera_gap(world, start, length):
+        world.at(start, lambda: setattr(world, "camera_on", False))
+        world.at(start + length, lambda: setattr(world, "camera_on", True))
+
+    def test_the_ekf_is_the_default_source(self):
+        self.assertEqual(FollowerConfig().pose_source, "ekf")
+
+    def test_square_with_a_late_camera(self):
+        world, stm32, runner = self.start([(0.5, 0.0), (0.5, 0.5), (0.0, 0.5), (0.0, 0.0)])
+        self.assertEqual(runner.start(), {"mission_state": "STARTING"})
+        status = finish(self, runner)
+        self.assertEqual((status["state"], status["pose_source"]), (DONE, "ekf"), status)
+        self.assertLessEqual(math.hypot(world.x, world.y), 0.15)
+        self.assertEqual(stm32.names()[-1], "STOP")
+
+    def test_short_camera_gaps_do_not_stop_the_mission(self):
+        world, _, runner = self.start([(0.8, 0.0), (0.8, 0.5)])
+        for start in (3.0, 5.5, 8.0):
+            self.camera_gap(world, start, 0.6)
+        runner.start()
+        status = finish(self, runner)
+        self.assertEqual(status["state"], DONE, status)
+        self.assertLessEqual(math.hypot(world.x - 0.8, world.y - 0.5), 0.15)
+
+    def stop_after(self, change, reason, within, at=3.0):
+        world, stm32, runner = self.start([(1.5, 0.0)])
+        world.at(at, lambda: change(world))
+        runner.start()
+        status = finish(self, runner)
+        self.assertEqual((status["state"], status["reason"]), (STOPPED, reason), status)
+        stop_time = [t for t, name, _ in stm32.log if name == "STOP"][-1]
+        self.assertLessEqual(stop_time - at, within)
+
+    def test_a_long_camera_gap_stops_within_the_ekf_limit(self):
+        self.stop_after(lambda w: setattr(w, "camera_on", False), "pose_unusable", 1.15)
+
+    def test_without_gyro_or_wheels_a_gap_stops_at_the_camera_timeout(self):
+        for source in ("gyro_on", "wheels_on"):
+            with self.subTest(missing=source):
+                world, stm32, runner = self.start([(1.5, 0.0)])
+                world.at(2.0, lambda w=world, s=source: setattr(w, s, False))
+                world.at(3.5, lambda w=world: setattr(w, "camera_on", False))
+                runner.start()
+                status = finish(self, runner)
+                self.assertEqual((status["state"], status["reason"]), (STOPPED, "pose_unusable"))
+                stop_time = [t for t, name, _ in stm32.log if name == "STOP"][-1]
+                self.assertTrue(0 < stop_time - 3.5 <= 0.5, stop_time)
+
+    def test_a_frozen_filter_stops_the_vehicle(self):
+        self.stop_after(lambda w: setattr(w, "ekf_on", False), "ekf_stalled", 0.5)
+
+    def test_the_end_of_the_camera_session_stops_at_once(self):
+        def end(world):
+            world.camera_on = False
+            world.intake.end({"schema_version": 1, "camera_session_id": world.session})
+        self.stop_after(end, "pose_unusable", 0.25)
+
+    def test_start_is_refused_without_a_usable_filter(self):
+        world = EkfWorld()
+        stm32 = FakeStm32(world)
+        runner = MissionRunner(stm32, world.intake, FollowerConfig(), clock=lambda: world.now)
+        runner.set_mission({"waypoints": [{"x_m": 0.5, "y_m": 0.0}]}, "a" * 64)
+        self.assertEqual(runner.start(), "ekf_unavailable")
+        runner = MissionRunner(stm32, world.intake, FollowerConfig(), clock=lambda: world.now,
+                               estimate=lambda: None)
+        runner.set_mission({"waypoints": [{"x_m": 0.5, "y_m": 0.0}]}, "a" * 64)
+        self.assertEqual(runner.start(), "pose_unusable")
+        self.assertEqual(stm32.log, [])
+
+    def test_the_log_keeps_the_raw_camera_pose_beside_the_estimate(self):
+        from robot_pi.diagnostics.plot_mission_run import load_run
+        with tempfile.TemporaryDirectory() as tmp:
+            world, _, runner = self.start([(0.5, 0.0)], log_dir=Path(tmp))
+            runner.start()
+            status = finish(self, runner)
+            _, rows, _ = load_run(Path(status["log_file"]))
+        self.assertTrue(all(row["gyro_ok"] == row["wheel_ok"] == "1" for row in rows))
+        self.assertTrue(any(row["camera_x_m"] != row["x_m"] for row in rows))
 
 
 if __name__ == "__main__":

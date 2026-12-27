@@ -20,6 +20,7 @@ POSE_END_ROUTE = "/v1/pose/end"
 MISSION_STATUS_ROUTE = "/v1/mission/status"
 DRIVE_ROUTE = "/v1/drive"
 LOOPBACK = frozenset(("127.0.0.1", "::1"))
+POSE_ESTIMATE_ROUTE = "/v1/pose/estimate"
 
 
 class _NonFiniteConstant(ValueError):
@@ -92,6 +93,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.mission_status is None:
                 return self._send(503, {"error": "mission_runner_unavailable"})
             self._send(200, self.server.mission_status(), no_store=True)
+        elif self.path == POSE_ESTIMATE_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            estimate = self.server.read_pose_estimate()
+            if estimate is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send(200, estimate, no_store=True)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -106,6 +116,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "unauthorized"})
             if (drive := self._local_drive()) is not None:
                 self._send(200, drive.status(), no_store=True)
+        elif self.path == "/v1/telemetry/imu":
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            sample = self.server.read_imu_telemetry()
+            if sample is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send(200, sample, no_store=True)
         elif self.path.startswith(COMMAND_RESULT_PREFIX):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -259,17 +278,20 @@ def heartbeat_online(age_ms):
 class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
-                 read_command_result=None, simulated=False,
-                 pose_intake=None, mission_status=None, on_mission_accepted=None, drive=None):
+                 read_imu_telemetry=lambda: None, read_command_result=None, simulated=False,
+                 pose_intake=None, read_pose_estimate=lambda: None,
+                 mission_status=None, on_mission_accepted=None, drive=None):
         self.token = token
         self.mission_status = mission_status
         self.on_mission_accepted = on_mission_accepted
         self.pose_intake = pose_intake
         self.drive = drive
+        self.read_pose_estimate = read_pose_estimate
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
         self.command_backend = command_backend
         self.read_motor_telemetry = read_motor_telemetry
+        self.read_imu_telemetry = read_imu_telemetry
         self.read_command_result = read_command_result
         self.simulated = simulated
         super().__init__(address, Handler)

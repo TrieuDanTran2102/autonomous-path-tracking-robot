@@ -1,5 +1,10 @@
 """Run the accepted mission: pose -> PathFollower -> UART 0x70, and stop on any doubt.
 
+The pose is the EKF estimate (`pose_source="ekf"`) or the raw camera pose (`"camera"`). With
+the EKF the vehicle keeps driving through a short camera gap, but only while both the gyro and
+the wheel speeds are fresh; the EKF itself stops being usable PI_EKF_POSE_MAX_AGE_MS after the
+last camera pose. Without them the camera's own timeout applies, as in camera mode.
+
 One mission at a time, started only by START. Every UART request of the runner is
 queued under `_lock` after checking `_aborted`, and `abort()` sets `_aborted` under the
 same lock, so once an operator STOP is accepted the runner cannot queue another motion
@@ -27,6 +32,7 @@ IDLE, STARTING, RUNNING, DONE, STOPPED = "IDLE", "STARTING", "RUNNING", "DONE", 
 TERMINAL = ("executed", "failed", "unconfirmed")
 POLL_S = 0.005
 STOP_WAIT_S = COMMAND_TIMEOUT_S + 0.25
+MAX_ESTIMATE_AGE_MS = 200     # the EKF runs at 50 Hz; older means its thread has stalled
 
 
 class _Aborted(Exception):
@@ -41,9 +47,11 @@ class MissionRunner:
     def __init__(self, uart, pose_intake, config: FollowerConfig, *,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
-                 log_dir: Path | None = None) -> None:
+                 log_dir: Path | None = None,
+                 estimate: Callable[[], object | None] | None = None) -> None:
         self._uart = uart
         self._pose = pose_intake
+        self._estimate = estimate        # EkfRunner.estimate; needed when pose_source is "ekf"
         self.config = config
         self._clock = clock
         self._sleep = sleep
@@ -83,13 +91,21 @@ class MissionRunner:
             if not heartbeat_online(self._uart.heartbeat_ack_age_ms()):
                 return "motor_link_offline"
             snapshot = self._pose.snapshot()
-            if not snapshot["usable"]:
+            if not snapshot["usable"]:      # START always needs a fresh camera pose
                 return "pose_unusable"
+            if self.config.pose_source == "ekf":
+                if self._estimate is None:
+                    return "ekf_unavailable"
+                try:
+                    self._current_pose(snapshot)
+                except _Fault as exc:
+                    return str(exc)
             digest, points = self._mission
             self._aborted = False
             self._status = self._fresh_status(STARTING)
             self._status.update(mission_sha256=digest, waypoint_count=len(points),
-                                started_at_ms=int(time.time() * 1000))
+                                started_at_ms=int(time.time() * 1000),
+                                pose_source=self.config.pose_source)
             epoch = snapshot["camera_session_epoch"]
             self._thread = threading.Thread(target=self._session, args=(points, epoch),
                                             name="Mission runner", daemon=True)
@@ -128,7 +144,8 @@ class MissionRunner:
         return {"state": state, "reason": None, "mission_sha256": None, "waypoint_count": 0,
                 "waypoint_index": 0, "mode": None, "distance_m": None,
                 "heading_error_deg": None, "last_command": None, "stop_confirmed": None,
-                "started_at_ms": None, "log_file": None}
+                "started_at_ms": None, "log_file": None, "pose_source": None,
+                "camera_age_ms": None}
 
     def _session(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
         try:
@@ -154,6 +171,31 @@ class MissionRunner:
         self._confirmed("SYNC", self._uart.request_bench_command, Command.SYNC)
         self._confirmed("START", self._uart.request_bench_command, Command.START)
 
+    def _current_pose(self, snapshot: dict) -> tuple[dict, dict]:
+        """The pose to steer by, plus what the CSV records about its sources."""
+        latest = snapshot["latest"]
+        camera = (latest or {}).get("pose")
+        info = {"camera_x_m": camera and camera["x_m"], "camera_y_m": camera and camera["y_m"],
+                "camera_heading_rad": camera and camera["heading_rad"],
+                "camera_age_ms": snapshot["pose_age_ms"], "gyro_ok": None, "wheel_ok": None}
+        if self.config.pose_source == "camera":
+            if not snapshot["usable"]:
+                raise _Fault("pose_unusable")
+            return camera, info
+        if snapshot["state"] != "ACTIVE":        # the PC ended the camera session
+            raise _Fault("pose_unusable")
+        estimate = self._estimate()
+        if estimate is None or not estimate.usable:
+            raise _Fault("pose_unusable")
+        if estimate.age_ms > MAX_ESTIMATE_AGE_MS:
+            raise _Fault("ekf_stalled")
+        if not snapshot["usable"] and not (estimate.gyro_ok and estimate.wheel_ok):
+            raise _Fault("pose_unusable")        # nothing trustworthy to bridge the gap with
+        info.update(camera_age_ms=estimate.camera_age_ms, gyro_ok=estimate.gyro_ok,
+                    wheel_ok=estimate.wheel_ok)
+        return {"x_m": estimate.x_m, "y_m": estimate.y_m,
+                "heading_rad": estimate.heading_rad}, info
+
     def _follow(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
         cfg = self.config
         follower = PathFollower(points, cfg, self._clock())
@@ -170,15 +212,13 @@ class MissionRunner:
             snapshot = self._pose.snapshot()
             if snapshot["camera_session_epoch"] != epoch:
                 raise _Fault("camera_session_changed")
-            if not snapshot["usable"]:
-                raise _Fault("pose_unusable")
+            pose, info = self._current_pose(snapshot)
             if not heartbeat_online(self._uart.heartbeat_ack_age_ms()):
                 raise _Fault("motor_link_lost")
-            pose = snapshot["latest"]["pose"]
             command = follower.step(pose["x_m"], pose["y_m"], pose["heading_rad"],
                                     self._clock())
-            self._record(command)
-            self._recorder.record(pose, snapshot["latest"].get("quality"), command)
+            self._record(command, info["camera_age_ms"])
+            self._recorder.record(pose, snapshot["latest"].get("quality"), command, info)
             if command.fault:
                 raise _Fault(command.fault)
             if command.done:
@@ -247,8 +287,9 @@ class MissionRunner:
         level = logging.INFO if state == DONE else logging.WARNING
         log.log(level, "Mission %s: %s (STOP confirmed=%s)", state, reason, confirmed)
 
-    def _record(self, command: WheelCommand) -> None:
+    def _record(self, command: WheelCommand, camera_age_ms: int | None) -> None:
         self._update(
+            camera_age_ms=camera_age_ms,
             waypoint_index=command.waypoint_index, mode=command.mode,
             distance_m=None if command.distance_m is None else round(command.distance_m, 3),
             heading_error_deg=(None if command.heading_error_rad is None

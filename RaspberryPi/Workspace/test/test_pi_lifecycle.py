@@ -434,8 +434,8 @@ class ShutdownTest(unittest.TestCase):
                                                shutdown_log=path,
                                                extra_components=(ModelWorker(),))
                 self.assertEqual([part.name for part in service._components],
-                                 ["led", "uart_task", "pose_intake", "mission_runner", "drive",
-                                  "model", "http_task"])
+                                 ["led", "uart_task", "pose_intake", "ekf", "mission_runner",
+                                  "drive", "model", "http_task"])
                 service.start()
                 with self.assertRaisesRegex(RuntimeError, "model failed: stalled"):
                     service.wait()

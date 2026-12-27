@@ -25,6 +25,9 @@ TESTS = {
                        "App/Src/rear_speed_watchdog.c", "Test/motor_cmd_duty_test.c"],
     "rear_speed_watchdog": ["-I", "App/Inc", "App/Src/rear_speed_watchdog.c",
                             "Test/rear_speed_watchdog_test.c"],
+    "mpu6050": ["-I", "Test/mocks", "-I", "App/Inc", "App/Src/mpu6050.c", "Test/mpu6050_test.c"],
+    "imu_telemetry": ["-I", "Test/mocks", "-I", "App/Inc", "App/Src/imu_telemetry.c",
+                      "Test/imu_telemetry_test.c"],
 }
 
 

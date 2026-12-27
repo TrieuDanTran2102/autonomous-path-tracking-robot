@@ -45,7 +45,12 @@ typedef enum {
     /* Payload: int16 wheel tangential speed, mm/s (signed). Same seq = one sample. */
     TELEMETRY_REAR_LEFT_SPEED_MMPS  = 0x40,
     TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41,
-    /* 0x42, 0x43 belong to the IMU telemetry on final_26_12. */
+    /* Payload: int16 yaw rate gz, mrad/s (+ = turning left). Own seq 1..255, 0 is
+     * reserved. Sent only while the IMU is ready. */
+    TELEMETRY_IMU_GZ_MRAD_S         = 0x42,
+    /* Payload: 0 absent, 1 calibrating, 2 ready. Sent on change and every 1 s. */
+    TELEMETRY_IMU_STATE             = 0x43,
+
     /* Signed PWM percent now written to the driver: front low byte, rear high. */
     TELEMETRY_LEFT_PWM              = 0x44,
     TELEMETRY_RIGHT_PWM             = 0x45,
@@ -79,6 +84,9 @@ int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
 void status_post_motor_sample(int16_t left_mm_s, int16_t right_mm_s,
                               uint16_t left_pwm, uint16_t right_pwm, uint8_t sample_seq);
+/* Latest value wins: a newer gz sample or state replaces one not yet sent. */
+void status_post_imu_gz(int16_t gz_mrad_s, uint8_t sample_seq);
+void status_post_imu_state(uint8_t state);
 
 void taskStatus_handle(void *argument);
 

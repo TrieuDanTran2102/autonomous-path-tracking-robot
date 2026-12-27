@@ -6,6 +6,7 @@
 #include "../App/Src/motor_cmd.c"
 #include "motor_console.h"
 #include "encoder.h"
+#include "mpu6050.h"
 #include "system_error.h"
 #include "stm32f4xx_hal.h"
 
@@ -38,6 +39,8 @@ link_state_t link_get_state(void) { return link; }
 uint32_t DWT_GetCycles(void) { return 0U; }
 uint32_t DWT_CyclesToUs(uint32_t c) { return c; }
 void app_step(void) {}
+void mpu6050_print_status(void) {}
+void mpu6050_set_stream(int enabled) { (void)enabled; }
 int32_t osKernelLock(void) { return 0; }
 int32_t osKernelRestoreLock(int32_t l) { return l; }
 uint32_t osKernelGetTickFreq(void) { return 1000U; }

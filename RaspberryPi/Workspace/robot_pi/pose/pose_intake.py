@@ -7,8 +7,8 @@ import math
 import re
 import threading
 import time
-from collections import OrderedDict
-from typing import Callable
+from collections import OrderedDict, deque
+from typing import Callable, NamedTuple
 
 from robot_pi.pose.pose_config import PoseThresholds
 
@@ -16,12 +16,25 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 MAX_REMEMBERED_SESSIONS = 64
+POSE_BUFFER_SIZE = 128   # about 4 s at 30 Hz; provisional, not measured
 STATUSES = frozenset((
     "VALID", "MARKER_MISSING", "OUTLIER_REJECTED", "POSE_LOST",
     "UNCALIBRATED", "INVALID_GEOMETRY", "CAMERA_OFFLINE",
 ))
 # The id later names a directory on the Pi, so only a safe alphabet is accepted.
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class PoseSample(NamedTuple):
+    """One accepted VALID pose, stamped on the Pi clock; the Bộ lọc vị trí reads these."""
+
+    sample_id: int           # grows by one per buffered sample and is never reused
+    received_at: float       # the injected monotonic clock when the Pi accepted it
+    camera_session_epoch: int
+    x_m: float
+    y_m: float
+    heading_rad: float
+    quality: float
 
 
 class PoseRejected(Exception):
@@ -142,6 +155,14 @@ class PoseIntake:
         self._received_at: float | None = None
         self._expiry_recorded = False
         self._closed = False
+        self._samples: deque[PoseSample] = deque(maxlen=POSE_BUFFER_SIZE)
+        self._next_sample_id = 1
+
+    def samples_since(self, sample_id: int) -> list[PoseSample]:
+        """VALID poses newer than `sample_id`, oldest first. The reader keeps its own last id;
+        a gap between ids means the buffer filled before the reader came back."""
+        with self._lock:
+            return [item for item in self._samples if item.sample_id > sample_id]
 
     def submit(self, payload: object) -> dict:
         try:
@@ -172,6 +193,11 @@ class PoseIntake:
             self._received_at = self._clock()
             if sample["status"] == "VALID":
                 self._last_valid_at = self._received_at
+                pose = sample["pose"]
+                self._samples.append(PoseSample(
+                    self._next_sample_id, self._received_at, self._epoch,
+                    pose["x_m"], pose["y_m"], pose["heading_rad"], sample["quality"]))
+                self._next_sample_id += 1
             self._notify("record_sample", {**self._latest,
                                            "capture_time_ms": sample["capture_time_ms"],
                                            "received_at_ms": self._wall_ms()})

@@ -133,6 +133,13 @@ class ConfigTest(unittest.TestCase):
     def test_follower_can_be_switched_off(self):
         self.assertFalse(load_follower_config({"PI_FOLLOWER_ENABLED": "0"}).enabled)
 
+    def test_the_pose_source_is_the_ekf_unless_the_camera_is_chosen(self):
+        self.assertEqual(load_follower_config({}).pose_source, "ekf")
+        config = load_follower_config({"PI_FOLLOWER_POSE_SOURCE": "camera"})
+        self.assertEqual(config.pose_source, "camera")
+        with self.assertRaises(ValueError):
+            load_follower_config({"PI_FOLLOWER_POSE_SOURCE": "gps"})
+
     def test_environment_values(self):
         config = load_follower_config({"PI_FOLLOWER_ENABLED": "1",
                                        "PI_FOLLOWER_DRIVE_PERCENT": "22",

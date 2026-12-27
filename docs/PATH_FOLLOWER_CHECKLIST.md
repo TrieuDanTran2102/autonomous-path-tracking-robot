@@ -8,15 +8,16 @@ Thuật toán, thông số và cách đọc log: [PATH_FOLLOWER.md](../Raspberry
 
 ## Việc của Triệu Dân
 
-**Phạm vi:** điều khiển xe qua STM32 (tiến, lùi, xoay trái, xoay phải, dừng) và hoàn thành path-tracking dùng camera. MPU6050 và EKF nằm ngoài phạm vi này.
+**Phạm vi:** điều khiển xe qua STM32 (tiến, lùi, xoay trái, xoay phải, dừng) và hoàn thành path-tracking. Pose lấy từ EKF (camera + gyro MPU6050 + tốc độ bánh); khi EKF có vấn đề thì chuyển về camera bằng `PI_FOLLOWER_POSE_SOURCE=camera`.
 
 Làm theo đúng thứ tự, bước trước đạt mới sang bước sau. Cách làm chi tiết nằm ở mục ghi trong ngoặc.
 
 **Bắt buộc**
 
-- [ ] **Chuẩn bị (mục 1).** Pi pull nhánh `feature/path-follower-drive` rồi khởi động lại chương trình; STM32 nạp firmware build từ cùng nhánh.
+- [ ] **Chuẩn bị (mục 1).** Pi pull nhánh `feature/path-follower-ekf` rồi khởi động lại chương trình; STM32 nạp firmware build từ cùng nhánh.
 - [ ] **Điều khiển xe trên giá (mục 1).** Tiến, lùi, xoay trái, xoay phải và STOP từ `motor_web` đều đúng chiều.
 - [ ] **Camera (mục 2).** Tọa độ và góc đúng chiều; che marker thì bánh dừng.
+- [ ] **EKF (mục 2b).** Gyro sẵn sàng, `v` và góc đúng dấu, EKF bám theo camera.
 - [ ] **Chọn Kp (mục 3).** Tìm Kp để xe xoay khỏe mà bánh không rung giật, rồi ghi số đó vào firmware.
 - [ ] **Điều khiển xe trên sàn (mục 3).** Tìm % nhỏ nhất để xe đi thẳng và để xe xoay được cả hai chiều, rồi đặt vào `main.env`.
 - [ ] **Path-tracking đoạn thẳng 0,5 m (mục 4).** Xe tới điểm và Pi báo `DONE`.
@@ -37,7 +38,7 @@ Làm theo đúng thứ tự, bước trước đạt mới sang bước sau. Cá
 
 ## 1. Chuẩn bị và kiểm tra motor trên giá
 
-- [ ] Chuẩn bị Pi và firmware STM32 từ cùng nhánh `feature/path-follower-drive`. Trên nhánh này `0x73` đặt Kp và `0x74` đặt duty từng bánh. Bản điều khiển tay cũ (chưa commit trên `final_26_12`) dùng `0x73` cho duty, nên không trộn Pi của nhánh này với firmware của bản đó.
+- [ ] Chuẩn bị Pi và firmware STM32 từ cùng nhánh `feature/path-follower-ekf`. Trên nhánh này `0x73` đặt Kp và `0x74` đặt duty từng bánh. Bản điều khiển tay cũ (chưa commit trên `final_26_12`) dùng `0x73` cho duty, nên không trộn Pi của nhánh này với firmware của bản đó.
 - [ ] Giữ lại bản firmware và script của lộ trình STM32 đã chạy được để có thể chạy lại khi cần.
 - [ ] **Đo pin** trước mỗi buổi thử: mỗi cục ≥ 3,7 V, hai cục lệch nhau ≤ 0,1 V (sạc đầy là 4,2 V/cục, khoảng 8,4 V tổng). Ghi điện áp vào nhật ký.
 - [ ] Kê cả bốn bánh khỏi mặt sàn trước khi thử điều tốc từ Pi.
@@ -60,9 +61,24 @@ Làm theo đúng thứ tự, bước trước đạt mới sang bước sau. Cá
 - [ ] Cố định camera, gắn marker ArUco trên xe và đánh dấu gốc `(0,0)`, hướng `+x`, hướng `+y` trên sân.
 - [ ] Đẩy xe bằng tay theo `+x`, rồi `+y`. Xác nhận tọa độ tương ứng trên Pi tăng và dùng đơn vị mét.
 - [ ] Xoay trái bằng tay. Xác nhận góc tăng theo quy ước ngược chiều kim đồng hồ và pose trên Pi là `usable` khi thấy marker.
-- [ ] Vẫn kê bánh, chạy thử mission rồi **che marker trong 4 giây đầu**. Xác nhận bánh dừng và trạng thái báo `pose_unusable`. Khi bánh kê lên, pose không đổi nên sau 4 giây Pi tự dừng với `no_progress`; đó là đúng, không phải lỗi.
+- [ ] Vẫn kê bánh, chạy thử mission rồi **che marker trong 4 giây đầu**. Xác nhận bánh dừng trong khoảng 1 giây và trạng thái báo `pose_unusable`. Khi bánh kê lên, pose không đổi nên sau 4 giây Pi tự dừng với `no_progress`; đó là đúng, không phải lỗi.
 
 **Qua bước này khi** pose dùng cùng hệ tọa độ với các điểm đặt và xe dừng khi mất marker.
+
+## 2b. Kiểm tra EKF
+
+Motor tắt, `main.py` đang chạy, xe trong tầm camera. Mở terminal thứ hai trên Pi:
+`PYTHONPATH=RaspberryPi/Workspace PI_API_TOKEN=<token> python3 -m robot_pi.diagnostics.watch_ekf`
+
+- [ ] Để xe **đứng yên** khoảng 3 giây sau khi cấp nguồn STM32. Dòng `gz` phải báo `state=2` (gyro sẵn sàng).
+- [ ] Đẩy xe tiến theo hướng đầu xe. `RL`, `RR` cùng **dương**, `v` của `estimate` **dương**, và tọa độ camera thay đổi theo đúng hướng marker.
+  - `RL`, `RR` cùng âm: STM32 còn firmware cũ, nạp lại.
+  - `RL`, `RR` dương nhưng camera đi ngược hướng marker: marker dán ngược 180°, dán lại.
+- [ ] Xoay xe sang trái (ngược chiều kim đồng hồ nhìn từ trên). `gz` dương và góc camera tăng.
+- [ ] Trên `motor_web` (tắt `main.py` trước), bấm **Xoay trái**: xe phải xoay ngược chiều kim đồng hồ nhìn từ trên. Nếu ngược thì hai bên bị đổi chỗ, đặt `PI_FOLLOWER_SWAP_SIDES=1`.
+- [ ] Đẩy và xoay xe vài vòng. `estimate` bám theo `camera`, lệch khoảng dưới 5 cm khi xe đứng lại.
+
+**Qua bước này khi** cả ba dấu (tiến, xoay trái, chiều marker) đều đúng. Sai một dấu thì EKF kéo pose ngược với camera.
 
 ## 3. Lấy thông số trên sàn
 

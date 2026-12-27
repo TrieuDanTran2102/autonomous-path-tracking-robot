@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
+      "revision": "e6cf553bd42b9366ea56a0424459c90507c5b438"
     }
   },
   "layout": {
@@ -36,8 +36,8 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 227,
-          "end_line": 304
+          "line": 231,
+          "end_line": 308
         }
       ]
     },
@@ -50,12 +50,12 @@
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
           "line": 156,
-          "end_line": 198
+          "end_line": 202
         },
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
           "line": 30,
-          "end_line": 143
+          "end_line": 152
         }
       ]
     },
@@ -106,8 +106,8 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
-          "line": 52,
-          "end_line": 99
+          "line": 53,
+          "end_line": 101
         }
       ]
     },
@@ -119,8 +119,21 @@
       "sources": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
-          "line": 55,
-          "end_line": 68
+          "line": 56,
+          "end_line": 69
+        }
+      ]
+    },
+    {
+      "id": "imu",
+      "type": "backend",
+      "label": "ImuTelemetry",
+      "sublabel": "Bộ đệm 256 mẫu gz cho EKF",
+      "sources": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_imu.py",
+          "line": 29,
+          "end_line": 84
         }
       ]
     }
@@ -146,8 +159,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
-          "line": 291,
-          "end_line": 304
+          "line": 295,
+          "end_line": 308
         }
       ]
     },
@@ -182,8 +195,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 145,
-          "end_line": 164
+          "line": 154,
+          "end_line": 173
         },
         {
           "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
@@ -212,8 +225,8 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
-          "line": 166,
-          "end_line": 175
+          "line": 175,
+          "end_line": 184
         }
       ]
     },
@@ -237,8 +250,38 @@
       "citations": [
         {
           "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
-          "line": 188,
-          "end_line": 188
+          "line": 199,
+          "end_line": 199
+        }
+      ]
+    },
+    {
+      "from": "uart",
+      "to": "imu",
+      "label": "0x42 gz, 0x43 trạng thái",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/uart/uart_protocol.py",
+          "line": 236,
+          "end_line": 241
+        }
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "from": "http",
+      "to": "imu",
+      "label": "GET /v1/telemetry/imu",
+      "citations": [
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/api/http_server.py",
+          "line": 95,
+          "end_line": 103
+        },
+        {
+          "path": "RaspberryPi/Workspace/robot_pi/app/pi_service.py",
+          "line": 180,
+          "end_line": 183
         }
       ]
     }
@@ -250,7 +293,8 @@
       "items": [
         "Pi không còn camera; chỉ nhận Pose xe từ PC. Danh sách route: RaspberryPi/Workspace/docs/ENDPOINTS.md.",
         "Mission đã lưu chưa tự chạy trên STM32.",
-        "ARM và START trả lỗi; STOP có đường yêu cầu qua UART."
+        "ARM và START trả lỗi; STOP có đường yêu cầu qua UART.",
+        "EKF đọc mẫu IMU trực tiếp từ bộ đệm trong tiến trình; HTTP chỉ để xem và trả 204 khi mẫu cũ hơn 200 ms."
       ]
     }
   ]

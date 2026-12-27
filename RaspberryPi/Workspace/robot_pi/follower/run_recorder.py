@@ -16,7 +16,13 @@ from pathlib import Path
 
 log = logging.getLogger("mission")
 COLUMNS = ("t_s", "x_m", "y_m", "heading_deg", "quality", "mode", "waypoint",
-           "distance_m", "heading_error_deg", "left_pct", "right_pct")
+           "distance_m", "heading_error_deg", "left_pct", "right_pct",
+           # last raw camera pose and source health; x_m, y_m, heading_deg are what was steered by
+           "camera_x_m", "camera_y_m", "camera_heading_deg", "camera_age_ms", "gyro_ok", "wheel_ok")
+
+
+def _rounded(value: float | None, digits: int):
+    return "" if value is None else round(value, digits)
 
 
 class RunRecorder:
@@ -51,7 +57,7 @@ class RunRecorder:
         except OSError as exc:
             self._fail(exc)
 
-    def record(self, pose: dict, quality, command) -> None:
+    def record(self, pose: dict, quality, command, info: dict) -> None:
         if self._writer is None:
             return
         try:
@@ -64,7 +70,12 @@ class RunRecorder:
                 "" if command.distance_m is None else round(command.distance_m, 4),
                 "" if command.heading_error_rad is None
                 else round(math.degrees(command.heading_error_rad), 2),
-                command.left, command.right))
+                command.left, command.right,
+                _rounded(info["camera_x_m"], 4), _rounded(info["camera_y_m"], 4),
+                "" if info["camera_heading_rad"] is None
+                else round(math.degrees(info["camera_heading_rad"]), 2),
+                *("" if info[name] is None else int(info[name])
+                  for name in ("camera_age_ms", "gyro_ok", "wheel_ok"))))
         except OSError as exc:
             self._fail(exc)
 

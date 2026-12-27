@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields
 PREFIX = "PI_FOLLOWER_"
 _INTEGER = re.compile(r"-?[0-9]+")
 _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+POSE_SOURCES = ("ekf", "camera")
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,8 @@ class FollowerConfig:
     """
 
     enabled: bool = True               # PI_FOLLOWER_ENABLED=0 makes START refuse again
+    # "ekf": camera + gyro + wheels, drives through short camera gaps; "camera": raw camera pose
+    pose_source: str = "ekf"
     drive_percent: int = 25            # straight driving speed
     turn_percent: int = 25             # rotate-in-place speed
     min_percent: int = 20              # below this the wheels do not start (bench, 26/12)
@@ -46,6 +49,8 @@ class FollowerConfig:
             if not condition:
                 raise ValueError(f"follower config: {message}")
 
+        require(self.pose_source in POSE_SOURCES,
+                f"pose_source must be one of {', '.join(POSE_SOURCES)}, got {self.pose_source!r}")
         for name in ("drive_percent", "turn_percent", "min_percent", "max_percent",
                      "steer_max_percent"):
             require(0 <= getattr(self, name) <= 100, f"{name} must be 0..100")
@@ -90,6 +95,8 @@ def load_follower_config(environ: Mapping[str, str] | None = None) -> FollowerCo
             if text not in ("0", "1"):
                 raise ValueError(f"{name} must be 0 or 1, got {raw!r}")
             values[field.name] = text == "1"
+        elif field.type in (str, "str"):
+            values[field.name] = text
         elif field.type in (int, "int"):
             if not _INTEGER.fullmatch(text):
                 raise ValueError(f"{name} must be a whole number, got {raw!r}")

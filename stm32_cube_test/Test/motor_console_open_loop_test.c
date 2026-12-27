@@ -98,6 +98,10 @@ float encoder_rpm_to_speed_mps(float rpm)
     return rpm * (3.14159265F * 0.065F / 60.0F);
 }
 void system_error_raise(system_error_code_t code) { (void)code; }
+static unsigned imu_status_prints;
+static int imu_stream = -1;
+void mpu6050_print_status(void) { ++imu_status_prints; }
+void mpu6050_set_stream(int enabled) { imu_stream = enabled; }
 int status_post_debug(debug_log_level_t level, const char *format, ...)
 {
     va_list args;
@@ -571,6 +575,20 @@ int main(void)
     assert(sleep_pin == GPIO_PIN_RESET);
     send("route square 500");
     assert(sleep_pin == GPIO_PIN_RESET);
+    send("imu");
+    assert(imu_status_prints == 1U);
+    send("IMU ON");
+    assert(imu_stream == 1);
+    send("imu off");
+    assert(imu_stream == 0);
+    send("enc off");
+    assert(strstr(last_log, "encoder log off") != NULL);
+    step(300U);
+    assert(strstr(last_log, "encoder rear:") == NULL);   /* muted */
+    send("ENC ON");
+    assert(strstr(last_log, "encoder log on") != NULL);
+    step(300U);
+    assert(strstr(last_log, "encoder rear: RL total=") != NULL);
     puts("motor_console open-loop checks passed");
     return 0;
 }

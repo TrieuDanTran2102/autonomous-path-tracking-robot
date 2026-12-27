@@ -9,7 +9,8 @@ Bộ bám đường nhận mission (danh sách điểm), đọc **Pose xe** mà 
 ```
 PC (camera + dashboard)            Raspberry Pi                      STM32
 Mission: danh sách điểm ──────────► MissionRunner ── 0x70 (L %, R %) ──► motor
-Pose: x, y, heading (~30 Hz) ─────► PathFollower (10 Hz)
+Pose: x, y, heading (~30 Hz) ─────► EKF 50 Hz ─► PathFollower (10 Hz)
+                                       ▲      ◄── gyro gz 50 Hz, tốc độ bánh sau 5 Hz
 START / STOP ─────────────────────►               ◄── ACK + heartbeat ──
 ```
 
@@ -17,9 +18,21 @@ START / STOP ─────────────────────► 
 | --- | --- | --- |
 | Vào: mission | `POST /v1/mission`, `waypoints: [{x_m, y_m}, ...]`, đi lần lượt | mét, khung sân |
 | Vào: pose | `POST /v1/pose` từ PC: `x_m`, `y_m`, `heading_rad` | mét, radian |
+| Vào: gyro, bánh | MPU6050 và encoder trên STM32, gửi qua UART, EKF dùng | rad/s, m/s |
 | Vào: lệnh | `START`, `STOP` qua `POST /v1/commands` | |
 | Ra: tốc độ | `0x70` mỗi 0,1 s, rồi `0x71` bật điều tốc một lần | % của 500 RPM, -100..100 |
 | Ra: trạng thái | `GET /v1/mission/status` | |
+
+## Nguồn pose: EKF hoặc camera
+
+`PI_FOLLOWER_POSE_SOURCE` chọn pose mà xe bám theo. Đổi xong phải khởi động lại `main.py`.
+
+| Giá trị | Xe bám theo | Khi camera mất hình |
+| --- | --- | --- |
+| `ekf` (mặc định) | Pose ước lượng của EKF: camera, gyro và tốc độ bánh, có bù độ trễ camera 170 ms | Đi tiếp nếu **cả** gyro và tốc độ bánh còn mới, tối đa 1000 ms kể từ pose camera cuối (`PI_EKF_POSE_MAX_AGE_MS`). Thiếu một trong hai thì dừng sau 300 ms như `camera` |
+| `camera` | Pose camera gốc | Dừng khi pose cũ quá 300 ms (`PI_POSE_TIMEOUT_MS`) |
+
+`START` luôn đòi pose camera còn mới. Dấu của tốc độ bánh phải đúng: đẩy xe tiến thì `watch_ekf` phải báo `v` dương. Firmware từ 27/12 cho encoder dương khi tiến nên `PI_EKF_WHEEL_SIGN` mặc định là 1; firmware cũ hơn cần `-1`.
 
 ## Thuật toán: quay rồi đi
 
@@ -93,7 +106,9 @@ Trên dashboard: **Send mission** → **START**. `START` chỉ được nhận k
 | --- | --- |
 | `mission_complete` | Tới điểm cuối (`state: DONE`) |
 | `operator_stop` | Bấm STOP. Bộ bám đường bị chặn **trước khi** STOP được gửi, nên không thể gửi thêm lệnh chạy |
-| `pose_unusable` | Mất marker, pose cũ quá `PI_POSE_TIMEOUT_MS`, hoặc PC ngừng gửi |
+| `pose_unusable` | Mất marker hoặc PC ngừng gửi quá thời gian cho phép (xem "Nguồn pose"), hoặc PC kết thúc phiên camera |
+| `ekf_stalled` | Luồng EKF trên Pi không cập nhật quá 200 ms |
+| `ekf_unavailable` | Chọn nguồn `ekf` nhưng EKF không chạy (chỉ gặp lúc START) |
 | `camera_session_changed` | Camera trên PC được mở lại (quy tắc D4) |
 | `motor_link_lost` | Mất ACK heartbeat từ STM32 |
 | `uart_<lệnh>_<lỗi>` | STM32 từ chối hoặc không trả lời một lệnh |
@@ -111,7 +126,7 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 ## Kiểm tra
 
 - `test/test_path_follower.py`: chiều quay, ngưỡng, chuyển điểm, các lý do dừng, cấu hình.
-- `test/test_mission_runner.py`: mô phỏng khép kín với `PoseIntake` thật và STM32 giả: 1 điểm, chữ L, hình vuông, điểm phía sau; mất marker, PC ngừng gửi, đổi phiên camera, mất heartbeat, bấm STOP, UART im, xe kẹt. Mô hình xe (tốc độ theo %, bề rộng, trễ motor, bánh lệch, nhiễu pose) là **giả định của mô phỏng**, không phải số đo.
+- `test/test_mission_runner.py`: mô phỏng khép kín với `PoseIntake` thật và STM32 giả: 1 điểm, chữ L, hình vuông, điểm phía sau; mất marker, PC ngừng gửi, đổi phiên camera, mất heartbeat, bấm STOP, UART im, xe kẹt. Phần EKF dùng `EkfRunner` thật với camera trễ 170 ms: hình vuông, mất camera 0,6 giây, mất lâu, mất gyro hoặc bánh, EKF treo. Mô hình xe (tốc độ theo %, bề rộng, trễ motor, bánh lệch, nhiễu pose) là **giả định của mô phỏng**, không phải số đo.
 
 - `test/sim_path_follower.py`: chạy thử thuật toán trên PC với xe ảo, không cần Pi, STM32 hay camera. Ghi CSV và hình SVG (đường đặt và đường xe đi), in sai số ngang và sai số điểm cuối. Ví dụ, từ gốc repo:
   `.venv\Scripts\python.exe RaspberryPi\Workspace\test\sim_path_follower.py --path square --size 1.0`
@@ -121,7 +136,7 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 
 Mỗi mission sau `START` ghi hai file vào `~/.local/state/robot-pi/mission_runs/` trên Pi:
 
-- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`. Dòng cuối `# end,<trạng thái>,<lý do>`.
+- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`, rồi pose camera gốc (`camera_x_m`, `camera_y_m`, `camera_heading_deg`), `camera_age_ms`, `gyro_ok`, `wheel_ok`. `x_m`, `y_m`, `heading_deg` là pose xe đã bám theo. Dòng cuối `# end,<trạng thái>,<lý do>`.
 - `run_..._waypoints.csv`: điểm xuất phát (pose lúc START) và các điểm của mission.
 
 `GET /v1/mission/status` trả đường dẫn trong `log_file`. Lỗi ghi file không làm dừng xe; khi đó `log_file` là `null` và log Pi báo `Mission log disabled`.
@@ -147,7 +162,7 @@ Chưa đạt bước nào thì dừng ở đó. Luôn có người cầm sẵn c
    - Tắt `motor_web` (Ctrl+C) trước khi chạy `main.py`, vì hai chương trình không dùng chung UART được.
 3. **Vẫn kê bánh**, chạy `python3 RaspberryPi/Workspace/main.py`. Trên dashboard: mở camera, **Send mission** với 1 điểm, bấm **START**.
    - Xoay xe bằng tay: chiều bánh phải đổi theo hướng tới điểm.
-   - Che marker: bánh dừng ngay, `GET /v1/mission/status` báo `pose_unusable`.
+   - Che marker: bánh dừng trong khoảng 1 giây (với `camera` là 0,3 giây), `GET /v1/mission/status` báo `pose_unusable`.
    - Bấm STOP giữa chừng: bánh dừng, báo `operator_stop`.
    - Tắt Wi-Fi của laptop: bánh dừng (`pose_unusable`).
 4. **Hạ xe xuống sân**: 1 điểm → chữ L → hình vuông. Ghi sai số điểm cuối, chỉnh `DRIVE_PERCENT`, `TURN_PERCENT` và `GOAL_TOLERANCE_M`.

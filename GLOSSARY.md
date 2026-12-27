@@ -55,10 +55,31 @@ _Avoid_: Quan sát Mốc ArUco khi marker chưa được đăng ký trong bản 
 Kết quả suy ra **Pose xe** từ một hoặc nhiều **Quan sát marker ArUco** và dữ liệu hiệu chuẩn; phép đo có thể không hợp lệ khi thiếu dữ liệu hoặc hình học không đáng tin.
 
 **Pose xe**:
-Vị trí tâm hình chiếu thân xe trên mặt sàn và hướng đầu xe trong hệ tọa độ của **Bản đồ điều hướng** tại một thời điểm.
+Vị trí tâm hình chiếu thân xe trên mặt sàn và hướng đầu xe trong hệ tọa độ của **Bản đồ điều hướng** tại một thời điểm, như **Phép đo Pose xe bằng ArUco** từ camera trên cao cho biết.
+_Avoid_: Dùng "pose xe" để nói kết quả đã hợp nhất với gyro và tốc độ bánh; đó là **Pose ước lượng**.
+
+**Tốc độ bánh**:
+Vận tốc tiếp tuyến của một bánh sau (m/s, có dấu) do encoder của bánh đó đo. Chỉ có hai bánh sau. Phân biệt với vận tốc tâm xe, vốn phải suy ra từ tốc độ bánh và có thể sai khi bánh trượt.
+
+**Bộ lọc vị trí**:
+Phần của hệ thống hợp nhất **Pose xe** từ camera, **Tốc độ yaw (gz)** và **Tốc độ bánh** để tạo **Pose ước lượng**. Không phát lệnh chuyển động và không quyết định xe có được chạy hay không.
+
+**Pose ước lượng**:
+Vị trí và hướng của xe trong hệ tọa độ của **Bản đồ điều hướng** do **Bộ lọc vị trí** tạo ra tại một thời điểm, có thể được cập nhật khi **Pose xe** từ camera chưa kịp đến. **Bộ bám đường** đọc đây, không đọc **Pose xe** trực tiếp.
+_Avoid_: Pose xe, khi muốn nói kết quả đã hợp nhất.
 
 **Phiên camera**:
 Khoảng thời gian một lần camera trên PC được mở, từ lúc mở đến lúc đóng hoặc PC dừng. Mỗi lần mở camera tạo một phiên mới, có mã định danh `camera_session_id`, và mọi **Pose xe** trong phiên được lưu theo mã này. Khác với **Mission**: một Mission có thể gặp nhiều phiên camera, và phiên camera mới không tự có nghĩa là Mission mới.
 
 **Tuổi pose**:
 Thời gian từ lúc Pi nhận **Pose xe** mới nhất, tính theo đồng hồ của Pi. Dùng để biết **Pose xe** còn đủ mới hay không, không so trực tiếp với đồng hồ của PC.
+
+**Tốc độ yaw (gz)**:
+Tốc độ quay quanh trục thẳng đứng của xe do gyro MPU6050 đo, đã trừ **Bias gyro**. Dương khi xe quay trái (ngược chiều kim đồng hồ nhìn từ trên xuống), khi module nằm phẳng và trục Z hướng lên. Trên STM32 là mrad/s (`int16`), trên Pi là rad/s.
+_Avoid_: Yaw khi muốn nói góc hướng; gz chỉ là tốc độ, góc hướng chỉ có khi tích phân hoặc hợp nhất.
+
+**Bias gyro**:
+Giá trị gz mà gyro báo khi xe đứng yên hoàn toàn. STM32 đo bằng cách lấy trung bình 100 mẫu (khoảng 2 giây) ngay sau khi khởi động, khi motor tắt và xe đứng yên, rồi trừ khỏi mọi mẫu sau đó. Trước khi đo xong thì **Mẫu IMU** chưa tồn tại (trạng thái IMU là "đang hiệu chuẩn").
+
+**Mẫu IMU**:
+Một giá trị **Tốc độ yaw (gz)** đã trừ **Bias gyro**, lấy ở nhịp 50 Hz. Pi gán thời gian lúc nhận (STM32 không gửi timestamp) và giữ một số mẫu mới nhất cho EKF. Phân biệt với **Pose xe**: mẫu IMU là tốc độ quay, không phải vị trí hay hướng.
