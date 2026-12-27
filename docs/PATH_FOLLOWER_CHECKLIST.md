@@ -6,10 +6,32 @@
 
 Thuật toán, thông số và cách đọc log: [PATH_FOLLOWER.md](../RaspberryPi/Workspace/docs/PATH_FOLLOWER.md).
 
+## Việc của Triệu Dân
+
+**Phạm vi:** điều khiển xe qua STM32 (tiến, lùi, xoay trái, xoay phải, dừng) và hoàn thành path-tracking dùng camera. MPU6050 và EKF nằm ngoài phạm vi này.
+
+Làm theo đúng thứ tự, bước trước đạt mới sang bước sau. Cách làm chi tiết nằm ở mục ghi trong ngoặc.
+
+**Bắt buộc**
+
+- [ ] **Chuẩn bị (mục 1).** Pi pull nhánh `feature/path-follower-drive` rồi khởi động lại chương trình; STM32 nạp firmware build từ cùng nhánh.
+- [ ] **Điều khiển xe trên giá (mục 1).** Tiến, lùi, xoay trái, xoay phải và STOP từ `motor_web` đều đúng chiều.
+- [ ] **Camera (mục 2).** Tọa độ và góc đúng chiều; che marker thì bánh dừng.
+- [ ] **Chọn Kp (mục 3).** Tìm Kp để xe xoay khỏe mà bánh không rung giật, rồi ghi số đó vào firmware.
+- [ ] **Điều khiển xe trên sàn (mục 3).** Tìm % nhỏ nhất để xe đi thẳng và để xe xoay được cả hai chiều, rồi đặt vào `main.env`.
+- [ ] **Path-tracking đoạn thẳng 0,5 m (mục 4).** Xe tới điểm và Pi báo `DONE`.
+- [ ] **Path-tracking chữ L (mục 4).** Xe tự xoay ở góc và tới điểm cuối. Đạt bước này là path-tracking đã chạy được trên xe thật.
+- [ ] **Lưu kết quả cho báo cáo (mục 5).** Quay video và lưu log ngay trong lúc thử mục 4.
+
+**Làm nếu còn thời gian**
+
+- [ ] Hình vuông kín (mục 4).
+- [ ] Xe ảo trên PC, lấy hình cho phần kết quả mô phỏng (mục 0).
+
 ## 0. Thử trên PC bằng xe ảo (không cần xe)
 
 - [ ] Chạy xe ảo, từ thư mục gốc của nhánh này:
-  `.venv\Scripts\python.exe RaspberryPi\Workspace\test\sim_path_follower.py --path square --size 1.0`
+  `stm32_cube_test\.venv\Scripts\python.exe RaspberryPi\Workspace\test\sim_path_follower.py --path square --size 1.0`
   Xác nhận in `Ket qua: done` và mở hình SVG bằng trình duyệt.
 - [ ] Chạy thêm một lần có nhiễu camera và pin yếu (`--noise-cm 1 --noise-deg 2 --deadband-pct 18 --speed-scale 0.6`). Lưu hai hình SVG cho phần "kết quả mô phỏng" của báo cáo.
 
@@ -19,12 +41,16 @@ Thuật toán, thông số và cách đọc log: [PATH_FOLLOWER.md](../Raspberry
 - [ ] Giữ lại bản firmware và script của lộ trình STM32 đã chạy được để có thể chạy lại khi cần.
 - [ ] **Đo pin** trước mỗi buổi thử: mỗi cục ≥ 3,7 V, hai cục lệch nhau ≤ 0,1 V (sạc đầy là 4,2 V/cục, khoảng 8,4 V tổng). Ghi điện áp vào nhật ký.
 - [ ] Kê cả bốn bánh khỏi mặt sàn trước khi thử điều tốc từ Pi.
+- [ ] Tắt `main.py`, rồi mở `motor_web` trên Pi, từ thư mục gốc của repo:
+  `PYTHONPATH=RaspberryPi/Workspace python3 -m RaspberryPi.Workspace.test.motor_web --real-uart`
+  Hai chương trình dùng chung một cổng UART nên không chạy cùng lúc được.
+- [ ] Mở `com_gui.py` trên PC (cáp USB của STM32) để xem RPM đo được; `motor_web` không hiển thị số này.
 - [ ] Gửi tốc độ dương cho hai bên trên `motor_web`. Xác nhận **cả bốn bánh** quay theo chiều tiến, encoder RL và RR đều báo RPM dương.
   - Nếu **bánh trước ngược bánh sau**: đảo hai dây động cơ của cặp bánh sai ở TB6612, hoặc sửa chiều động cơ trong `stm32_cube_test/App/Src/app_main.c` rồi nạp lại. `PI_FOLLOWER_LEFT_SIGN` / `RIGHT_SIGN` chỉ đảo **cả một bên** (trước và sau cùng lúc), không sửa được lỗi này.
   - Nếu bánh quay tiến nhưng **encoder báo âm**: sửa `encoder_set_inverted` trong `app_main.c`. Encoder sai dấu làm bộ P đẩy PWM lên 100 % và không dừng được.
 - [ ] Thử xoay trái. Xác nhận bên trái lùi, bên phải tiến. Encoder RL âm và RR dương.
 - [ ] Thử xoay phải. Xác nhận bên trái tiến, bên phải lùi. Encoder RL dương và RR âm.
-- [ ] Đặt Kp trên `motor_web` (mặc định 0,02) và xác nhận RPM đo bám theo RPM đặt. Ghi Kp vào nhật ký.
+- [ ] Gửi Kp 0,02 (mặc định) trên `motor_web`, chờ dòng "Kp đã được firmware xác nhận". Xem trên `com_gui.py`: RPM đo phải tăng về phía RPM đặt và cùng dấu. RPM đo thấp hơn RPM đặt một chút là bình thường vì STM32 chỉ dùng bộ P.
 - [ ] Bấm **STOP** từ Pi. Xác nhận cả bốn bánh dừng.
 
 **Qua bước này khi** chiều quay, dấu encoder và STOP đều đúng. Nếu có bánh sai chiều hoặc sai dấu, sửa và thử lại trên giá trước khi đưa xe xuống sàn.
@@ -40,9 +66,11 @@ Thuật toán, thông số và cách đọc log: [PATH_FOLLOWER.md](../Raspberry
 
 ## 3. Lấy thông số trên sàn
 
-- [ ] Đặt xe xuống sàn. Trên `motor_web`, tăng dần tốc độ hai bên bằng nhau từ 10 %. Ghi **% nhỏ nhất để xe bắt đầu đi thẳng**.
+- [ ] Đặt xe xuống sàn và chọn Kp trước: trong mục "Lái bằng điều tốc", đặt tốc độ 25 %, chạy 1–2 giây cho cả bốn hướng. Tăng Kp từng nấc 0,020 → 0,025 → 0,030… (tối đa 0,05); bánh bắt đầu rung giật thì lùi lại một nấc. Ghi Kp vào nhật ký. Sau này đổi Kp thì đo lại hai mức % nhỏ nhất bên dưới.
+- [ ] Lưu Kp vào firmware: sửa `SPEED_CONTROLLER_DEFAULT_KP` trong `stm32_cube_test/App/Inc/speed_controller.h`, build và nạp lại. Kp gửi từ web mất khi STM32 khởi động lại.
+- [ ] Trên `motor_web`, tăng dần tốc độ hai bên bằng nhau từ 10 %. Ghi **% nhỏ nhất để xe bắt đầu đi thẳng**.
 - [ ] Tăng dần tốc độ xoay tại chỗ (trái âm, phải dương). Ghi **% nhỏ nhất để xe bắt đầu xoay**.
-- [ ] Đặt `PI_FOLLOWER_MIN_PERCENT` bằng số lớn hơn trong hai số trên. Đặt `DRIVE_PERCENT` và `TURN_PERCENT` cao hơn khoảng 5 %. `MAX_PERCENT` phải ≥ cả hai. Ghi vào `~/.config/robot-pi/main.env` rồi khởi động lại `main.py`.
+- [ ] Đặt `PI_FOLLOWER_MIN_PERCENT` bằng số lớn hơn trong hai số trên. Đặt `DRIVE_PERCENT` và `TURN_PERCENT` cao hơn khoảng 5 %. `MAX_PERCENT` phải ≥ cả hai. Ghi vào `~/.config/robot-pi/main.env` rồi tắt `motor_web` và khởi động lại `main.py`.
 
 ## 4. Thử bám đường trên sàn
 
@@ -58,7 +86,7 @@ Thuật toán, thông số và cách đọc log: [PATH_FOLLOWER.md](../Raspberry
 - [ ] Sau mỗi lượt, vẽ hình đường đặt và đường xe đi từ log trên Pi:
   `PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.plot_mission_run --latest`
   Log nằm ở `~/.local/state/robot-pi/mission_runs/` (CSV pose, chế độ, lệnh bánh, lý do dừng; hình `.svg` cạnh file CSV). Copy cả thư mục về PC sau buổi thử.
-- [ ] Log mission **không có RPM RL/RR**. Nếu cần RPM cho báo cáo, đọc riêng `GET /v1/telemetry/motors` hoặc ghi từ `motor_web` trong lúc thử.
+- [ ] Log mission **không có RPM RL/RR**. Nếu cần RPM cho báo cáo, đọc riêng `GET /v1/telemetry/motors` trên Pi hoặc xem bằng `com_gui.py` trong lúc thử.
 - [ ] Quay video đoạn thẳng và chữ L đã chạy được. Lưu thêm video lộ trình STM32 theo thời gian để dự phòng.
 - [ ] Ghi rõ kết quả nào là bám đường trên xe thật, kết quả nào là mô phỏng (xe ảo), và kết quả nào là lộ trình chạy theo thời gian.
 
