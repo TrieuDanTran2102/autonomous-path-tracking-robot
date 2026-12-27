@@ -43,6 +43,7 @@ class Command(IntEnum):
     ENABLE_REAR_SPEED = 0x71
     DISABLE_REAR_SPEED = 0x72
     SET_SPEED_KP = 0x73
+    SET_WHEEL_DUTY = 0x74
 
 
 MOTOR_COMMANDS = frozenset({
@@ -82,6 +83,9 @@ class Status(IntEnum):
     # Payload is int16 wheel tangential speed in mm/s (not RPM).
     TELEMETRY_REAR_LEFT_SPEED_MMPS = 0x40
     TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41
+    # 0x42 and 0x43 belong to the IMU telemetry on final_26_12.
+    TELEMETRY_LEFT_PWM = 0x44
+    TELEMETRY_RIGHT_PWM = 0x45
 
 
 class StatusMsg(NamedTuple):
@@ -89,6 +93,12 @@ class StatusMsg(NamedTuple):
     data: int
     seq: int
 
+
+TELEMETRY_IDS = frozenset({
+    Status.TELEMETRY_REAR_LEFT_SPEED_MMPS, Status.TELEMETRY_REAR_RIGHT_SPEED_MMPS,
+    Status.TELEMETRY_LEFT_PWM, Status.TELEMETRY_RIGHT_PWM,
+})
+WHEELS = ("FL", "FR", "RL", "RR")   # wire numbers 1..4 of SET_WHEEL_DUTY
 
 ACK_TEXT = {
     Status.ACK_UART: "Command Valid",
@@ -167,6 +177,14 @@ def pack_speed_kp(kp_x10000: int) -> int:
     if type(kp_x10000) is not int or not 1 <= kp_x10000 <= MAX_SPEED_KP_X10000:
         raise ValueError("speed Kp x10000 must be an integer from 1 to 500")
     return kp_x10000
+
+
+def pack_wheel_duty(wheel: str, percent: int) -> int:
+    if wheel not in WHEELS:
+        raise ValueError(f"unknown wheel: {wheel}")
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise ValueError("wheel duty must be an integer from 0 to 100")
+    return percent | (WHEELS.index(wheel) + 1) << 8
 
 
 def _decode_frame(buf: bytearray) -> StatusMsg | None:

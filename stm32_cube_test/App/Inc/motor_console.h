@@ -12,5 +12,7 @@
 void motor_console_init(UART_HandleTypeDef *uart);
 void motor_console_set_speed_controllers(speed_controller_pair_t *controllers);
 void motor_console_process(uint32_t now_ms);
+/* Read under the same task lock used to dispatch motor commands. */
+int motor_console_square_active(void);
 
 #endif

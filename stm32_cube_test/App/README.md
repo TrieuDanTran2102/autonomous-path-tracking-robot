@@ -189,6 +189,18 @@ tăng nhưng `heartbeat_ack_sent` không tăng, kiểm tra lỗi khởi tạo qu
 `drops` và `last_tx_status` của đường phát. Console và status dùng post
 không chờ. Tải debug không chiếm chỗ trong queue UART3.
 
+### Duty từng bánh và PWM đang xuất
+
+`CMD_SET_WHEEL_DUTY=0x74` đặt duty tạm cho một bánh: byte thấp là phần trăm
+0–100, byte cao là bánh (1=FL, 2=FR, 3=RL, 4=RR). `ACK_MOTOR` trả lại đúng data;
+giá trị sai nhận `ERR_MOTOR_SPEED_RANGE`. Lệnh này không làm bánh quay. Duty của Pi
+thay duty console cho tới khi có STOP, lệnh chạy hoặc `duty` từ USART1, hay route
+cục bộ; các giá trị `duty` của console không bị đổi. Ramp, `limit` và watchdog vẫn áp dụng.
+
+Mỗi 200 ms firmware gửi bốn frame telemetry cùng `seq`: `0x44` (FL byte thấp, RL
+byte cao), `0x45` (FR, RR) là PWM có dấu sau ramp và `limit`, rồi `0x40`/`0x41` là
+tốc độ RL/RR, mm/s. PWM là giá trị ghi ra timer, không phải số đo tốc độ.
+
 ## 6. Sequence và STOP
 
 - Sequence vận hành 1–255, với 255 tiếp theo là 1. Heartbeat 0 đi riêng.

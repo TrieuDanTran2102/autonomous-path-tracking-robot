@@ -67,6 +67,10 @@ typedef enum
     /* data: Kp x 10000 for both sides, 1..500 (0.0001..0.0500). Kept until reset. */
     CMD_SET_SPEED_KP           = 0x73,
 
+    /* data: percent 0..100 (low byte), wheel (high byte): 1=FL 2=FR 3=RL 4=RR.
+     * Wheel numbers start at 1 so data is never 0 and ACK echoes it as a tag. */
+    CMD_SET_WHEEL_DUTY         = 0x74,
+
     CMD_MAX_COMMANDS
 } uart_command_t;
 

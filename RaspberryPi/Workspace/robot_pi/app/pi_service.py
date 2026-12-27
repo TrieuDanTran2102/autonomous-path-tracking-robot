@@ -22,6 +22,7 @@ from robot_pi.follower.mission_runner import MissionRunner
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.pose.pose_store import PoseStore
+from robot_pi.drive.runner import DriveManager
 from robot_pi.hardware.status_led import StatusLED
 from robot_pi.uart.uart_protocol import UartProtocol
 
@@ -36,11 +37,13 @@ class ComponentHealth:
     last_progress_at: float | None = None  # monotonic; component defines its own stall limit
 
 
-def robot_command(uart, command, runner=None):
+def robot_command(uart, command, runner=None, drive=None):
     if command == "START":
         if runner is None or not runner.enabled:
             return "mission_start_unavailable"
-        return runner.start()
+        if drive is None:
+            return runner.start()
+        return drive.when_idle(runner.start)
     if command == "ARM":
         return "arm_unsupported"
     if command != "STOP":
@@ -49,6 +52,8 @@ def robot_command(uart, command, runner=None):
         runner.abort("operator_stop")   # before STOP, so the runner cannot queue motion after it
     if uart is None:
         return "uart_unavailable"
+    if drive is not None:
+        drive.cancel()
     try:
         command_id = uart.request_stop()
     except RuntimeError as exc:
@@ -186,6 +191,28 @@ class MissionComponent:
             self.runner.close()
 
 
+class DriveComponent:
+    """Timed runs from `drive.py`; the service loop alone keeps the heartbeat alive."""
+
+    name = "drive"
+    depends_on = ("uart_task", "mission_runner")
+    before = ("http_task",)
+
+    def __init__(self):
+        self.manager = None
+
+    def start(self, service: PiService) -> None:
+        if service.uart is not None:
+            self.manager = DriveManager(service.uart, mission=service.mission.runner)
+
+    def health(self) -> ComponentHealth:
+        return ComponentHealth()
+
+    def stop(self) -> None:
+        if self.manager is not None:
+            self.manager.close()
+
+
 class HttpComponent:
     name = "http_task"
     depends_on = ("uart_task",)
@@ -203,10 +230,12 @@ class HttpComponent:
         )
         self.server.mission_store = MissionStore(default_mission_directory())
         runner = service.mission.runner
-        self.server.command_backend = lambda command: robot_command(uart, command, runner)
+        self.server.command_backend = lambda command: robot_command(
+            uart, command, runner, service.drive)
         self.server.pose_intake = service.pose.intake
         self.server.mission_status = runner.status
         self.server.on_mission_accepted = runner.set_mission
+        self.server.drive = service.drive
         if uart is not None:
             self.server.read_command_result = uart.stop_result
             self.server.read_motor_telemetry = (
@@ -278,9 +307,11 @@ class PiService:
         self._uart_component = UartComponent()
         self._pose_component = PoseComponent(pose_thresholds)
         self._mission_component = MissionComponent(follower_config or load_follower_config())
+        self._drive_component = DriveComponent()
         self._http_component = HttpComponent()
         self._components: list[Component] = [LedComponent(), self._uart_component,
                                              self._pose_component, self._mission_component,
+                                             self._drive_component,
                                              self._http_component]
         if bench:
             self._components.append(BenchComponent())
@@ -322,6 +353,10 @@ class PiService:
     @property
     def uart(self):
         return self._uart_component.uart
+
+    @property
+    def drive(self) -> DriveManager | None:
+        return self._drive_component.manager
 
     @property
     def pose(self) -> PoseComponent:

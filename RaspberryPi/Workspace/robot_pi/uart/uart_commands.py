@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, MOTOR_COMMANDS, SEQ_NONE, Command, Status,
-    StatusMsg, encode, pack_rear_speed_percent, pack_speed_kp, status_to_str,
+    StatusMsg, encode, pack_rear_speed_percent, pack_speed_kp, pack_wheel_duty, status_to_str,
 )
 
 log = logging.getLogger("uart")
@@ -151,6 +151,12 @@ class CommandEngine:
         with self.lock:
             self._check_rear_ready()
             return self._queue_command(Command.SET_SPEED_KP, payload)
+
+    def request_wheel_duty(self, wheel: str, percent: int) -> str:
+        payload = pack_wheel_duty(wheel, percent)
+        with self.lock:
+            self._check_rear_ready()
+            return self._queue_command(Command.SET_WHEEL_DUTY, payload)
 
     def request_rear_speed_control(self, enabled: bool) -> str:
         if type(enabled) is not bool:

@@ -48,6 +48,8 @@ motor_control_result_t motor_control_brake(motor_id_t motor);
 motor_control_result_t motor_control_coast_all(void);
 motor_control_result_t motor_control_brake_all(void);
 int motor_control_is_idle(void);
+/* Signed logical PWM now on the driver, after ramp and cap; 0 if not driving. */
+float motor_control_get_applied(motor_id_t motor);
 int motor_control_is_enabled(void);
 /* Call from the main loop. A stale command disables both drivers. */
 motor_control_result_t motor_control_update(uint32_t now_ms);

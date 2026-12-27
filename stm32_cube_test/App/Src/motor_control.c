@@ -274,6 +274,13 @@ int motor_control_is_idle(void)
     return 1;
 }
 
+float motor_control_get_applied(motor_id_t motor)
+{
+    if ((unsigned int)motor >= MOTOR_COUNT || enabled == 0U ||
+        output_mode[motor] != OUTPUT_DRIVE) return 0.0F;
+    return applied_command[motor];
+}
+
 int motor_control_is_enabled(void)
 {
     return enabled != 0U;

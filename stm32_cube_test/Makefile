@@ -36,6 +36,11 @@ LST_DIR = $(BUILD_DIR)/listings
 MAP_DIR = $(BUILD_DIR)/maps
 INTERMEDIATE_DIRS = $(OBJ_DIR) $(DEP_DIR) $(LST_DIR) $(MAP_DIR)
 
+# STM32 ROM UART bootloader (BOOT0=1 during flashing).
+PROGRAMMER ?= STM32_Programmer_CLI
+FLASH_PORT ?= COM13
+FLASH_BAUD ?= 115200
+
 ######################################
 # source
 ######################################
@@ -187,6 +192,10 @@ LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBDIR) $(LIBS) -Wl,-Map=$(MA
 
 # default action: build all
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
+
+.PHONY: flash
+flash: $(BUILD_DIR)/$(TARGET).bin
+	"$(PROGRAMMER)" -c port=$(FLASH_PORT) br=$(FLASH_BAUD) P=EVEN -w $< 0x08000000 -v
 
 
 #######################################

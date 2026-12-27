@@ -3,6 +3,7 @@
 import http.client
 import json
 from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from RaspberryPi.Workspace.test.motor_bench import Bench, BenchFakeSerial
 from RaspberryPi.Workspace.test.motor_web import COMMANDS, Handler
 from http.server import ThreadingHTTPServer
+from robot_pi.drive.drive_config import DriveConfig
 from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, UartProtocol
 
 
@@ -41,7 +43,11 @@ class MotorWebTest(unittest.TestCase):
         self.serial = RecordingSerial("fake", 115200, timeout=0.02, write_timeout=0.1)
         self.uart = UartProtocol("fake", serial_factory=lambda *args, **kwargs: self.serial)
         self.uart.__enter__()
-        self.bench = Bench(self.uart, real_uart=False)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.bench = Bench(self.uart, real_uart=False, log_dir=self.folder / "runs",
+                           config=DriveConfig(self.folder / "drive.json"))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.bench = self.bench
         self.server.page = Path(__file__).with_name("motor_web.html").read_text(encoding="utf-8")
@@ -156,6 +162,7 @@ class MotorWebTest(unittest.TestCase):
         stopped = self.wait_for(lambda state: not state["busy"] and state["result"] is not None)
         self.assertFalse(stopped["result"]["confirmed"])
         self.assertEqual(self.commands(), [Command.STOP, Command.SYNC, Command.START,
+                                           *[Command.SET_WHEEL_DUTY] * 4,
                                            Command.START_FRONT_LEFT, Command.STOP])
 
         self.assertEqual(self.request("POST", "/rear-speed", {"left": 20, "right": 20})[0], 202)
@@ -238,6 +245,17 @@ class MotorWebTest(unittest.TestCase):
                                 "an active drive must keep refreshing the target")
 
     @patch("RaspberryPi.Workspace.test.motor_bench.HEARTBEAT_FRESH_MS", 2000)
+    def test_every_drive_from_idle_sends_its_own_stop(self):
+        for run in (1, 2):
+            sent = self.commands().count(Command.STOP)
+            self.assertEqual(self.request("POST", "/drive",
+                                          {"direction": "forward", "percent": 20, "hold": 0.5})[0], 202)
+            self.wait_for(lambda state: state["phase"] == "active")
+            self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"])
+            self.assertEqual(self.commands()[-1], Command.STOP, f"run {run}")
+            self.assertEqual(self.commands().count(Command.STOP), sent + 2)
+
+    @patch("RaspberryPi.Workspace.test.motor_bench.HEARTBEAT_FRESH_MS", 2000)
     def test_drive_directions_and_stop_button(self):
         for direction, expected in (("reverse", (-30, -30)), ("rotate_right", (30, -30))):
             with self.subTest(direction=direction):
@@ -310,6 +328,33 @@ class MotorWebTest(unittest.TestCase):
         self.assertNotIn(Command.STOP, commands[3:], "no STOP between the drive and the Kp change")
         self.assertEqual(self.request("POST", "/stop")[0], 202)
         self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"])
+
+    def test_saved_duty_is_sent_before_the_next_run(self):
+        duty = {"FL": 96, "FR": 100, "RL": 96, "RR": 100}   # largest body the page can send
+        self.assertEqual(self.request("POST", "/duty", {"movement": "rotate-right", "duty": duty})[0], 200)
+        self.assertEqual(self.request("POST", "/duty", {"movement": "forward", "duty": {"FL": 80}})[0], 200)
+        for payload in ({"movement": "forward", "duty": {"FL": 101}},
+                        {"movement": "forward", "duty": {"FL": 0.9}},
+                        {"movement": "forward", "duty": {"XX": 50}},
+                        {"movement": "sideways", "duty": {"FL": 50}},
+                        {"movement": "forward", "duty": {}}):
+            self.assertEqual(self.request("POST", "/duty", payload)[0], 400)
+        self.assertEqual(self.request("POST", "/duty", {"movement": "forward", "duty": duty},
+                                      token=False)[0], 403)
+        pwm = self.request("GET", "/state")[1]["drive_pwm"]
+        self.assertEqual(pwm["rotate-right"], duty)
+        self.assertEqual(pwm["forward"], {"FL": 80, "FR": 84, "RL": 84, "RR": 84})
+        self.assertEqual(self.commands(), [])   # saving never touches the motors
+
+        self.assertEqual(self.request("POST", "/run", {"command": "ROTATE_RIGHT", "hold": 1})[0], 202)
+        done = self.wait_for(lambda state: not state["busy"] and state["result"] is not None)
+        self.assertTrue(done["result"]["confirmed"])
+        sent = [int.from_bytes(f[3:5], "little") for f in self.serial.frames
+                if f[1] == Command.SET_WHEEL_DUTY]
+        self.assertEqual(sent, [0x100 | 96, 0x200 | 100, 0x300 | 96, 0x400 | 100])
+        text = Path(done["csv"]).read_text(encoding="utf-8")
+        self.assertIn("ROTATE_RIGHT", text)
+        self.assertIn("summary", text)
 
     def test_halt_button_and_shutdown_active_session(self):
         self.assertEqual(self.request("POST", "/run", {"command": "BRAKE"})[0], 202)

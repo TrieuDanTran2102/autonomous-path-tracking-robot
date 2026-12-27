@@ -27,6 +27,14 @@ static int16_t rpm_to_speed_mm_s(float rpm)
     return (int16_t)mm_s;
 }
 
+/* Signed percent currently on the driver inputs: front low byte, rear high. */
+static uint16_t applied_pwm_pair(motor_id_t front, motor_id_t rear)
+{
+    int8_t f = (int8_t)lroundf(motor_control_get_applied(front) * 100.0F);
+    int8_t r = (int8_t)lroundf(motor_control_get_applied(rear) * 100.0F);
+    return (uint16_t)((uint8_t)f | ((uint16_t)(uint8_t)r << 8));
+}
+
 extern UART_HandleTypeDef huart1;
 
 void app_init(void)
@@ -110,9 +118,11 @@ void app_step(void)
             isfinite(rear.left_filtered_rpm) && isfinite(rear.right_filtered_rpm))
         {
             telemetry_seq = telemetry_seq == 255U ? 1U : telemetry_seq + 1U;
-            status_post_rear_speed_mmps(rpm_to_speed_mm_s(rear.left_filtered_rpm),
-                                        rpm_to_speed_mm_s(rear.right_filtered_rpm),
-                                        telemetry_seq);
+            status_post_motor_sample(rpm_to_speed_mm_s(rear.left_filtered_rpm),
+                                     rpm_to_speed_mm_s(rear.right_filtered_rpm),
+                                     applied_pwm_pair(MOTOR_FRONT_LEFT, MOTOR_REAR_LEFT),
+                                     applied_pwm_pair(MOTOR_FRONT_RIGHT, MOTOR_REAR_RIGHT),
+                                     telemetry_seq);
         }
     }
 }

@@ -10,7 +10,7 @@
   .controls { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .65rem; }
   label { display: grid; gap: .3rem; }
-  input, button { font: inherit; border-radius: .35rem; padding: .55rem .7rem; }
+  input, button, select { font: inherit; border-radius: .35rem; padding: .55rem .7rem; }
   input { width: 8rem; box-sizing: border-box; }
   button { background: #275b86; color: white; border: 1px solid #6da4ce; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
@@ -18,6 +18,7 @@
   .drive-pad { display: grid; grid-template-columns: repeat(3, 9rem); gap: .6rem; margin: 1rem 0; }
   .drive-pad button { padding: .9rem .7rem; font-weight: 600; }
   .note { color: #b7c5d2; }
+  #duty-saved { overflow-wrap: anywhere; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8rem; max-height: 24rem;
     overflow: auto; background: #1b2834; padding: 1rem; border-radius: .4rem; }
 </style>
@@ -43,6 +44,22 @@
 </div>
 <p class="note">Bấm một hướng là chạy ngay (STOP → SYNC → START, đặt tốc độ, bật điều tốc). Đang chạy mà bấm hướng khác thì đổi hướng luôn và đếm lại thời gian chạy. Hết thời gian hoặc bấm Dừng sẽ gửi STOP. 100 % = 500 RPM.</p>
 <p class="note">Kp: PWM = Kp × (RPM đặt − RPM đo). Lớn hơn thì bánh khỏe hơn (dễ xoay tại chỗ), quá lớn thì bánh rung giật. Gửi được cả lúc đang chạy. Firmware mặc định 0,02; STM32 reset thì Kp quay về mặc định.</p>
+<h2>PWM từng bánh (Wheel duty)</h2>
+<div class="controls">
+  <label>Kiểu chạy
+    <select id="movement">
+      <option value="forward">Tiến</option>
+      <option value="reverse">Lùi</option>
+      <option value="rotate-left">Xoay trái</option>
+      <option value="rotate-right">Xoay phải</option>
+    </select>
+  </label>
+  <span id="duty-wheels" class="controls"></span>
+  <button id="set-all-duty" type="button">Set all duties</button>
+  <button id="read-duty" type="button">Read duties</button>
+</div>
+<p id="duty-saved" aria-live="polite"></p>
+<p class="note">Nhập 0.00–1.00 rồi bấm Set. Giá trị được lưu trên Pi và áp dụng từ lượt chạy vòng hở kế tiếp, dùng chung với drive.py. "Lái bằng điều tốc" không dùng các giá trị này. Rẽ trái/phải và chạy từng bánh dùng bộ PWM của Tiến.</p>
 <h2>Bánh và nhóm bánh</h2>
 <div id="wheels" class="grid"></div>
 <p class="note">Các nút bên dưới (vòng hở, Bật điều tốc) dùng cùng "Thời gian chạy" nhưng firmware bench chỉ cho 1–5 giây: giá trị ngoài khoảng đó được kẹp về 1 hoặc 5.</p>
@@ -75,6 +92,8 @@
     ROTATE_RIGHT: "Xoay phải", RAMP_STOP: "Dừng giảm tốc", COAST: "Thả trôi",
     BRAKE: "Phanh"
   };
+  const wheels = ["FL", "FR", "RL", "RR"];
+  let dutyLoaded = false;
   let submitting = false;
   let latest = null;
 
@@ -129,8 +148,53 @@
     }
   }
 
+  for (const wheel of wheels) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    Object.assign(input, {id: "duty-" + wheel, type: "number", min: "0", max: "1",
+      step: "0.01", required: true});
+    label.append(wheel, input);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Set " + wheel;
+    button.addEventListener("click", () => setDuty([wheel]));
+    $("duty-wheels").append(label, button);
+  }
+
+  function setDuty(names) {
+    const duty = {};
+    for (const wheel of names) {
+      const input = $("duty-" + wheel);
+      if (!input.reportValidity()) return;
+      duty[wheel] = Math.round(Number(input.value) * 100);
+    }
+    post("/duty", {movement: $("movement").value, duty});
+  }
+
+  function readDuty() {
+    if (!latest || !latest.drive_pwm) return;
+    const saved = latest.drive_pwm[$("movement").value];
+    for (const wheel of wheels) $("duty-" + wheel).value = (saved[wheel] / 100).toFixed(2);
+    dutyLoaded = true;
+  }
+
+  function renderDuty(state) {
+    if (!state.drive_pwm) {
+      $("duty-saved").textContent = "Không đọc được cấu hình PWM: " + state.drive_pwm_error;
+      return;
+    }
+    if (!dutyLoaded) readDuty();
+    const saved = state.drive_pwm[$("movement").value];
+    $("duty-saved").textContent = "Đang lưu: " +
+      wheels.map((wheel) => wheel + " " + (saved[wheel] / 100).toFixed(2)).join(" · ") +
+      (state.csv ? " | CSV gần nhất: " + state.csv : "");
+  }
+
   function render(state) {
     latest = state;
+    renderDuty(state);
+    // Recover the buttons that a lost connection disabled.
+    for (const button of document.querySelectorAll("button")) button.disabled = false;
     addButtons(state.command_groups);
     const online = state.heartbeat_age_ms !== null && state.heartbeat_age_ms < 300;
     $("link").textContent = state.mode + " · Heartbeat " +
@@ -183,7 +247,8 @@
         headers: {"X-Bench-Token": token, "Content-Type": "application/json"},
         body: JSON.stringify(data)});
       const result = await reply.json();
-      $("status").textContent = reply.ok ? "Pi đã xếp yêu cầu" : "Pi từ chối: " + result.error;
+      $("status").textContent = reply.ok ?
+        (path === "/duty" ? "Đã lưu PWM, áp dụng từ lượt chạy kế tiếp" : "Pi đã xếp yêu cầu") : "Pi từ chối: " + result.error;
     } catch {
       $("status").textContent = "Chưa xác nhận được yêu cầu; kiểm tra trạng thái trước khi bấm lại";
     } finally {
@@ -192,6 +257,9 @@
     }
   }
 
+  $("movement").addEventListener("change", () => { readDuty(); if (latest) renderDuty(latest); });
+  $("set-all-duty").addEventListener("click", () => setDuty(wheels));
+  $("read-duty").addEventListener("click", async () => { await refresh(); readDuty(); });
   $("set-speed").addEventListener("click", () => {
     const left = percent("rl"), right = percent("rr");
     if (left !== null && right !== null) post("/rear-speed", {left, right});

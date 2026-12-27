@@ -45,6 +45,10 @@ typedef enum {
     /* Payload: int16 wheel tangential speed, mm/s (signed). Same seq = one sample. */
     TELEMETRY_REAR_LEFT_SPEED_MMPS  = 0x40,
     TELEMETRY_REAR_RIGHT_SPEED_MMPS = 0x41,
+    /* 0x42, 0x43 belong to the IMU telemetry on final_26_12. */
+    /* Signed PWM percent now written to the driver: front low byte, rear high. */
+    TELEMETRY_LEFT_PWM              = 0x44,
+    TELEMETRY_RIGHT_PWM             = 0x45,
 } status_id_t;
 
 typedef struct {
@@ -73,7 +77,8 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
 #endif
 int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
-void status_post_rear_speed_mmps(int16_t left_mm_s, int16_t right_mm_s, uint8_t sample_seq);
+void status_post_motor_sample(int16_t left_mm_s, int16_t right_mm_s,
+                              uint16_t left_pwm, uint16_t right_pwm, uint8_t sample_seq);
 
 void taskStatus_handle(void *argument);
 

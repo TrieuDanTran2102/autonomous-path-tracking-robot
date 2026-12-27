@@ -20,6 +20,9 @@ TESTS = {
                       "Test/motor_console_open_loop_test.c"],
     "speed_controller": ["-I", "App/Inc", "App/Src/speed_controller.c",
                          "Test/speed_controller_structure_test.c"],
+    "motor_cmd_duty": ["-I", "Test/mocks", "-I", "App/Inc", "App/Src/motor_control.c",
+                       "App/Src/speed_controller.c", "App/Src/motor_console.c",
+                       "App/Src/rear_speed_watchdog.c", "Test/motor_cmd_duty_test.c"],
     "rear_speed_watchdog": ["-I", "App/Inc", "App/Src/rear_speed_watchdog.c",
                             "Test/rear_speed_watchdog_test.c"],
 }

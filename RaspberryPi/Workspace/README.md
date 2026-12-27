@@ -11,13 +11,14 @@
 | `robot_pi/pose/` | Nhận, kiểm tra và lưu Pose xe do PC gửi |
 | `robot_pi/vision/` | Công cụ ngoại tuyến (hiệu chuẩn nội tại, pose camera từ mốc); không chạy trong service |
 | `robot_pi/uart/` | Frame STM32, heartbeat, lệnh và telemetry |
+| `robot_pi/drive/` | Lượt chạy có thời hạn từ `drive.py`: PWM đã lưu, chuỗi lệnh, CSV |
 | `robot_pi/hardware/` | Đèn trạng thái Pi |
 | `robot_pi/diagnostics/` | Console bàn thử (`main.py --bench-console`) và hai lệnh ngoại tuyến `calibrate_camera`, `replay_aruco_pose` |
 
 Hướng dẫn chi tiết: [danh sách endpoint](docs/ENDPOINTS.md),
 [nhận pose](docs/POSE_INTAKE.md),
 [pose camera ngoại tuyến](docs/ARUCO_CAMERA_POSE.md),
-[thử motor](docs/MOTOR_SEQUENCE.md), [simulator](docs/SIMULATOR.md).
+[chạy xe từ Pi](docs/DRIVE.md), [thử motor](docs/MOTOR_SEQUENCE.md), [simulator](docs/SIMULATOR.md).
 
 ## Cấu hình
 

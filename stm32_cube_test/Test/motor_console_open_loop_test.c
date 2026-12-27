@@ -8,6 +8,7 @@
 #include "system_error.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,7 @@ static uint8_t *rx_ring;
 static uint16_t rx_ring_size;
 static uint16_t rx_write;
 static char last_log[512];
+static char last_route_log[512];
 static int ramp_completed;
 static UART_HandleTypeDef uart;
 static DMA_HandleTypeDef rx_dma;
@@ -102,6 +104,8 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
     va_start(args, format);
     vsnprintf(last_log, sizeof(last_log), format, args);
     va_end(args);
+    if (strncmp(last_log, "route ", 6U) == 0)
+        snprintf(last_route_log, sizeof(last_route_log), "%s", last_log);
     if (strstr(last_log, "ramp stop complete") != NULL) ramp_completed = 1;
     return 0;
 }
@@ -111,6 +115,16 @@ static void step(uint32_t milliseconds)
     tick_ms += milliseconds;
     assert(motor_control_update(tick_ms) == MOTOR_CONTROL_OK);
     motor_console_process(tick_ms);
+}
+
+static void advance_route(uint32_t milliseconds)
+{
+    while (milliseconds > 0U)
+    {
+        uint32_t delta = milliseconds > 10U ? 10U : milliseconds;
+        step(delta);
+        milliseconds -= delta;
+    }
 }
 
 static void feed(const char *text)
@@ -243,6 +257,102 @@ int main(void)
     assert(motor_control_get_test_pwm_limit() > 0.199F &&
            motor_control_get_test_pwm_limit() < 0.201F);
 
+    send("limit 100");
+    send("route square 50");
+    assert(strstr(last_route_log, "route square rejected") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route square 1000");
+    assert(strstr(last_route_log, "route square started") != NULL);
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("p off");
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("route status");
+    assert(strstr(last_route_log, "square forward, side=1/4") != NULL);
+    send("uart noise");
+    assert(sleep_pin == GPIO_PIN_SET);
+    for (int side = 0; side < 4; ++side)
+    {
+        advance_route(500U);
+        assert(htim1.compare[TIM_CHANNEL_1] == 840U);
+        assert(htim1.compare[TIM_CHANNEL_3] == 840U);
+        advance_route(9500U);
+        assert(sleep_pin == GPIO_PIN_SET);
+        assert(motor_control_is_idle());
+        assert(strstr(last_route_log, "complete; stopped") != NULL);
+        advance_route(500U);
+        assert(sleep_pin == GPIO_PIN_SET);
+        assert(strstr(last_route_log, "rotate right") != NULL);
+        advance_route(500U);
+        assert(htim1.compare[TIM_CHANNEL_1] == 900U);
+        assert(htim1.compare[TIM_CHANNEL_2] == 900U);
+        assert(htim3.compare[TIM_CHANNEL_3] == 900U);
+        assert(htim3.compare[TIM_CHANNEL_4] == 900U);
+        advance_route(500U);
+        assert(sleep_pin == GPIO_PIN_SET);
+        assert(motor_control_is_idle());
+        advance_route(500U);
+        assert(sleep_pin == GPIO_PIN_SET);
+    }
+    send("route status");
+    assert(strstr(last_route_log, "square forward, side=1/4") != NULL);
+    send("route stop");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route status");
+    assert(strstr(last_route_log, "route status: idle") != NULL);
+
+    send("route square 100");
+    send("limit");
+    const char * const blocked_during_square[] = {
+        "start", "start left", "start right", "start front left", "start front right",
+        "start group left", "start group right", "start all", "forward", "reverse",
+        "turn left", "turn right", "rotate left", "rotate right", "ramp stop", "coast",
+        "brake", "p on", "duty rl 10", "limit 10", "pi period 20", "p target 80 80",
+        "p gain 0.010 0.010", "route demo", "route square 500"
+    };
+    for (unsigned int i = 0U; i < sizeof(blocked_during_square) / sizeof(blocked_during_square[0]); ++i)
+    {
+        send(blocked_during_square[i]);
+        assert(sleep_pin == GPIO_PIN_SET);
+        send("route status");
+        assert(strstr(last_route_log, "square forward, side=1/4, turn=100 ms") != NULL);
+    }
+    assert(motor_control_get_test_pwm_limit() == 1.0F);
+    advance_route(500U);
+    assert(htim1.compare[TIM_CHANNEL_2] == 840U);
+    send("stop");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route status");
+    assert(strstr(last_route_log, "idle, last=route stopped by command") != NULL);
+
+    send("route square 100");
+    assert(robot_stop() == ROBOT_OK);
+    send("route status");
+    assert(strstr(last_route_log, "idle, last=route stopped by motor stop request") != NULL);
+    assert(strstr(last_route_log, "command=") == NULL);
+
+    send("route square 100");
+    advance_route(10000U);
+    assert(motor_control_is_idle());
+    send("p off");
+    send("route status");
+    assert(strstr(last_route_log, "square stop before right turn") != NULL);
+    assert(motor_control_stop_all() == MOTOR_CONTROL_OK);
+    motor_console_process(tick_ms);
+    send("route status");
+    assert(strstr(last_route_log, "route status: idle") != NULL);
+    assert(strstr(last_route_log, "motor disabled") != NULL);
+
+    send("route square 100");
+    assert(sleep_pin == GPIO_PIN_SET);
+    assert(motor_control_stop_all() == MOTOR_CONTROL_OK);
+    motor_console_process(tick_ms);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route status");
+    assert(strstr(last_route_log, "route status: idle") != NULL);
+    assert(strstr(last_route_log, "motor disabled") != NULL);
+    send("limit 20");
+
     /* Public robot-motion API uses the same state machine as UART commands. */
     assert(robot_forward() == ROBOT_OK);
     assert(sleep_pin == GPIO_PIN_SET);
@@ -272,6 +382,43 @@ int main(void)
     assert(robot_set_rear_speed_kp(0.025F) == ROBOT_OK);
     assert(speed_controllers.left.kp == 0.025F && speed_controllers.right.kp == 0.025F);
     assert(strstr(last_log, "p gain updated: L_x10000=250,R_x10000=250") != NULL);
+    /* Pi duties: applied per wheel, ramped, capped, and dropped by STOP. */
+    send("limit 100");
+    send("duty fl 84"); send("duty fr 84"); send("duty rl 84"); send("duty rr 84");
+    assert(robot_set_wheel_duty_percent(4U, 50U) == ROBOT_ERROR_INVALID_ARGUMENT);
+    assert(robot_set_wheel_duty_percent(0U, 101U) == ROBOT_ERROR_INVALID_ARGUMENT);
+    for (uint8_t wheel = 0U; wheel < 4U; ++wheel)
+        assert(robot_set_wheel_duty_percent(wheel, 90U) == ROBOT_OK);
+    assert(robot_rotate_left() == ROBOT_OK);
+    step(100U);
+    assert(motor_control_get_applied(MOTOR_FRONT_RIGHT) > 0.19F &&
+           motor_control_get_applied(MOTOR_FRONT_RIGHT) < 0.21F);
+    advance_route(600U);
+    assert(fabsf(motor_control_get_applied(MOTOR_FRONT_LEFT) + 0.90F) < 0.001F);
+    assert(fabsf(motor_control_get_applied(MOTOR_REAR_LEFT) + 0.90F) < 0.001F);
+    assert(fabsf(motor_control_get_applied(MOTOR_FRONT_RIGHT) - 0.90F) < 0.001F);
+    assert(fabsf(motor_control_get_applied(MOTOR_REAR_RIGHT) - 0.90F) < 0.001F);
+    send("limit 50");
+    step(10U);
+    assert(fabsf(motor_control_get_applied(MOTOR_FRONT_RIGHT) - 0.50F) < 0.001F);
+    send("limit 100");
+    assert(robot_stop() == ROBOT_OK);
+    assert(motor_control_get_applied(MOTOR_FRONT_RIGHT) == 0.0F);
+    assert(robot_reverse() == ROBOT_OK);
+    advance_route(1000U);
+    assert(fabsf(motor_control_get_applied(MOTOR_REAR_LEFT) + 0.84F) < 0.001F);
+    assert(robot_stop() == ROBOT_OK);
+    /* A local command takes over from the Pi duties; the square route too. */
+    assert(robot_set_wheel_duty_percent(0U, 30U) == ROBOT_OK);
+    send("forward");
+    advance_route(1000U);
+    assert(fabsf(motor_control_get_applied(MOTOR_FRONT_LEFT) - 0.84F) < 0.001F);
+    assert(robot_stop() == ROBOT_OK);
+    assert(robot_set_wheel_duty_percent(0U, 30U) == ROBOT_OK);
+    send("route square 1000");
+    advance_route(1000U);
+    assert(fabsf(motor_control_get_applied(MOTOR_FRONT_LEFT) - 0.84F) < 0.001F);
+    send("route stop");
     puts("motor_console open-loop checks passed");
     return 0;
 }

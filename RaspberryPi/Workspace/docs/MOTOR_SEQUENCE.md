@@ -34,6 +34,11 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18765:127.0.0.1:8765 pi@IP_CUA_P
 Khi đó mở `http://127.0.0.1:18765` trên PC. Dừng web bằng Ctrl+C trong
 Terminal 1; dừng đường hầm bằng Ctrl+C trong Terminal 2.
 
+Mục **PWM từng bánh** lưu duty FL/FR/RL/RR (0.00–1.00) cho từng kiểu chạy. Bấm
+**Set** chỉ lưu cấu hình; giá trị áp dụng từ lượt chạy kế tiếp. Web dùng UART giả
+lưu ở `drive_sim.json`, web `--real-uart` dùng chung `drive.json` với
+[drive.py](DRIVE.md). Mỗi lượt chạy motor cố định ghi một CSV.
+
 ## CLI bàn thử với UART giả
 
 **Terminal trên Pi** — mỗi lệnh sau là một lượt
