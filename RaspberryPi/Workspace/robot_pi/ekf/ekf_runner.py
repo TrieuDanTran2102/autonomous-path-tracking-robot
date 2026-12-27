@@ -1,8 +1,12 @@
 """Feed the Bộ lọc vị trí from the three live sources at a fixed 50 Hz.
 
-Each step gathers every new event (gz, camera pose, wheel speed), sorts them by the time the
-Pi received them, and applies them in that order, so the sources need no shared clock beyond
-the Pi's own. Sources are plain callables, so tests need no UART, HTTP or camera:
+Each step gathers every new event (gz, camera pose, wheel speed), sorts them by the time they
+happened, and applies them in that order, so the sources need no shared clock beyond the Pi's
+own. That time is the Pi receive time, except for the camera pose, which is `pose_delay_ms`
+older: the camera saw the robot before the pose reached the Pi. A pose therefore lands in the
+past, so the runner keeps a short journal of applied events with the filter state before each,
+rolls back to just before the pose, applies it and replays what came after.
+Sources are plain callables, so tests need no UART, HTTP or camera:
 
     pose_source(last_id)  -> [PoseSample]      PoseIntake.samples_since
     imu_source(last_id)   -> [ImuSample]       UartProtocol.imu_samples_since
@@ -25,7 +29,21 @@ from robot_pi.ekf.ekf_core import Estimate, PositionFilter
 log = logging.getLogger(__name__)
 
 STEP_PERIOD_S = 0.02            # 50 Hz
+HISTORY_MARGIN_S = 0.5          # journal length beyond the pose delay
 _GYRO, _WHEEL, _POSE = 0, 1, 2  # tie-break at the same receive time: gz, wheel, then pose
+
+
+class _Entry:
+    """One applied event, with the filter state from just before it."""
+
+    __slots__ = ("key", "kind", "payload", "before", "fresh")
+
+    def __init__(self, key: tuple, kind: str, payload):
+        self.key = key            # (event time, tie-break order)
+        self.kind = kind
+        self.payload = payload
+        self.before = None
+        self.fresh = True         # not yet seen by the recorder
 
 
 class EkfRunner:
@@ -41,6 +59,9 @@ class EkfRunner:
         self._recorder = recorder
         self._lock = threading.Lock()
         self._filter = PositionFilter(config)
+        self._pose_delay_s = self._filter.config.pose_delay_ms / 1000.0
+        self._history_s = self._pose_delay_s + HISTORY_MARGIN_S
+        self._journal: list[_Entry] = []
         self._last_pose_id = 0
         self._last_imu_id = 0
         self._last_wheel_id = 0
@@ -55,9 +76,10 @@ class EkfRunner:
         now = self._clock()
         events = self._gather(now)
         with self._lock:
-            for received_at, _order, kind, payload in events:
-                self._apply(kind, received_at, payload)
+            if events:
+                self._integrate(events)
             self._filter.predict(now)
+            self._prune(now)
             estimate = self._filter.estimate(now)
             sigma = self._filter.sigma()
         self.last_step_at = now
@@ -77,7 +99,7 @@ class EkfRunner:
             if self._last_pose_id and poses[0].sample_id > self._last_pose_id + 1:
                 self._count_loss("pose", poses[0].sample_id - self._last_pose_id - 1)
             self._last_pose_id = poses[-1].sample_id
-            events += [(s.received_at, _POSE, "pose", s) for s in poses]
+            events += [(s.received_at - self._pose_delay_s, _POSE, "pose", s) for s in poses]
         wheel = self._wheel_source()
         if wheel is not None and wheel["sample_id"] != self._last_wheel_id:
             self._last_wheel_id = wheel["sample_id"]
@@ -87,20 +109,52 @@ class EkfRunner:
         events.sort(key=lambda event: event[:2])
         return events
 
-    def _apply(self, kind: str, at: float, payload) -> None:
-        if kind == "gyro":
+    def _integrate(self, events: list) -> None:
+        """Insert the new events into the journal; an event that belongs before applied ones
+        rolls the filter back to just before them and replays them after it."""
+        fresh = [_Entry((at, order), kind, payload) for at, order, kind, payload in events]
+        index = len(self._journal)
+        while index > 0 and self._journal[index - 1].key > fresh[0].key:
+            index -= 1
+        replayed = self._journal[index:]
+        if replayed:
+            self._filter.restore(replayed[0].before)
+            del self._journal[index:]
+            for entry in replayed:
+                entry.fresh = False
+        for entry in sorted(replayed + fresh, key=lambda e: e.key):
+            self._apply(entry)
+            self._journal.append(entry)
+
+    def _prune(self, now: float) -> None:
+        horizon = now - self._history_s
+        drop = 0
+        while drop < len(self._journal) and self._journal[drop].key[0] < horizon:
+            drop += 1
+        if drop:
+            del self._journal[:drop]
+
+    def _apply(self, entry: _Entry) -> None:
+        at, payload = entry.key[0], entry.payload
+        entry.before = self._filter.snapshot()
+        if entry.kind == "gyro":
             self._filter.update_yaw_rate(payload.yaw_rate_rad_s, at)
-            self._notify("gyro", at, payload.yaw_rate_rad_s)
-        elif kind == "wheel":
+            if entry.fresh:
+                self._notify("gyro", at, payload.yaw_rate_rad_s)
+        elif entry.kind == "wheel":
             left, right = payload
             self._filter.update_wheel_speed(left, right, at)
-            self._notify("wheel", at, left, right)
+            if entry.fresh:
+                self._notify("wheel", at, left, right)
         else:
             resets = self._filter.reinitializations
             outcome = self._filter.update_pose(payload.x_m, payload.y_m, payload.heading_rad, at)
-            if self._filter.reinitializations != resets:
-                log.warning("EKF restarted from the camera pose after repeated rejections")
-            self._notify("pose", at, payload, outcome)
+            if entry.fresh:
+                if self._filter.reinitializations != resets:
+                    log.warning("EKF restarted from the camera pose after repeated rejections")
+                # logged at its receive time: replay_ekf applies the delay itself
+                self._notify("pose", payload.received_at, payload, outcome)
+        entry.fresh = False
 
     def _count_loss(self, source: str, count: int) -> None:
         if source == "imu":

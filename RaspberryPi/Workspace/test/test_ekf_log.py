@@ -87,13 +87,13 @@ class RecorderTest(unittest.TestCase):
         self.assertTrue(lines[0]["usable"])
 
     def test_the_run_stops_growing_at_the_size_limit(self):
-        recorder = self.recorder(max_run_bytes=600)
+        recorder = self.recorder(max_run_bytes=900)
         for step in range(200):
             recorder.gyro(step * 0.02, 0.1)
         self.assertFalse(recorder.ok)
         recorder.close()
         [run] = (self.root / "ekf_runs").iterdir()
-        self.assertLessEqual((run / LOG_FILE).stat().st_size, 600)
+        self.assertLessEqual((run / LOG_FILE).stat().st_size, 900)
 
     def test_only_the_newest_runs_are_kept(self):
         for index in range(4):
@@ -175,14 +175,14 @@ class ReplayTest(unittest.TestCase):
         for t, _x, _y, _h, v, omega in rows[::20]:           # gz at 50 Hz
             events.append({"k": "gyro", "at": t, "gz": omega})
         for t, _x, _y, _h, v, _w in rows[::200]:             # wheels at 5 Hz
-            events.append({"k": "wheel", "at": t, "rl": v, "rr": v})
+            events.append({"k": "wheel", "at": t, "rl": -v, "rr": -v})   # default wheel_sign -1
         for index, (t, x, y, h, _v, _w) in enumerate(rows[::33]):   # camera about 30 Hz
             events.append({"k": "pose", "at": t + pose_delay, "id": index + 1, "epoch": 1,
                            "x": x, "y": y, "h": replay_ekf.wrap_angle(h), "q": 0.9})
         return events
 
     def test_a_clean_drive_replays_with_a_small_residual_and_no_restarts(self):
-        summary = replay_ekf.replay(self.drive(), EkfConfig())
+        summary = replay_ekf.replay(self.drive(), EkfConfig(pose_delay_ms=0))
         self.assertEqual(summary["restarts"], 0)       # seeding from the first pose is not a restart
         self.assertEqual(summary["poses_rejected"], 0)
         self.assertLess(summary["rms_xy_m"], 0.02)
@@ -194,9 +194,16 @@ class ReplayTest(unittest.TestCase):
         punctual = replay_ekf.lag_scan(self.drive(pose_delay=0.0), EkfConfig())
         self.assertEqual(replay_ekf.best_delay_ms(punctual), 0)
 
+    def test_the_replay_applies_the_configured_pose_delay(self):
+        events = self.drive(pose_delay=self.DELAY)
+        uncompensated = replay_ekf.replay(events, EkfConfig(pose_delay_ms=0))
+        compensated = replay_ekf.replay(events, EkfConfig(pose_delay_ms=100))
+        self.assertEqual(compensated["pose_delay_ms"], 100)
+        self.assertLess(compensated["rms_heading_rad"], uncompensated["rms_heading_rad"])
+
     def test_config_overrides_change_the_replay(self):
-        quiet = replay_ekf.replay(self.drive(), EkfConfig(pose_xy_noise_m=0.001))
-        loose = replay_ekf.replay(self.drive(), EkfConfig(pose_xy_noise_m=0.5))
+        quiet = replay_ekf.replay(self.drive(), EkfConfig(pose_xy_noise_m=0.001, pose_delay_ms=0))
+        loose = replay_ekf.replay(self.drive(), EkfConfig(pose_xy_noise_m=0.5, pose_delay_ms=0))
         self.assertNotEqual(quiet["rms_xy_m"], loose["rms_xy_m"])
 
     def test_read_log_returns_the_recorded_config_and_the_input_events_only(self):

@@ -48,6 +48,9 @@ class FakeSources:
 
 
 def make_runner(sources, clock, config=None, recorder=None):
+    # most tests feed poses stamped at the moment they happened, so they run without the
+    # camera delay; PoseDelayTest sets one explicitly
+    config = EkfConfig(pose_delay_ms=0) if config is None else config
     return EkfRunner(sources.pose_source, sources.imu_source, sources.wheel_source,
                      config=config, clock=clock, recorder=recorder)
 
@@ -100,7 +103,7 @@ class RunnerTest(unittest.TestCase):
         self.runner.step()
         self.clock.now = 100.5
         self.sources.wheel = {"sample_id": 1, "age_ms": 100,
-                              "wheel_speed_mps": {"FL": None, "FR": None, "RL": 0.2, "RR": 0.2}}
+                              "wheel_speed_mps": {"FL": None, "FR": None, "RL": -0.2, "RR": -0.2}}   # default wheel_sign -1
         self.runner.step()
         v_once = self.runner.estimate().v_mps
         self.assertGreater(v_once, 0.0)
@@ -166,6 +169,73 @@ class RunnerTest(unittest.TestCase):
             runner.run(stop, period_s=0.001)
         self.assertGreaterEqual(steps["n"], 3)
         self.assertEqual(runner.step_failures, 1)
+
+
+class PoseDelayTest(unittest.TestCase):
+    """The camera pose is older than the gz that arrives with it; the runner lands it in the past."""
+
+    class Spy:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            def record(*args):
+                self.calls.append((name, args))
+            return record
+
+    def turn(self, delay_ms, seconds=1.6, recorder=None):
+        """Turn left at 1 rad/s from heading 0 at t=100; the camera sees it 150 ms late."""
+        clock = FakeClock(100.0)
+        sources = FakeSources()
+        runner = make_runner(sources, clock, EkfConfig(pose_delay_ms=delay_ms), recorder)
+        pose_id = gz_id = 0
+        next_capture = 100.0
+        for tick in range(1, int(seconds / 0.02) + 1):
+            now = 100.0 + tick * 0.02
+            clock.now = now
+            gz_id += 1
+            sources.add_gz(gz_id, now, 1.0)
+            while next_capture + 0.15 <= now + 1e-9:
+                pose_id += 1
+                sources.add_pose(pose_id, next_capture + 0.15, heading=next_capture - 100.0)
+                next_capture += 0.1
+            runner.step()
+        return runner, now - 100.0
+
+    def test_compensation_removes_the_lag_a_late_pose_would_cause(self):
+        compensated, truth = self.turn(150)
+        uncompensated, _ = self.turn(0)
+        self.assertAlmostEqual(compensated.estimate().heading_rad, truth, delta=0.02)
+        self.assertGreater(abs(uncompensated.estimate().heading_rad - truth), 0.05)
+
+    def test_a_pose_that_lands_in_the_past_is_not_rejected_by_the_gate(self):
+        spy = self.Spy()
+        self.turn(150, recorder=spy)
+        outcomes = [args[2] for name, args in spy.calls if name == "pose"]
+        self.assertGreater(len(outcomes), 10)
+        self.assertEqual(set(outcomes[1:]), {"accepted"})
+
+    def test_the_recorder_sees_each_event_once_and_the_pose_at_its_receive_time(self):
+        spy = self.Spy()
+        self.turn(150, seconds=0.8, recorder=spy)
+        gyro_times = [args[0] for name, args in spy.calls if name == "gyro"]
+        self.assertEqual(len(gyro_times), len(set(gyro_times)))
+        self.assertEqual(len(gyro_times), 40)
+        pose_times = [args[0] for name, args in spy.calls if name == "pose"]
+        self.assertEqual(len(pose_times), len(set(pose_times)))
+        self.assertAlmostEqual(pose_times[0], 100.15, places=6)   # received, not captured
+
+    def test_the_history_is_pruned(self):
+        runner, _ = self.turn(150, seconds=3.0)
+        self.assertLess(len(runner._journal), 80)
+
+    def test_a_pose_older_than_the_whole_history_is_still_applied(self):
+        clock = FakeClock(100.0)
+        sources = FakeSources()
+        runner = make_runner(sources, clock, EkfConfig(pose_delay_ms=1000))
+        sources.add_pose(1, 100.0, x=2.0)             # captured at 99.0, before anything
+        runner.step()
+        self.assertEqual(runner.read_estimate()["x_m"], 2.0)
 
 
 class EstimateRouteTest(unittest.TestCase):

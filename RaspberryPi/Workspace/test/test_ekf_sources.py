@@ -9,12 +9,27 @@ from robot_pi.ekf.ekf_core import (POSE_ACCEPTED, POSE_REINITIALIZED, POSE_REJEC
 
 
 def started(config=None, heading=0.0):
-    ekf = PositionFilter(config)
+    # these tests feed forward-positive speeds, so they use wheel_sign=+1 unless told otherwise
+    ekf = PositionFilter(EkfConfig(wheel_sign=1.0) if config is None else config)
     ekf.update_pose(0.0, 0.0, heading, at=0.0)
     return ekf
 
 
 class WheelSpeedTest(unittest.TestCase):
+    def test_the_default_reads_negative_telemetry_as_driving_forward(self):
+        # TEMPORARY convention: the rear encoders read negative when the robot drives forward
+        self.assertEqual(EkfConfig().wheel_sign, -1.0)
+        ekf = started(EkfConfig())
+        for step in range(1, 11):
+            ekf.update_wheel_speed(-0.18, -0.22, at=step * 0.2)
+        self.assertAlmostEqual(ekf.estimate(now=2.0).v_mps, 0.20, delta=0.01)
+
+    def test_a_positive_wheel_sign_reads_positive_telemetry_as_forward(self):
+        ekf = started(EkfConfig(wheel_sign=1.0))
+        for step in range(1, 11):
+            ekf.update_wheel_speed(0.2, 0.2, at=step * 0.2)
+        self.assertAlmostEqual(ekf.estimate(now=2.0).v_mps, 0.20, delta=0.01)
+
     def test_the_mean_of_the_rear_wheels_pulls_v_to_the_measured_speed(self):
         ekf = started()
         for step in range(1, 11):

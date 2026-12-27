@@ -25,6 +25,10 @@ class EkfConfig:
                                                    # vibration the idle noise above misses
     gyro_missing_noise_rad_s: float = 1.0  # provisional: heading process noise without gz
     gyro_max_age_s: float = 0.2            # no gz newer than this -> gyro is missing
+    # -- wheels ----------------------------------------------------------------
+    wheel_sign: float = -1.0               # TEMPORARY: the rear encoders currently read negative when
+                                           # the robot drives forward (STM32 left as is); set +1 once
+                                           # the encoder wiring/firmware reads positive going forward
     # -- process noise (provisional) -----------------------------------------
     position_process_noise_m_s: float = 0.02       # sigma of x, y per sqrt(second)
     speed_process_noise_mps_s: float = 0.2         # sigma of v per sqrt(second)
@@ -36,6 +40,10 @@ class EkfConfig:
     wheel_turn_noise_gain: float = 0.1     # extra wheel sigma (m/s) per rad/s of |gz| (skid)
     initial_speed_sigma_mps: float = 0.3   # unknown speed when the filter starts
     wheel_max_age_s: float = 1.0           # no wheel sample newer than this -> wheel missing
+    # -- camera delay ----------------------------------------------------------
+    pose_delay_ms: int = 150               # MEASURED: the camera pose is this much older than the
+                                           # gz and wheel samples that arrive with it (best lag-scan
+                                           # delay in 3 hand-driven runs); 0 turns compensation off
     # -- gate, recovery and "usable" (provisional) ---------------------------
     gate_chi2: float = 11.34               # ~99% for 3 degrees of freedom
     gate_reset_count: int = 5              # consecutive VALID poses rejected -> re-initialise
@@ -43,6 +51,7 @@ class EkfConfig:
 
 
 _POSITIVE_INTS = ("gate_reset_count", "pose_max_age_ms")
+MAX_POSE_DELAY_MS = 1000
 
 
 def ekf_environment_names() -> frozenset[str]:
@@ -57,6 +66,10 @@ def _parse(name: str, raw: str, kind: str) -> float | int:
             if not text.isdigit() or int(text) <= 0:
                 raise ValueError
             return int(text)
+        if kind == "delay":
+            if not text.isdigit() or int(text) > MAX_POSE_DELAY_MS:
+                raise ValueError
+            return int(text)
         value = float(text)
     except ValueError:
         value = math.nan
@@ -66,6 +79,9 @@ def _parse(name: str, raw: str, kind: str) -> float | int:
         return value
     if kind == "int":
         raise ValueError(f"{ENV_PREFIX}{name.upper()} must be a positive whole number, got {raw!r}")
+    if kind == "delay":
+        raise ValueError(f"{ENV_PREFIX}{name.upper()} must be a whole number of "
+                         f"milliseconds from 0 to {MAX_POSE_DELAY_MS}, got {raw!r}")
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{ENV_PREFIX}{name.upper()} must be a positive number, got {raw!r}")
     return value
@@ -79,7 +95,8 @@ def load_ekf_config(environ: Mapping[str, str] | None = None) -> EkfConfig:
         raw = environ.get(ENV_PREFIX + field.name.upper())
         if raw is None:
             continue
-        kind = ("sign" if field.name == "gyro_sign"
+        kind = ("sign" if field.name in ("gyro_sign", "wheel_sign")
+                else "delay" if field.name == "pose_delay_ms"
                 else "int" if field.name in _POSITIVE_INTS else "float")
         values[field.name] = _parse(field.name, raw, kind)
     return EkfConfig(**values)

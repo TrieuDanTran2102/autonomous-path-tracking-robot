@@ -13,6 +13,15 @@ class LoadConfigTest(unittest.TestCase):
         self.assertEqual(EkfConfig().gyro_noise_rad_s, 0.002)
         self.assertEqual(EkfConfig().gyro_sign, 1.0)
 
+    def test_the_pose_delay_defaults_to_the_measured_150_ms_and_zero_turns_it_off(self):
+        self.assertEqual(EkfConfig().pose_delay_ms, 150)
+        self.assertEqual(load_ekf_config({"PI_EKF_POSE_DELAY_MS": "0"}).pose_delay_ms, 0)
+        self.assertEqual(load_ekf_config({"PI_EKF_POSE_DELAY_MS": " 1000 "}).pose_delay_ms, 1000)
+
+    def test_the_wheel_sign_defaults_to_negative_until_the_encoders_read_forward_positive(self):
+        self.assertEqual(EkfConfig().wheel_sign, -1.0)
+        self.assertEqual(load_ekf_config({"PI_EKF_WHEEL_SIGN": "1"}).wheel_sign, 1.0)
+
     def test_variables_override_the_defaults(self):
         config = load_ekf_config({"PI_EKF_GYRO_SIGN": "-1", "PI_EKF_POSE_XY_NOISE_M": "0.05",
                                   "PI_EKF_GATE_RESET_COUNT": "7", "PI_EKF_POSE_MAX_AGE_MS": " 800 "})
@@ -23,9 +32,11 @@ class LoadConfigTest(unittest.TestCase):
     def test_bad_values_raise_with_the_variable_name(self):
         cases = {
             "PI_EKF_GYRO_SIGN": ["0", "2", "x", ""],
+            "PI_EKF_WHEEL_SIGN": ["0", "2", "x", ""],
             "PI_EKF_POSE_XY_NOISE_M": ["0", "-0.1", "abc", "nan", "inf", ""],
             "PI_EKF_GATE_RESET_COUNT": ["0", "-1", "2.5", "abc", ""],
             "PI_EKF_POSE_MAX_AGE_MS": ["0", "1.5", "-5"],
+            "PI_EKF_POSE_DELAY_MS": ["1001", "-1", "1.5", "abc", ""],
         }
         for name, values in cases.items():
             for value in values:

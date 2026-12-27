@@ -3,9 +3,11 @@
     python -m robot_pi.diagnostics.replay_ekf <ekf.jsonl> [--set name=value ...] [--lag-scan]
 
 `--set` overrides one EkfConfig value (e.g. --set pose_xy_noise_m=0.03) so noise can be
-tuned against a real drive. `--lag-scan` replays with the camera poses moved earlier by
-0..300 ms and prints the residual for each: with the robot moving, the smallest residual
-points at the pose delay. A stationary robot gives no information.
+tuned against a real drive. The log holds each camera pose at its Pi receive time and the
+replay moves it earlier by the config's `pose_delay_ms`, as the live filter does (`--set
+pose_delay_ms=0` replays without compensation). `--lag-scan` replays with the poses moved
+earlier by 0..300 ms and prints the residual for each: with the robot moving, the smallest
+residual points at the pose delay to configure. A stationary robot gives no information.
 """
 
 from __future__ import annotations
@@ -53,9 +55,12 @@ def config_from(recorded: dict, overrides: dict | None = None) -> EkfConfig:
     return EkfConfig(**values)
 
 
-def replay(events: list[dict], config: EkfConfig, pose_delay_s: float = 0.0) -> dict:
+def replay(events: list[dict], config: EkfConfig, pose_delay_s: float | None = None) -> dict:
     """Run the events through a fresh filter; returns counts and how far the estimate sat
-    from each camera pose it was about to accept (the innovation)."""
+    from each camera pose it was about to accept (the innovation). Poses are moved earlier by
+    `pose_delay_s`, by default the config's `pose_delay_ms`."""
+    if pose_delay_s is None:
+        pose_delay_s = config.pose_delay_ms / 1000.0
     def when(event):
         return event["at"] - (pose_delay_s if event["k"] == "pose" else 0.0)
 
@@ -86,7 +91,8 @@ def replay(events: list[dict], config: EkfConfig, pose_delay_s: float = 0.0) -> 
 
     span = (ordered[-1]["at"] - ordered[0]["at"]) if ordered else 0.0
     return {
-        "duration_s": round(span, 3), "events": counts,
+        "duration_s": round(span, 3), "pose_delay_ms": round(pose_delay_s * 1000),
+        "events": counts,
         "poses_accepted": outcomes[POSE_ACCEPTED], "poses_rejected": outcomes[POSE_REJECTED],
         "restarts": ekf.reinitializations,
         "rms_xy_m": rms(residuals_xy), "max_xy_m": max(residuals_xy, default=None),

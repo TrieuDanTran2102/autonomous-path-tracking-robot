@@ -2,7 +2,10 @@
 
 Pure logic: no clock, no threads, no I/O, no numpy. The caller hands every event its time
 (seconds on any monotonic clock, here the Pi's receive time) and must feed events in time
-order; an event older than the filter is applied at the filter's own time.
+order; an event older than the filter is applied at the filter's own time. A late event (the
+camera pose, which was captured before it arrived) is applied in order by the caller:
+`snapshot()` before each event, `restore()` to the one before the late event's time, then
+the late event and every event after it again (see ekf_runner).
 
   predict : theta' = gz, x' = v cos(theta), y' = v sin(theta), v random walk
   pose    : measures x, y, theta (Mahalanobis gate, re-initialise after repeated rejects)
@@ -131,7 +134,10 @@ class PositionFilter:
         self._last_gyro_at = at
 
     def update_wheel_speed(self, left_mps: float, right_mps: float, at: float) -> None:
-        """Rear wheel speeds in m/s; only their mean measures v."""
+        """Rear wheel speeds in m/s as telemetry reports them; only their mean measures v.
+
+        `wheel_sign` turns the telemetry convention into "forward is positive".
+        """
         if not (math.isfinite(left_mps) and math.isfinite(right_mps)):
             return
         self.predict(at)
@@ -140,7 +146,7 @@ class PositionFilter:
             return
         c = self.config
         sigma = c.wheel_speed_noise_mps + c.wheel_turn_noise_gain * abs(self._gyro_rate_now())
-        self._correct([[0.0, 0.0, 0.0, 1.0]], [(left_mps + right_mps) / 2.0 - self._x[3]],
+        self._correct([[0.0, 0.0, 0.0, 1.0]], [c.wheel_sign * (left_mps + right_mps) / 2.0 - self._x[3]],
                       [sigma ** 2])
 
     # -- camera pose -------------------------------------------------------------
@@ -262,6 +268,21 @@ class PositionFilter:
     def _finite(self) -> bool:
         return (all(math.isfinite(v) for v in self._x)
                 and all(math.isfinite(v) for row in self._p for v in row))
+
+    # -- history for delay compensation ----------------------------------------------
+
+    def snapshot(self) -> tuple:
+        """Everything `restore` needs to put the filter back exactly as it is now."""
+        return (list(self._x), [row[:] for row in self._p], self._time, self._gyro_rate,
+                self._last_gyro_at, self._last_wheel_at, self._last_camera_at,
+                self._rejected_in_a_row, self.initialized, self.reinitializations)
+
+    def restore(self, snapshot: tuple) -> None:
+        (x, p, self._time, self._gyro_rate, self._last_gyro_at, self._last_wheel_at,
+         self._last_camera_at, self._rejected_in_a_row, self.initialized,
+         self.reinitializations) = snapshot
+        self._x = list(x)
+        self._p = [row[:] for row in p]
 
     # -- reading ----------------------------------------------------------------------
 
