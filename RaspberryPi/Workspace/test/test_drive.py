@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import drive as drive_cli
-from robot_pi.api.http_server import PiHttpServer
+from robot_pi.api.http_server import MOTOR_LINK_MAX_ACK_AGE_MS, PiHttpServer
 from robot_pi.app.pi_service import robot_command
 from robot_pi.drive.drive_config import (
     ACTIONS, TURN_INNER_SCALE, DriveConfig, signed_targets,
@@ -281,6 +281,22 @@ class ServiceRouteTest(DriveCase):
         with patch("robot_pi.api.http_server.LOOPBACK", frozenset()):
             self.assertEqual(post(json.dumps({"action": "forward", "duration_s": 1})), 403)
         self.assertEqual(self.stm32.received, [])
+
+
+class HeartbeatTest(DriveCase):
+    def test_steady_speed_commands_do_not_starve_the_heartbeat(self):
+        """The path follower sends 0x70 at 10 Hz; its link check needs fresh heartbeat ACKs."""
+        oldest = 0
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            self.uart.alive()
+            self.uart.send(Command.SET_REAR_SPEED_PERCENT, 0x1919)
+            time.sleep(0.05)
+            if time.monotonic() > end - 1.0:
+                age = self.uart.heartbeat_ack_age_ms()
+                self.assertIsNotNone(age)
+                oldest = max(oldest, age)
+        self.assertLess(oldest, MOTOR_LINK_MAX_ACK_AGE_MS)
 
 
 class ContractTest(unittest.TestCase):
