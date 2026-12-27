@@ -5,13 +5,17 @@ The vehicle model (speed per percent, track width, motor lag, wheel mismatch, po
 is an assumption of this simulation, not a measurement of the real robot.
 """
 
+import contextlib
 import http.client
+import io
 import itertools
 import json
 import math
 import random
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from robot_pi.api.http_server import PiHttpServer
 from robot_pi.app.pi_service import robot_command
@@ -369,6 +373,62 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual((body["state"], body["mission_ready"], body["enabled"]),
                          ("IDLE", "b" * 64, True))
+
+
+class RunLogTest(unittest.TestCase):
+    def run_logged(self, directory, points=((0.6, 0.0), (0.6, 0.4))):
+        world = World()
+        stm32 = FakeStm32(world)
+        runner = MissionRunner(stm32, world.intake, FollowerConfig(enabled=True),
+                               clock=lambda: world.now, sleep=world.sleep, log_dir=directory)
+        runner.set_mission({"waypoints": [{"x_m": x, "y_m": y} for x, y in points]}, "c" * 64)
+        self.assertEqual(runner.start(), {"mission_state": "STARTING"})
+        return finish(self, runner)
+
+    def test_a_run_writes_one_csv_and_the_plot_tool_reads_it(self):
+        from robot_pi.diagnostics.plot_mission_run import load_run
+        from robot_pi.diagnostics.plot_mission_run import main as plot_main
+        with tempfile.TemporaryDirectory() as tmp:
+            status = self.run_logged(Path(tmp))
+            self.assertEqual(status["state"], DONE)
+            run_csv = Path(status["log_file"])
+            self.assertTrue(run_csv.name.startswith("run_") and "_cccccccc" in run_csv.name)
+            plan, rows, ending = load_run(run_csv)
+            self.assertEqual(plan[1:], [(0.6, 0.0), (0.6, 0.4)])
+            self.assertEqual(ending, "DONE,mission_complete")
+            self.assertGreater(len(rows), 10)
+            self.assertEqual(rows[0]["t_s"], "0.0")
+            self.assertIn("TURN", {row["mode"] for row in rows})
+            self.assertTrue(all(abs(int(r["left_pct"])) <= 30 for r in rows))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(plot_main([str(run_csv)]), 0)
+            self.assertIn("<polyline", run_csv.with_suffix(".svg").read_text(encoding="utf-8"))
+
+    def test_a_stopped_run_records_the_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = World()
+            stm32 = FakeStm32(world)
+            runner = MissionRunner(stm32, world.intake, FollowerConfig(enabled=True),
+                                   clock=lambda: world.now, sleep=world.sleep,
+                                   log_dir=Path(tmp))
+            runner.set_mission({"waypoints": [{"x_m": 1.5, "y_m": 0.0}]}, "d" * 64)
+            world.at(2.0, lambda: setattr(world, "pose_status", "MARKER_MISSING"))
+            runner.start()
+            status = finish(self, runner)
+            self.assertEqual((status["state"], status["reason"]), (STOPPED, "pose_unusable"))
+            from robot_pi.diagnostics.plot_mission_run import load_run
+            self.assertEqual(load_run(Path(status["log_file"]))[2], "STOPPED,pose_unusable")
+
+    def test_an_unwritable_folder_does_not_stop_the_mission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "file"
+            blocker.write_text("x")
+            status = self.run_logged(blocker / "runs")
+            self.assertEqual(status["state"], DONE)
+            self.assertIsNone(status["log_file"])
+
+    def test_no_folder_no_log(self):
+        self.assertIsNone(self.run_logged(None)["log_file"])
 
 
 if __name__ == "__main__":

@@ -51,7 +51,8 @@ typedef enum
     MOTOR_CONSOLE_P_CONTROL,
     MOTOR_CONSOLE_RAMP_STOP,
     MOTOR_CONSOLE_COAST,
-    MOTOR_CONSOLE_BRAKE
+    MOTOR_CONSOLE_BRAKE,
+    MOTOR_CONSOLE_TOUR_OPEN      /* onboard route, fixed duty per side (no encoder) */
 } motor_console_mode_t;
 
 typedef enum
@@ -84,6 +85,53 @@ static float duty_rear_left;
 static float duty_rear_right;
 static auto_route_step_t auto_route_step;
 static uint32_t auto_route_deadline_ms;
+
+/*
+ * "route tour": a speed-controlled onboard route that keeps running after the
+ * console cable is removed. forward, left 90, forward, right 90, forward,
+ * rotate 180, with a zero-speed pause between moves. Turns are timed, so
+ * calibrate turnms/back on the floor. Settings live until reset.
+ */
+#define TOUR_MAX_STEPS 12U
+typedef struct
+{
+    float left_rpm;
+    float right_rpm;
+    uint32_t duration_ms;
+    const char *name;
+} tour_step_t;
+
+static tour_step_t tour_steps[TOUR_MAX_STEPS];
+static uint8_t tour_length;
+static uint8_t tour_index;
+static uint8_t tour_active;
+static uint8_t tour_loop;
+/* Route shapes. tour: forward, left, forward, right, forward, rotate 180.
+ * square: forward, left. zigzag: forward, left, forward, right. A pause
+ * (wheels at zero) separates every move. */
+#define TOUR_SHAPE_TOUR   0U
+#define TOUR_SHAPE_SQUARE 1U
+#define TOUR_SHAPE_ZIGZAG 2U
+static uint8_t tour_shape;
+/* Open loop (default): fixed duty, independent of the encoders, a pause is a real
+ * stop. P: closed-loop RPM, needs encoders that read positive when driving forward. */
+static uint8_t tour_open;
+static uint32_t tour_duty_pct;       /* open loop: straight duty */
+static uint32_t tour_turn_duty_pct;  /* open loop: outer wheel duty in a turn */
+static float tour_open_left;         /* open loop: current side command, -1..1 */
+static float tour_open_right;
+static uint32_t tour_pass;
+static uint32_t tour_deadline_ms;
+static uint32_t tour_speed_rpm;
+static uint32_t tour_turn_rpm;
+static uint32_t tour_forward_ms;
+static uint32_t tour_turn_ms;
+static uint32_t tour_back_ms;
+static uint32_t tour_pause_ms;
+/* Inner wheel during a turn, percent of the turn speed: -100 spins in place,
+ * 0 pivots on the inner side, >0 is an arc. The 4-wheel car cannot spin on the
+ * floor (27/12), so the default is an arc like the open-loop demo's curve. */
+static int32_t tour_inner_pct;
 static uint8_t motion_initialized;
 
 static unsigned long duty_percent(float duty)
@@ -122,6 +170,12 @@ static void print_help(void)
         "maneuvers: turn left | turn right | rotate left | rotate right");
     (void)STATUS_INFO(
         "auto route: route demo | route status | route stop");
+    (void)STATUS_INFO(
+        "route (no cable): route tour|square|zigzag [loop] | route show | route status");
+    (void)STATUS_INFO(
+        "route set mode open|p | duty|tduty <%%> | speed|turn <rpm> | fwd|turnms|back|pause <ms>");
+    (void)STATUS_INFO(
+        "route set inner -100..100 (%% of turn speed; -100 spin, 20 arc default)");
     (void)STATUS_INFO(
         "set duty: duty fl 0..100 | duty fr 0..100 | duty rl 0..100 | duty rr 0..100");
     (void)STATUS_INFO(
@@ -278,6 +332,7 @@ static void start_auto_route(uint32_t now_ms)
 static void stop_auto_route(const char *message)
 {
     auto_route_step = AUTO_ROUTE_IDLE;
+    tour_active = 0U;
     speed_controller_set_enabled(console_speed_controllers, 0);
     (void)motor_control_stop_all();
     console_mode = MOTOR_CONSOLE_STOPPED;
@@ -307,6 +362,251 @@ static void update_auto_route(uint32_t now_ms)
             return;
     }
     select_auto_route_step(next_step, now_ms);
+}
+
+static void tour_defaults(void)
+{
+    tour_speed_rpm = 150U;   /* 30 %, about 0.51 m/s with 65 mm wheels */
+    tour_turn_rpm = 200U;    /* 40 %; Kp 0.02 needs this much to spin on the floor */
+    tour_forward_ms = 5000U;
+    tour_turn_ms = 800U;
+    tour_back_ms = 1600U;
+    tour_pause_ms = 400U;
+    tour_inner_pct = 20;
+    tour_open = 1U;
+    tour_duty_pct = 100U;
+    tour_turn_duty_pct = 100U;
+}
+
+static void tour_add(float left_rpm, float right_rpm, uint32_t duration_ms, const char *name)
+{
+    if ((duration_ms == 0U) || (tour_length >= TOUR_MAX_STEPS)) return;
+    tour_steps[tour_length].left_rpm = left_rpm;
+    tour_steps[tour_length].right_rpm = right_rpm;
+    tour_steps[tour_length].duration_ms = duration_ms;
+    tour_steps[tour_length].name = name;
+    ++tour_length;
+}
+
+static void tour_build(void)
+{
+    /* Open loop: side commands as duty fractions; P: RPM targets. */
+    float v = (tour_open != 0U) ? (float)tour_duty_pct / 100.0F : (float)tour_speed_rpm;
+    float w = (tour_open != 0U) ? (float)tour_turn_duty_pct / 100.0F : (float)tour_turn_rpm;
+    float inner = w * (float)tour_inner_pct / 100.0F;
+    tour_length = 0U;
+    if (tour_shape != TOUR_SHAPE_TOUR)
+    {
+        tour_add(v, v, tour_forward_ms, "forward");
+        tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+        tour_add(inner, w, tour_turn_ms, "left 90");
+        tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+        if (tour_shape == TOUR_SHAPE_ZIGZAG)
+        {
+            tour_add(v, v, tour_forward_ms, "forward");
+            tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+            tour_add(w, inner, tour_turn_ms, "right 90");
+            tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+        }
+        return;
+    }
+    tour_add(v, v, tour_forward_ms, "forward 1/3");
+    tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+    tour_add(inner, w, tour_turn_ms, "left 90");
+    tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+    tour_add(v, v, tour_forward_ms, "forward 2/3");
+    tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+    tour_add(w, inner, tour_turn_ms, "right 90");
+    tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+    tour_add(v, v, tour_forward_ms, "forward 3/3");
+    tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+    tour_add(inner, w, tour_back_ms, "rotate 180");
+    if (tour_loop != 0U) tour_add(0.0F, 0.0F, tour_pause_ms, "pause");
+}
+
+static int tour_select(uint32_t now_ms)
+{
+    const tour_step_t *next = &tour_steps[tour_index];
+    float scale = (tour_open != 0U) ? 100.0F : 1.0F;
+    if (tour_open != 0U)
+    {
+        tour_open_left = next->left_rpm;
+        tour_open_right = next->right_rpm;
+    }
+    else if (robot_set_rear_speed_targets(next->left_rpm, next->right_rpm) != ROBOT_OK)
+        return -1;
+    tour_deadline_ms = now_ms + next->duration_ms;
+    (void)STATUS_INFO("tour step %lu/%lu (pass %lu): %s L=%ld R=%ld %s, %lu ms",
+                      (unsigned long)(tour_index + 1U), (unsigned long)tour_length,
+                      (unsigned long)tour_pass, next->name,
+                      scaled_long(next->left_rpm, scale), scaled_long(next->right_rpm, scale),
+                      (tour_open != 0U) ? "% duty" : "rpm",
+                      (unsigned long)next->duration_ms);
+    return 0;
+}
+
+static const char *tour_shape_name(uint8_t shape)
+{
+    if (shape == TOUR_SHAPE_SQUARE) return "square";
+    if (shape == TOUR_SHAPE_ZIGZAG) return "zigzag";
+    return "tour";
+}
+
+static void start_tour(uint32_t now_ms, uint8_t loop, uint8_t shape)
+{
+    robot_result_t result = ROBOT_ERROR_INVALID_ARGUMENT;
+    auto_route_step = AUTO_ROUTE_IDLE;
+    tour_active = 0U;
+    tour_loop = loop;
+    tour_shape = shape;
+    tour_build();
+    tour_index = 0U;
+    tour_pass = 1U;
+    if (tour_open != 0U)
+    {
+        speed_controller_set_enabled(console_speed_controllers, 0);
+        tour_open_left = 0.0F;
+        tour_open_right = 0.0F;
+        result = robot_result_from_motor(motor_control_enable());
+        if (result == ROBOT_OK)
+        {
+            console_mode = MOTOR_CONSOLE_TOUR_OPEN;
+            reset_report_baseline(now_ms);
+        }
+    }
+    /* P: the first step always moves (speed and forward time are never zero). */
+    else if (robot_set_rear_speed_targets(tour_steps[0].left_rpm,
+                                          tour_steps[0].right_rpm) == ROBOT_OK)
+        result = robot_enable_rear_speed_control();
+    if (result != ROBOT_OK)
+    {
+        speed_controller_set_enabled(console_speed_controllers, 0);
+        (void)motor_control_stop_all();
+        console_mode = MOTOR_CONSOLE_STOPPED;
+        (void)STATUS_WARN("route tour rejected: %s", robot_result_name(result));
+        return;
+    }
+    tour_active = 1U;
+    (void)STATUS_INFO("route tour started (%s, %s); the cable can be removed; stop with "
+                      "'route stop', 'stop' or the power switch",
+                      tour_shape_name(shape),
+                      (loop != 0U) ? "loop until stopped" : "one pass");
+    (void)STATUS_INFO("route control: %s",
+                      (tour_open != 0U) ? "open loop (fixed duty, no encoder)"
+                                        : "P speed control (encoders)");
+    (void)tour_select(now_ms);
+}
+
+static void update_tour(uint32_t now_ms)
+{
+    if (tour_active == 0U) return;
+    if ((tour_open != 0U) ? (console_mode != MOTOR_CONSOLE_TOUR_OPEN)
+                          : ((console_mode != MOTOR_CONSOLE_P_CONTROL) ||
+                             (speed_controller_is_enabled(console_speed_controllers) == 0)))
+    {
+        /* STOP from the Pi, a failsafe or a motor fault took the wheels away. */
+        tour_active = 0U;
+        (void)STATUS_INFO("route tour ended: speed control was stopped");
+        return;
+    }
+    if ((int32_t)(now_ms - tour_deadline_ms) < 0) return;
+    if (++tour_index >= tour_length)
+    {
+        if (tour_loop == 0U)
+        {
+            tour_active = 0U;
+            if (tour_open != 0U)
+            {
+                (void)motor_control_stop_all();
+                console_mode = MOTOR_CONSOLE_STOPPED;
+            }
+            else
+                (void)robot_disable_rear_speed_control();
+            (void)STATUS_INFO("route tour complete; all wheels stopped");
+            return;
+        }
+        tour_index = 0U;
+        ++tour_pass;
+    }
+    if (tour_select(now_ms) != 0) stop_auto_route("route tour target rejected; all wheels stopped");
+}
+
+static void print_tour_settings(void)
+{
+    (void)STATUS_INFO("route tour: mode=%s, duty=%lu %%, tduty=%lu %%, speed=%lu rpm, "
+                      "turn=%lu rpm, inner=%ld %%, fwd=%lu ms, turnms=%lu ms, back=%lu ms, "
+                      "pause=%lu ms",
+                      (tour_open != 0U) ? "open" : "p",
+                      (unsigned long)tour_duty_pct, (unsigned long)tour_turn_duty_pct,
+                      (unsigned long)tour_speed_rpm, (unsigned long)tour_turn_rpm,
+                      (long)tour_inner_pct, (unsigned long)tour_forward_ms,
+                      (unsigned long)tour_turn_ms, (unsigned long)tour_back_ms,
+                      (unsigned long)tour_pause_ms);
+}
+
+static void execute_tour_setting(const char *text)
+{
+    static const struct
+    {
+        const char *prefix;
+        uint32_t *value;
+        uint32_t min;
+        uint32_t max;
+    } settings[] = {
+        { "duty ", &tour_duty_pct, 1U, 100U },
+        { "tduty ", &tour_turn_duty_pct, 1U, 100U },
+        { "speed ", &tour_speed_rpm, 1U, 500U },
+        { "turn ", &tour_turn_rpm, 1U, 500U },
+        { "fwd ", &tour_forward_ms, 100U, 10000U },
+        { "turnms ", &tour_turn_ms, 50U, 10000U },
+        { "back ", &tour_back_ms, 50U, 10000U },
+        { "pause ", &tour_pause_ms, 0U, 5000U },
+    };
+    if ((strcmp(text, "mode open") == 0) || (strcmp(text, "mode p") == 0))
+    {
+        tour_open = (uint8_t)(text[5] == 'o');
+        print_tour_settings();
+        if (tour_active != 0U)
+            (void)STATUS_INFO("route tour: new values apply at the next route start");
+        return;
+    }
+    if (strncmp(text, "inner ", 6U) == 0)
+    {
+        const char *number = text + 6U;
+        char *end;
+        long value;
+        if ((*number == '-') || ((*number >= '0') && (*number <= '9')))
+        {
+            value = strtol(number, &end, 10);
+            if ((end != number) && (*end == '\0') && (value >= -100L) && (value <= 100L))
+            {
+                tour_inner_pct = (int32_t)value;
+                print_tour_settings();
+                return;
+            }
+        }
+        (void)STATUS_WARN("invalid route inner; use -100 (spin) .. 0 (pivot) .. 100");
+        return;
+    }
+    for (size_t i = 0U; i < sizeof(settings) / sizeof(settings[0]); ++i)
+    {
+        size_t length = strlen(settings[i].prefix);
+        const char *number = text + length;
+        char *end;
+        unsigned long value;
+        if (strncmp(text, settings[i].prefix, length) != 0) continue;
+        if ((*number < '0') || (*number > '9')) break;
+        value = strtoul(number, &end, 10);
+        if ((*end != '\0') || (value < settings[i].min) || (value > settings[i].max)) break;
+        *settings[i].value = (uint32_t)value;
+        print_tour_settings();
+        if (tour_active != 0U)
+            (void)STATUS_INFO("route tour: new values apply at the next route start");
+        return;
+    }
+    (void)STATUS_WARN("invalid route setting; mode open|p, duty|tduty 1..100 %%, "
+                      "speed|turn 1..500 rpm, fwd 100..10000 ms, turnms|back 50..10000 ms, "
+                      "pause 0..5000 ms");
 }
 
 static robot_result_t select_manual_maneuver(motor_console_mode_t mode, const char *name)
@@ -802,17 +1102,58 @@ static void execute_command(uint32_t now_ms)
 
     if (strcmp(command, "route demo") == 0)
     {
+        tour_active = 0U;
         start_auto_route(now_ms);
+        return;
+    }
+    if ((strcmp(command, "route tour") == 0) || (strcmp(command, "route tour loop") == 0))
+    {
+        start_tour(now_ms, (uint8_t)(command[10] != '\0'), TOUR_SHAPE_TOUR);
+        return;
+    }
+    if ((strcmp(command, "route square") == 0) || (strcmp(command, "route square loop") == 0))
+    {
+        start_tour(now_ms, (uint8_t)(command[12] != '\0'), TOUR_SHAPE_SQUARE);
+        return;
+    }
+    if ((strcmp(command, "route zigzag") == 0) || (strcmp(command, "route zigzag loop") == 0))
+    {
+        start_tour(now_ms, (uint8_t)(command[12] != '\0'), TOUR_SHAPE_ZIGZAG);
+        return;
+    }
+    if (strncmp(command, "route set ", 10U) == 0)
+    {
+        execute_tour_setting(command + 10U);
+        return;
+    }
+    if (strcmp(command, "route show") == 0)
+    {
+        print_tour_settings();
         return;
     }
     if (strcmp(command, "route status") == 0)
     {
-        (void)STATUS_INFO("route status: %s", auto_route_step_name(auto_route_step));
+        if (tour_active != 0U)
+            (void)STATUS_INFO("route status: tour step %lu/%lu (pass %lu): %s",
+                              (unsigned long)(tour_index + 1U), (unsigned long)tour_length,
+                              (unsigned long)tour_pass, tour_steps[tour_index].name);
+        else
+            (void)STATUS_INFO("route status: %s", auto_route_step_name(auto_route_step));
         return;
     }
     if (strcmp(command, "route stop") == 0)
     {
         stop_auto_route("route stopped by command; all wheels disabled");
+        return;
+    }
+    if ((tour_active != 0U) && (length > 0U))
+    {
+        /* With the cable unplugged a floating RX can deliver noise lines, and the
+         * GUI sends its own sync commands: only an explicit stop ends the tour. */
+        if (strcmp(command, "stop") == 0)
+            stop_auto_route("route tour stopped by command; all wheels disabled");
+        else
+            (void)STATUS_WARN("line ignored during route tour; send 'route stop' or 'stop'");
         return;
     }
     if ((auto_route_step != AUTO_ROUTE_IDLE) && (length > 0U))
@@ -1030,6 +1371,12 @@ static robot_result_t apply_motor_command(void)
         fl = duty_front_left; rl = duty_rear_left;
         fr = -duty_front_right; rr = -duty_rear_right;
     }
+    else if (console_mode == MOTOR_CONSOLE_TOUR_OPEN)
+    {
+        /* Per-wheel calibration times the route's side command; 0 ramps to a stop. */
+        fl = duty_front_left * tour_open_left; rl = duty_rear_left * tour_open_left;
+        fr = duty_front_right * tour_open_right; rr = duty_rear_right * tour_open_right;
+    }
     else
         return ROBOT_ERROR_INVALID_STATE;
 
@@ -1139,6 +1486,13 @@ void motor_console_init(UART_HandleTypeDef *uart)
     previous_report_ms = 0U;
     auto_route_step = AUTO_ROUTE_IDLE;
     auto_route_deadline_ms = 0U;
+    tour_active = 0U;
+    tour_loop = 0U;
+    tour_shape = TOUR_SHAPE_TOUR;
+    tour_open_left = 0.0F;
+    tour_open_right = 0.0F;
+    tour_length = 0U;
+    tour_defaults();
     motion_initialized = 1U;
     if (HAL_UART_Receive_DMA(console_uart, console_rx_ring,
                              MOTOR_CONSOLE_RX_RING_SIZE) == HAL_OK)
@@ -1160,6 +1514,7 @@ void motor_console_process(uint32_t now_ms)
 
     read_commands(now_ms);
     update_auto_route(now_ms);
+    update_tour(now_ms);
     if ((console_mode != MOTOR_CONSOLE_STOPPED) &&
         (console_mode != MOTOR_CONSOLE_RAMP_STOP) &&
         !motor_control_is_enabled())

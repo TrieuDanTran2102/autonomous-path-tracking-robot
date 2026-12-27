@@ -1,0 +1,89 @@
+"""One CSV per mission run: pose, follower decision and wheel command every control tick.
+
+Recording never stops the vehicle: any OSError turns the recorder off and is reported
+in `fault`.
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import math
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+
+log = logging.getLogger("mission")
+COLUMNS = ("t_s", "x_m", "y_m", "heading_deg", "quality", "mode", "waypoint",
+           "distance_m", "heading_error_deg", "left_pct", "right_pct")
+
+
+class RunRecorder:
+    def __init__(self, directory: Path | None, digest: str,
+                 waypoints: Sequence[tuple[float, float]], start_pose: tuple[float, float],
+                 clock: Callable[[], float] = time.monotonic):
+        self.fault: str | None = None
+        self.path: Path | None = None
+        self._file = None
+        self._writer = None
+        self._clock = clock
+        self._started = clock()
+        if directory is None:
+            return
+        try:
+            directory = Path(directory)
+            directory.mkdir(parents=True, exist_ok=True)
+            stem = f"run_{datetime.now():%Y%m%d_%H%M%S}_{digest[:8]}"
+            # The plan starts where the vehicle started, as the follower drives from there.
+            with (directory / f"{stem}_waypoints.csv").open("w", newline="",
+                                                            encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("index", "x_m", "y_m"))
+                writer.writerow(("start", round(start_pose[0], 4), round(start_pose[1], 4)))
+                for index, (x, y) in enumerate(waypoints):
+                    writer.writerow((index, x, y))
+            self.path = directory / f"{stem}.csv"
+            self._file = self.path.open("w", newline="", encoding="utf-8")
+            self._writer = csv.writer(self._file)
+            self._writer.writerow(COLUMNS)
+            log.info("Mission log: %s", self.path)
+        except OSError as exc:
+            self._fail(exc)
+
+    def record(self, pose: dict, quality, command) -> None:
+        if self._writer is None:
+            return
+        try:
+            self._writer.writerow((
+                round(self._clock() - self._started, 3),
+                round(pose["x_m"], 4), round(pose["y_m"], 4),
+                round(math.degrees(pose["heading_rad"]), 2),
+                "" if quality is None else quality,
+                command.mode or "", command.waypoint_index,
+                "" if command.distance_m is None else round(command.distance_m, 4),
+                "" if command.heading_error_rad is None
+                else round(math.degrees(command.heading_error_rad), 2),
+                command.left, command.right))
+        except OSError as exc:
+            self._fail(exc)
+
+    def close(self, state: str, reason: str) -> None:
+        if self._file is None:
+            return
+        try:
+            self._file.write(f"# end,{state},{reason}\n")
+            self._file.close()
+        except OSError as exc:
+            self._fail(exc)
+        self._file = self._writer = None
+
+    def _fail(self, exc: OSError) -> None:
+        self.fault = str(exc)
+        log.error("Mission log disabled: %s", exc)
+        if self._file is not None:
+            try:
+                self._file.close()
+            except OSError:
+                pass
+        self._file = self._writer = None

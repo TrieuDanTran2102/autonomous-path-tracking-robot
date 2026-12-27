@@ -185,3 +185,65 @@ difference_counts_s, mismatch_percent
 - `--demo` tự chạy mỗi chế độ khoảng 3 giây theo thứ tự ở mục 2; không cần bo mạch.
 
 Kiểm tra parser: `python -m unittest test_motion_model.py` trong thư mục `software_read_encoder`.
+
+## 10. Demo đi thẳng, rẽ trái, rẽ phải bằng điều tốc (`demo_moves.py`)
+
+Chạy từ PC qua cáp CH340 (cùng cổng với GUI, nên **đóng GUI trước**), không cần Pi. Mỗi động tác
+dùng bộ P của firmware (`p target` + `p on`), khác `auto_route_uart.py` chạy vòng hở khoảng 100 %
+duty, đoạn thẳng 4 giây, quá dài cho sân 0,90 × 0,64 m.
+
+```powershell
+python demo_moves.py --port COM39 --route left --dry-run   # chỉ in lệnh, không chạy
+python demo_moves.py --port COM39 --route demo             # thẳng, trái, thẳng, phải, thẳng
+```
+
+- `--route`: `forward`, `reverse`, `left`, `right`, `demo`, `square` (4 cạnh, rẽ trái),
+  `tour` (thẳng, trái 90°, thẳng, phải 90°, thẳng, quay 180°; `--rotate180-s` mặc định 2 × `--turn-s`).
+- `--repeat N`: chạy lộ trình N vòng (mặc định 1); `--repeat 0` lặp mãi tới khi bấm Ctrl+C.
+- `--speed-rpm` / `--forward-s`: tốc độ (mặc định 150 RPM = 30 %) và thời gian mỗi đoạn thẳng.
+- `--turn-rpm` / `--turn-s`: tốc độ bánh ngoài (mặc định 200 RPM = 40 %) và thời gian rẽ; chỉnh
+  `--turn-s` tới khi xe quay được khoảng 90°.
+- `--turn-mode spin|arc`: xoay tại chỗ (L = −R) hoặc quay vòng cung (bánh trong =
+  `--arc-inner` × `--turn-rpm`, mặc định 0,2).
+- `--kp`: Kp gửi trước khi chạy (mặc định 0,02).
+
+Script luôn kết thúc bằng `p off` và `stop`, kể cả khi bấm Ctrl+C. Nếu rút cáp giữa chừng, firmware
+giữ mục tiêu cuối cùng: luôn để công tắc pin trong tầm tay.
+
+## 11. Lộ trình chạy trong STM32, rút cáp vẫn chạy (`route tour`)
+
+`demo_moves.py` cần cáp suốt quá trình. `route tour` thì do firmware tự chạy bằng bộ P: thẳng, trái
+90°, thẳng, phải 90°, thẳng, quay 180°, mỗi động tác cách nhau một khoảng nghỉ tốc độ 0.
+
+```powershell
+python start_onboard_route.py --port COM39 --tour --forward-ms 5000 --turn-ms 800 --back-ms 1600  # lặp tới khi dừng
+python start_onboard_route.py --port COM39 --tour --once      # chỉ 1 vòng
+python start_onboard_route.py --port COM39 --square --forward-ms 10000 --pause-ms 1000  # thẳng 10 s, dừng, trái, dừng, lặp
+python start_onboard_route.py --port COM39 --stop             # cắm lại cáp rồi dừng
+```
+
+Lệnh console tương ứng: `route set speed|turn <rpm>`, `route set fwd|turnms|back|pause <ms>`,
+`route show`, `route tour`, `route tour loop`, `route status`, `route stop`. Mặc định: 150 RPM,
+rẽ 200 RPM, thẳng 5000 ms, rẽ 800 ms, quay 180° 1600 ms, nghỉ 400 ms; giữ tới khi reset.
+
+Rẽ mặc định là **vòng cung**: bánh trong chạy 20 % tốc độ rẽ (`route set inner 20`,
+`--inner-pct 20`), giống kiểu cua của `route demo`. Xe 4 bánh không xoay tại chỗ nổi trên sàn;
+`--inner-pct -100` mới là xoay tại chỗ, `0` là xoay quanh bánh trong. Quay 180° theo vòng cung
+cần chỗ rộng hơn.
+
+Khi tour đang chạy, firmware **bỏ qua mọi dòng lệnh khác** (nhiễu RX lúc rút cáp, lệnh đồng bộ của
+GUI); chỉ `route stop`, `stop` hoặc STOP từ Pi mới dừng. Rẽ tính theo thời gian, nên chỉnh
+`--turn-ms`/`--back-ms` trên sàn cho đúng 90°/180°.
+
+### Vòng hở (mặc định) và `zigzag`
+
+Từ 27/12 các route chạy **vòng hở** theo mặc định (`route set mode open`): duty cố định như
+`route demo`, không dùng encoder, nên bước nghỉ là dừng thật. `--closed-loop` (`route set mode p`)
+dùng bộ P và chỉ đúng khi encoder RL/RR đều đọc **dương** lúc xe tiến.
+
+```powershell
+python flash_and_run.py --port COM13 --zigzag --duty 100 --turn-duty 100 --forward-ms 10000 --pause-ms 1000 --turn-ms 800
+```
+
+`zigzag`: thẳng, dừng, trái 90°, dừng, thẳng, dừng, phải 90°, dừng, lặp. `--duty` là duty đi
+thẳng, `--turn-duty` là duty bánh ngoài khi rẽ, bánh trong = `--inner-pct` × duty đó.

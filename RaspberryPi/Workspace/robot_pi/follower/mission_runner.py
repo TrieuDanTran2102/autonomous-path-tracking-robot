@@ -13,10 +13,12 @@ import math
 import threading
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from robot_pi.api.http_server import heartbeat_online
 from robot_pi.follower.follower_config import FollowerConfig
 from robot_pi.follower.path_follower import PathFollower, WheelCommand
+from robot_pi.follower.run_recorder import RunRecorder
 from robot_pi.uart.uart_commands import COMMAND_TIMEOUT_S
 from robot_pi.uart.uart_frame import Command
 
@@ -38,12 +40,15 @@ class _Fault(Exception):
 class MissionRunner:
     def __init__(self, uart, pose_intake, config: FollowerConfig, *,
                  clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 log_dir: Path | None = None) -> None:
         self._uart = uart
         self._pose = pose_intake
         self.config = config
         self._clock = clock
         self._sleep = sleep
+        self._log_dir = log_dir          # None: no mission CSV (tests)
+        self._recorder: RunRecorder | None = None
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._aborted = False
@@ -123,7 +128,7 @@ class MissionRunner:
         return {"state": state, "reason": None, "mission_sha256": None, "waypoint_count": 0,
                 "waypoint_index": 0, "mode": None, "distance_m": None,
                 "heading_error_deg": None, "last_command": None, "stop_confirmed": None,
-                "started_at_ms": None}
+                "started_at_ms": None, "log_file": None}
 
     def _session(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
         try:
@@ -137,6 +142,11 @@ class MissionRunner:
         except Exception:
             log.exception("Mission runner failed")
             self._stop_vehicle(STOPPED, "runner_exception")
+        finally:
+            if self._recorder is not None:
+                status = self.status()
+                self._recorder.close(status["state"], status["reason"] or "")
+                self._recorder = None
 
     def _prepare(self) -> None:
         """STOP -> SYNC -> START, each confirmed by the STM32, as the bench does."""
@@ -147,6 +157,13 @@ class MissionRunner:
     def _follow(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
         cfg = self.config
         follower = PathFollower(points, cfg, self._clock())
+        first = self._pose.snapshot()["latest"]
+        start = (first["pose"]["x_m"], first["pose"]["y_m"]) if first and first.get("pose") \
+            else points[0]
+        with self._lock:
+            digest = self._status["mission_sha256"] or "0" * 64
+        self._recorder = RunRecorder(self._log_dir, digest, points, start, self._clock)
+        self._update(log_file=None if self._recorder.path is None else str(self._recorder.path))
         speed_enabled = False
         next_tick = self._clock()
         while True:
@@ -161,6 +178,7 @@ class MissionRunner:
             command = follower.step(pose["x_m"], pose["y_m"], pose["heading_rad"],
                                     self._clock())
             self._record(command)
+            self._recorder.record(pose, snapshot["latest"].get("quality"), command)
             if command.fault:
                 raise _Fault(command.fault)
             if command.done:
