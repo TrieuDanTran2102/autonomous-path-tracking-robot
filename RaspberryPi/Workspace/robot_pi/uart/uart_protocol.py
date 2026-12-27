@@ -20,7 +20,7 @@ from robot_pi.uart.uart_commands import COMMAND_TIMEOUT_S, QUEUE_LEN, CommandEng
 from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, CRC8_INIT, CRC8_POLY, CRC8_XOROUT,
     DATA_LEN, FOOTER, HEADER, MOTOR_COMMANDS, PACKET_SIZE, SEQ_NONE,
-    STATUS_ERRORS, STATUS_EVENTS, Command, PacketParser, Status, StatusMsg, crc8, encode,
+    STATUS_ERRORS, STATUS_EVENTS, TELEMETRY_IDS, Command, PacketParser, Status, StatusMsg, crc8, encode,
     pack_rear_speed_percent, seq_str, status_to_str,
 )
 from robot_pi.uart.uart_link import LIVENESS_COMMANDS, UartLink
@@ -150,6 +150,9 @@ class UartProtocol:
     def request_rear_speed_control(self, enabled: bool) -> str:
         return self._commands.request_rear_speed_control(enabled)
 
+    def request_wheel_duty(self, wheel: str, percent: int) -> str:
+        return self._commands.request_wheel_duty(wheel, percent)
+
     def command_deadline(self, command_id: str) -> float | None:
         return self._commands.deadline(command_id)
 
@@ -164,6 +167,10 @@ class UartProtocol:
 
     def read_motor_telemetry(self) -> dict | None:
         return self._telemetry.read()
+
+    def read_wheel_pwm(self) -> dict | None:
+        """Newest RPM sample plus the PWM the firmware reports it is applying."""
+        return self._telemetry.read_with_pwm()
 
     def clear_motor_telemetry(self) -> None:
         self._telemetry.clear()
@@ -218,7 +225,7 @@ class UartProtocol:
                 log.error("UART read failed: %s", exc)
                 return
             for msg in self._parser.feed(chunk):
-                if msg.id in (Status.TELEMETRY_REAR_LEFT_RPM, Status.TELEMETRY_REAR_RIGHT_RPM):
+                if msg.id in TELEMETRY_IDS:
                     self._telemetry.accept(msg)
                     continue
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:

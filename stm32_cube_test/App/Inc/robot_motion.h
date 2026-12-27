@@ -41,6 +41,11 @@ robot_result_t robot_turn_right(void);
 robot_result_t robot_rotate_left(void);
 robot_result_t robot_rotate_right(void);
 
+/* Temporary duty for one wheel (motor_id_t order, 0..100 %), set by the Pi.
+ * It replaces the console duty until STOP, a console motion/duty command or an
+ * onboard route, so a Pi run never changes the duties saved for the console. */
+robot_result_t robot_set_wheel_duty_percent(uint8_t wheel, uint8_t percent);
+
 /* Stop modes. */
 robot_result_t robot_stop(void);
 robot_result_t robot_ramp_stop(void);

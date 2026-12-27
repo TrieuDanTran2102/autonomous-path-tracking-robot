@@ -65,6 +65,10 @@ typedef enum
     CMD_ENABLE_REAR_SPEED      = 0x71,
     CMD_DISABLE_REAR_SPEED     = 0x72,
 
+    /* data: percent 0..100 (low byte), wheel (high byte): 1=FL 2=FR 3=RL 4=RR.
+     * Wheel numbers start at 1 so data is never 0 and ACK echoes it as a tag. */
+    CMD_SET_WHEEL_DUTY         = 0x73,
+
     CMD_MAX_COMMANDS
 } uart_command_t;
 

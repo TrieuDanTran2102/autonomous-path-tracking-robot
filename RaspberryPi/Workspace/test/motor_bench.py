@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 import logging
+from pathlib import Path
 import queue
 from secrets import token_urlsafe
 import threading
@@ -13,6 +14,11 @@ import time
 from RaspberryPi.Workspace.test.motor_sequence_test import (
     FakeSerial, HEARTBEAT_FRESH_MS, HEARTBEAT_WAIT_S, POLL_S, wait_command,
 )
+from robot_pi.app.paths import DRIVE_CONFIG, DRIVE_LOG_DIR
+from robot_pi.drive.drive_config import DriveConfig, action_for, signed_targets
+from robot_pi.drive.run_log import RunLog
+from robot_pi.drive.runner import PwmCheck, send_duties
+from robot_pi.uart.uart_frame import WHEELS
 from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, Status, UartProtocol, encode
 
 
@@ -77,6 +83,9 @@ class BenchFakeSerial(FakeSerial):
                 self.target = (left, right)
                 self.target_fresh = True
                 yield encode(Status.ACK_MOTOR, message.data, message.seq)
+        elif command == Command.SET_WHEEL_DUTY:
+            yield encode(Status.ACK_UART, message.data, message.seq)
+            yield encode(Status.ACK_MOTOR, message.data, message.seq)
         elif command == Command.ENABLE_REAR_SPEED:
             yield encode(Status.ACK_UART, message.data, message.seq)
             reply = (Status.ACK_MOTOR if self.target_fresh and self.target != (0, 0)
@@ -93,8 +102,14 @@ class BenchFakeSerial(FakeSerial):
 
 
 class Bench(logging.Handler):
-    def __init__(self, uart: UartProtocol, *, real_uart: bool) -> None:
+    def __init__(self, uart: UartProtocol, *, real_uart: bool,
+                 config: DriveConfig | None = None, log_dir: Path | None = None) -> None:
         super().__init__()
+        # The simulated bench never touches the PWM or CSV files of the real robot.
+        self.config = config or DriveConfig(
+            DRIVE_CONFIG if real_uart else DRIVE_CONFIG.with_name("drive_sim.json"))
+        self.log_dir = log_dir or (DRIVE_LOG_DIR if real_uart else DRIVE_LOG_DIR / "simulated")
+        self.last_csv: str | None = None
         self.uart = uart
         self.real_uart = real_uart
         self.mode = "/dev/serial0" if real_uart else "Mô phỏng"
@@ -137,8 +152,12 @@ class Bench(logging.Handler):
                 "remaining_ms": remaining_ms,
                 "command_groups": {key: [command.name for command in values]
                                    for key, values in COMMAND_GROUPS.items()},
-                "events": list(self.events),
+                "events": list(self.events), "csv": self.last_csv,
             }
+        try:
+            state["drive_pwm"], state["drive_pwm_error"] = self.config.load(), None
+        except ValueError as exc:
+            state["drive_pwm"], state["drive_pwm_error"] = None, str(exc)
         state["heartbeat_age_ms"] = self.uart.heartbeat_ack_age_ms()
         return state
 
@@ -262,28 +281,64 @@ class Bench(logging.Handler):
 
     def _run_motor(self, action: BenchAction) -> bool:
         motor_confirmed = hold_complete = False
+        halting = action.command in HALT_COMMANDS
+        try:
+            duty = self.config.load()[action_for(action.command)]
+            run_log = RunLog(self.log_dir, "web_" + action.name.lower())
+        except (OSError, ValueError) as exc:
+            logging.error("Motor sequence not started: %s", exc)
+            return False
+        with self.guard:
+            self.last_csv = str(run_log.path)
+        logging.info("CSV %s", run_log.path)
+        check = PwmCheck(dict.fromkeys(WHEELS, 0) if halting
+                         else signed_targets(action.command, duty))
+        error = None
+
+        def confirm(command_id: str, label: str) -> None:
+            logging.info("%s command_id=%s", label, command_id)
+            run_log.reply(self._confirmed(command_id), label)
+
         try:
             self._prepare()
+            run_log.event("command", "STOP+SYNC+START", "executed")
+            if not halting:
+                send_duties(self.uart, duty, confirm)
+                run_log.targets = check.targets
             command_id = self.uart.request_bench_command(action.command)
             logging.info("Motor command=%s opcode=0x%02X command_id=%s",
                          action.command.name, action.command, command_id)
-            self._confirmed(command_id)
+            run_log.reply(self._confirmed(command_id))
             motor_confirmed = True
-            if action.command in HALT_COMMANDS:
+            if halting:
                 hold_complete = True
             else:
-                deadline = time.monotonic() + action.hold
+                started = time.monotonic()
+                deadline = started + action.hold
                 logging.info("Hold started duration_s=%.3f", action.hold)
                 while time.monotonic() < deadline:
                     self.uart.alive()
                     self._require_link()
+                    check.update(run_log.sample(self.uart, action.name),
+                                 time.monotonic() - started)
                     time.sleep(min(POLL_S, max(0, deadline - time.monotonic())))
                 hold_complete = True
                 logging.info("Hold ended")
         except (OSError, RuntimeError) as exc:
+            error = str(exc)
             logging.error("Motor sequence interrupted: %s", exc)
+        run_log.targets = dict.fromkeys(WHEELS, 0)
         stop_confirmed = self._stop_and_reset()
+        run_log.event("command", "STOP", "executed" if stop_confirmed else "failed")
         complete = motor_confirmed and hold_complete and stop_confirmed and not self.cancelled.is_set()
+        run_log.event("pwm_check", result="not_checked" if halting else check.result(), **{
+            f"applied_pwm_{wheel.lower()}_pct": value
+            for wheel, value in (check.settled or {}).items()})
+        run_log.event("summary", action.name, "complete" if complete else "incomplete", error)
+        run_log.close()
+        if not halting:
+            logging.info("PWM target=%s applied=%s check=%s",
+                         check.targets, check.settled, check.result())
         logging.info("Summary outcome=%s motor_confirmed=%s stop_confirmed=%s",
                      "complete" if complete else "incomplete", motor_confirmed, stop_confirmed)
         return complete

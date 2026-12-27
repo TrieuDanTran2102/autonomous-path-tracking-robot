@@ -44,6 +44,9 @@ typedef enum {
 
     TELEMETRY_REAR_LEFT_RPM     = 0x40,
     TELEMETRY_REAR_RIGHT_RPM    = 0x41,
+    /* Signed PWM percent now written to the driver: front low byte, rear high. */
+    TELEMETRY_LEFT_PWM          = 0x42,
+    TELEMETRY_RIGHT_PWM         = 0x43,
 } status_id_t;
 
 typedef struct {
@@ -72,7 +75,8 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
 #endif
 int status_post_error(status_src_t src, status_id_t code, uint16_t arg0, uint16_t arg1, uint8_t seq);
 int status_post_ack(status_src_t src, status_id_t code, uint32_t timestamp, uint8_t seq);
-void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq);
+void status_post_motor_sample(int16_t left_x10, int16_t right_x10,
+                              uint16_t left_pwm, uint16_t right_pwm, uint8_t sample_seq);
 
 void taskStatus_handle(void *argument);
 

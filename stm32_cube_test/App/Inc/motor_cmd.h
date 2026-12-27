@@ -38,8 +38,8 @@ uint8_t motor_cmd_flags(uint8_t cmd);
 /* Gọi một lần khi khởi động (sau uart_protocol_init). Tạo queue + taskMotor. */
 void motor_cmd_init(void);
 
-/* Gọi từ uartTask. Trả 1 nếu đã nhận; 0 nếu bị từ chối
- * (đã post ERR_MOTOR_CMD_QUEUE_FULL). */
+/* Gọi từ uartTask. Trả 1 nếu số thứ tự đã được tiếp nhận: lệnh đã vào
+ * hàng đợi, dừng khẩn cấp, hoặc bị chặn bởi demo hình vuông. */
 int motor_cmd_post(uint8_t cmd, uint16_t data, uint8_t seq, uint32_t rx_cycles);
 
 /* Dừng khẩn cấp, an toàn gọi từ task khác (linkWatchdog, uartTask). */

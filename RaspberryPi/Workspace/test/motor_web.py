@@ -12,9 +12,10 @@ from secrets import randbelow
 import signal
 
 from RaspberryPi.Workspace.test.motor_bench import (
-    Bench, BenchAction, BenchFakeSerial, COMMAND_GROUPS, HALT_COMMANDS,
+    Bench, BenchAction, COMMAND_GROUPS, HALT_COMMANDS,
 )
 from RaspberryPi.Workspace.test.motor_sequence_test import MIN_HOLD_S, MAX_HOLD_S, PORT
+from robot_pi.drive.sim_serial import SimulatedStm32Serial
 from robot_pi.uart.uart_protocol import UartProtocol
 
 COMMANDS = {command.name: command for commands in COMMAND_GROUPS.values() for command in commands}
@@ -85,12 +86,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
-        if self.path not in ("/run", "/rear-speed", "/rear-control", "/stop"):
+        if self.path not in ("/run", "/rear-speed", "/rear-control", "/duty", "/stop"):
             return self.reply(404, error="not_found")
         supplied = self.headers.get("X-Bench-Token", "").encode()
         if not hmac.compare_digest(supplied, self.bench.token.encode()):
             return self.reply(403, error="invalid_session")
         try:
+            if self.path == "/duty":
+                payload = self.read_payload()
+                try:
+                    saved = self.bench.config.update(payload["movement"], payload["duty"])
+                except OSError as exc:
+                    return self.reply(500, error=f"config_not_saved: {exc}")
+                return self.reply(200, state="saved", drive_pwm=saved)
             if self.path == "/stop":
                 state = self.bench.stop()
             else:
@@ -134,7 +142,7 @@ def main():
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             uart = (UartProtocol(PORT, initial_sequence=randbelow(255) + 1)
-                    if args.real_uart else UartProtocol("fake-uart", serial_factory=BenchFakeSerial))
+                    if args.real_uart else UartProtocol("fake-uart", serial_factory=SimulatedStm32Serial))
             with uart:
                 bench = Bench(uart, real_uart=args.real_uart)
                 server.bench, server.page = bench, page

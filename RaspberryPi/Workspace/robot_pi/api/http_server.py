@@ -17,6 +17,8 @@ COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
+DRIVE_ROUTE = "/v1/drive"
+LOOPBACK = frozenset(("127.0.0.1", "::1"))
 
 
 class _NonFiniteConstant(ValueError):
@@ -92,6 +94,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             else:
                 self._send(200, sample)
+        elif self.path == DRIVE_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            if (drive := self._local_drive()) is not None:
+                self._send(200, drive.status(), no_store=True)
         elif self.path.startswith(COMMAND_RESULT_PREFIX):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -105,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands",
-                             POSE_ROUTE, POSE_END_ROUTE):
+                             POSE_ROUTE, POSE_END_ROUTE, DRIVE_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
             return self._send(401, {"error": "unauthorized"})
@@ -133,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mission(raw)
         if self.path == "/v1/commands":
             return self._command(raw)
+        if self.path == DRIVE_ROUTE:
+            return self._drive(raw)
         if self.path in (POSE_ROUTE, POSE_END_ROUTE):
             return self._pose(raw, ending=self.path == POSE_END_ROUTE)
         try:
@@ -162,6 +171,35 @@ class Handler(BaseHTTPRequestHandler):
         except PoseRejected as exc:
             return self._send(exc.status, {"error": exc.code})
         self._send(200, {"accepted": True, **({"duplicate": True} if result["duplicate"] else {})})
+
+    def _local_drive(self):
+        """Direct motion is for scripts on the Pi itself, never for the network."""
+        if self.client_address[0] not in LOOPBACK:
+            self._send(403, {"error": "local_only"})
+        elif self.server.drive is None:
+            self._send(503, {"error": "uart_unavailable"})
+        else:
+            return self.server.drive
+        return None
+
+    def _drive(self, raw):
+        if (drive := self._local_drive()) is None:
+            return
+        try:
+            payload = json.loads(raw, parse_constant=_reject_constant)
+            action = payload["action"]
+            if not isinstance(action, str):
+                raise ValueError("invalid_action")
+            run_id = drive.stop() if action == "stop" else drive.start(action, payload["duration_s"])
+        except (KeyError, TypeError, RecursionError):
+            return self._send(400, {"error": "invalid_body"})
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc) or "invalid_json"})
+        except OSError as exc:
+            return self._send(500, {"error": f"drive_log_failed: {exc}"})
+        except RuntimeError as exc:
+            return self._send(503 if str(exc) == "uart_unavailable" else 409, {"error": str(exc)})
+        self._send(202, {"accepted": True, "run_id": run_id})
 
     def _mission(self, raw):
         if self.server.mission_store is None:
@@ -213,9 +251,10 @@ class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
                  read_command_result=None, simulated=False,
-                 pose_intake=None):
+                 pose_intake=None, drive=None):
         self.token = token
         self.pose_intake = pose_intake
+        self.drive = drive
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
         self.command_backend = command_backend

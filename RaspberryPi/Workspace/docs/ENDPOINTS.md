@@ -15,6 +15,8 @@ Bảng này liệt kê mọi route mà [http_server.py](../robot_pi/api/http_ser
 | POST | `/v1/pose` | yes | 400 `invalid_json`, `non_finite`, `invalid_schema`, `unsupported_schema`; 409 `session_superseded`, `session_ended`, `stale_seq`; 413 `too_large`; 503 `pose_unavailable` | provisional | Một mẫu Pose xe. `seq` trùng thì 200 kèm `"duplicate": true`. Chi tiết: [POSE_INTAKE.md](POSE_INTAKE.md). |
 | POST | `/v1/pose/end` | yes | 400 `invalid_json`, `invalid_schema`; 409 `session_superseded`; 413 `too_large`; 503 `pose_unavailable` | provisional | PC đóng camera: phiên chuyển sang `ENDED`. |
 | GET | `/v1/pose` | yes | 401; 503 `pose_unavailable` | provisional | Trạng thái phiên và mẫu mới nhất, kèm `usable`. Danh sách trường đã được duyệt (2026-12-25); ngưỡng thời gian là giá trị chưa đo. |
+| POST | `/v1/drive` | yes | 400 `invalid_json`, `invalid_body`, `invalid_action`, thời gian ngoài 0,2–10 giây; 403 `local_only`; 409 `drive_busy`; 500 `drive_log_failed`; 503 `uart_unavailable` | in use | Chỉ nhận từ chính Pi (loopback), dùng bởi [drive.py](DRIVE.md). Body `{"action", "duration_s"}`; `action` là `forward`, `reverse`, `rotate-left`, `rotate-right`, `stop`. Trả 202 kèm `run_id`. |
+| GET | `/v1/drive` | yes | 401; 403 `local_only`; 503 `uart_unavailable` | in use | `{"run_id", "state", "result"}` của lượt chạy gần nhất. |
 | POST | `/v1/echo` | yes | 400 `bad_request` | debug | Trả lại trường `text`; dùng để kiểm tra token. |
 
 Mọi route `POST` còn có thể trả `400 invalid_content_length`, `400 incomplete_body` và `408 body_timeout`. Body vượt 4096 byte (mission: 256 KiB) trả `413 too_large`. Route lạ trả `404 not_found`.
