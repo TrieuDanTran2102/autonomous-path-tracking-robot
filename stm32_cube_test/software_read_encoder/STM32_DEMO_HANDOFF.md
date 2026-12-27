@@ -38,7 +38,7 @@ make BUILD_DIR=build_square
 make flash BUILD_DIR=build_square FLASH_PORT=COM13
 ```
 
-Đóng GUI nếu đang giữ COM13. Chạy lệnh khởi động và chờ `route square started`. Có thể tháo CH340 sau khi nhận xác nhận nếu nguồn STM32 và nguồn driver vẫn ổn định. Gửi `--status` để xem pha hiện tại hoặc `--stop` để kết thúc. Muốn đổi thời gian quay, dừng lượt hiện tại rồi chạy lại với giá trị mới.
+Đóng GUI nếu đang giữ COM13. Chạy lệnh khởi động và chờ `route box started`. Có thể tháo CH340 sau khi nhận xác nhận nếu nguồn STM32 và nguồn driver vẫn ổn định. Gửi `--status` để xem pha hiện tại hoặc `--stop` để kết thúc. Muốn đổi thời gian quay, dừng lượt hiện tại rồi chạy lại với giá trị mới.
 
 ```powershell
 python software_read_encoder/square_route_uart.py --port COM13 --turn-ms 2000

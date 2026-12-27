@@ -25,6 +25,7 @@ static uint16_t rx_ring_size;
 static uint16_t rx_write;
 static char last_log[512];
 static char last_route_log[512];
+static char last_message[512];  /* last log that is not the 10 Hz encoder report */
 static int ramp_completed;
 static UART_HandleTypeDef uart;
 static DMA_HandleTypeDef rx_dma;
@@ -107,6 +108,8 @@ int status_post_debug(debug_log_level_t level, const char *format, ...)
     if (strncmp(last_log, "route ", 6U) == 0)
         snprintf(last_route_log, sizeof(last_route_log), "%s", last_log);
     if (strstr(last_log, "ramp stop complete") != NULL) ramp_completed = 1;
+    if (strncmp(last_log, "encoder rear", 12U) != 0)
+        memcpy(last_message, last_log, sizeof(last_message));
     return 0;
 }
 
@@ -146,6 +149,18 @@ static void send(const char *command)
     snprintf(line, sizeof(line), "%s\r\n", command);
     feed(line);
     step(1U);
+}
+
+/* Small steps: the motor layer expects a fresh command every 250 ms. */
+static void run_for(uint32_t milliseconds)
+{
+    for (uint32_t elapsed = 0U; elapsed < milliseconds; elapsed += 10U) step(10U);
+}
+
+static void assert_targets(speed_controller_pair_t *pair, float left, float right)
+{
+    assert(pair->left.target_rpm == left);
+    assert(pair->right.target_rpm == right);
 }
 
 int main(void)
@@ -258,17 +273,17 @@ int main(void)
            motor_control_get_test_pwm_limit() < 0.201F);
 
     send("limit 100");
-    send("route square 50");
-    assert(strstr(last_route_log, "route square rejected") != NULL);
+    send("route box 50");
+    assert(strstr(last_route_log, "route box rejected") != NULL);
     assert(sleep_pin == GPIO_PIN_RESET);
-    send("route square 1000");
-    assert(strstr(last_route_log, "route square started") != NULL);
+    send("route box 1000");
+    assert(strstr(last_route_log, "route box started") != NULL);
     assert(sleep_pin == GPIO_PIN_SET);
     send("p off");
     assert(speed_controller_is_enabled(&speed_controllers) == 0);
     assert(sleep_pin == GPIO_PIN_SET);
     send("route status");
-    assert(strstr(last_route_log, "square forward, side=1/4") != NULL);
+    assert(strstr(last_route_log, "box forward, side=1/4") != NULL);
     send("uart noise");
     assert(sleep_pin == GPIO_PIN_SET);
     for (int side = 0; side < 4; ++side)
@@ -295,27 +310,27 @@ int main(void)
         assert(sleep_pin == GPIO_PIN_SET);
     }
     send("route status");
-    assert(strstr(last_route_log, "square forward, side=1/4") != NULL);
+    assert(strstr(last_route_log, "box forward, side=1/4") != NULL);
     send("route stop");
     assert(sleep_pin == GPIO_PIN_RESET);
     send("route status");
     assert(strstr(last_route_log, "route status: idle") != NULL);
 
-    send("route square 100");
+    send("route box 100");
     send("limit");
     const char * const blocked_during_square[] = {
         "start", "start left", "start right", "start front left", "start front right",
         "start group left", "start group right", "start all", "forward", "reverse",
         "turn left", "turn right", "rotate left", "rotate right", "ramp stop", "coast",
         "brake", "p on", "duty rl 10", "limit 10", "pi period 20", "p target 80 80",
-        "p gain 0.010 0.010", "route demo", "route square 500"
+        "p gain 0.010 0.010", "route demo", "route box 500", "route square loop", "route tour"
     };
     for (unsigned int i = 0U; i < sizeof(blocked_during_square) / sizeof(blocked_during_square[0]); ++i)
     {
         send(blocked_during_square[i]);
         assert(sleep_pin == GPIO_PIN_SET);
         send("route status");
-        assert(strstr(last_route_log, "square forward, side=1/4, turn=100 ms") != NULL);
+        assert(strstr(last_route_log, "box forward, side=1/4, turn=100 ms") != NULL);
     }
     assert(motor_control_get_test_pwm_limit() == 1.0F);
     advance_route(500U);
@@ -325,25 +340,25 @@ int main(void)
     send("route status");
     assert(strstr(last_route_log, "idle, last=route stopped by command") != NULL);
 
-    send("route square 100");
+    send("route box 100");
     assert(robot_stop() == ROBOT_OK);
     send("route status");
     assert(strstr(last_route_log, "idle, last=route stopped by motor stop request") != NULL);
     assert(strstr(last_route_log, "command=") == NULL);
 
-    send("route square 100");
+    send("route box 100");
     advance_route(10000U);
     assert(motor_control_is_idle());
     send("p off");
     send("route status");
-    assert(strstr(last_route_log, "square stop before right turn") != NULL);
+    assert(strstr(last_route_log, "box stop before right turn") != NULL);
     assert(motor_control_stop_all() == MOTOR_CONTROL_OK);
     motor_console_process(tick_ms);
     send("route status");
     assert(strstr(last_route_log, "route status: idle") != NULL);
     assert(strstr(last_route_log, "motor disabled") != NULL);
 
-    send("route square 100");
+    send("route box 100");
     assert(sleep_pin == GPIO_PIN_SET);
     assert(motor_control_stop_all() == MOTOR_CONTROL_OK);
     motor_console_process(tick_ms);
@@ -382,6 +397,129 @@ int main(void)
     assert(robot_set_rear_speed_kp(0.025F) == ROBOT_OK);
     assert(speed_controllers.left.kp == 0.025F && speed_controllers.right.kp == 0.025F);
     assert(strstr(last_log, "p gain updated: L_x10000=250,R_x10000=250") != NULL);
+    /* Onboard P route: runs without further console input, ends by itself. */
+    send("route show");
+    assert(strstr(last_message, "mode=open, duty=100 %, tduty=100 %, speed=150 rpm, "
+                                "turn=200 rpm, inner=20 %, fwd=5000 ms, turnms=800 ms, "
+                                "back=1600 ms, pause=400 ms") != NULL);
+    send("route set mode x");
+    assert(strstr(last_message, "invalid route setting") != NULL);
+    send("route set duty 0");
+    assert(strstr(last_message, "invalid route setting") != NULL);
+    send("route set inner -101");
+    assert(strstr(last_message, "invalid route inner") != NULL);
+    send("route set inner x");
+    assert(strstr(last_message, "invalid route inner") != NULL);
+    send("route set fwd 50");
+    assert(strstr(last_message, "invalid route setting") != NULL);
+    send("route set speed 501");
+    assert(strstr(last_message, "invalid route setting") != NULL);
+    send("route set fwd 1000");
+    send("route set turnms 300");
+    send("route set back 600");
+    send("route set pause 100");
+    assert(strstr(last_message, "fwd=1000 ms, turnms=300 ms, back=600 ms, pause=100 ms") != NULL);
+
+    /* Open loop (default): fixed duty, a pause really stops, no speed controller. */
+    send("route set duty 60");
+    send("route set tduty 90");
+    send("route zigzag loop");
+    assert(strstr(last_message, "tour step 1/8 (pass 1): forward L=60 R=60 % duty, 1000 ms") != NULL);
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("route status");
+    assert(strstr(last_message, "route status: tour step 1/8 (pass 1): forward") != NULL);
+    run_for(1000U);
+    assert(strstr(last_message, "tour step 2/8 (pass 1): pause L=0 R=0 % duty, 100 ms") != NULL);
+    run_for(100U);
+    assert(strstr(last_message, "tour step 3/8 (pass 1): left 90 L=18 R=90 % duty, 300 ms") != NULL);
+    run_for(300U + 100U + 1000U + 100U);
+    assert(strstr(last_message, "tour step 7/8 (pass 1): right 90 L=90 R=18 % duty") != NULL);
+    run_for(300U + 100U);
+    assert(strstr(last_message, "tour step 1/8 (pass 2): forward L=60 R=60 % duty, 1000 ms") != NULL);
+    assert(sleep_pin == GPIO_PIN_SET);
+    send("limit 50");                       /* noise is ignored in open loop too */
+    assert(strstr(last_message, "line ignored during route tour") != NULL);
+    send("stop");
+    assert(strstr(last_message, "route tour stopped by command") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("limit 20");                       /* restore the cap the later checks expect */
+    send("route square");                   /* one open-loop pass ends with the driver off */
+    run_for(1000U + 100U + 300U + 100U);
+    assert(strstr(last_message, "route tour complete") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+
+    send("route set mode p");               /* the rest checks the P speed-controlled route */
+    send("route tour");
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    assert_targets(&speed_controllers, 150.0F, 150.0F);
+    assert(strstr(last_message, "tour step 1/11 (pass 1): forward 1/3 L=150 R=150 rpm, 1000 ms") != NULL);
+    send("limit 50");                       /* GUI sync or RX noise must not end the tour */
+    assert(strstr(last_message, "line ignored during route tour") != NULL);
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    run_for(1000U);
+    assert_targets(&speed_controllers, 0.0F, 0.0F);          /* pause */
+    run_for(100U);
+    assert_targets(&speed_controllers, 40.0F, 200.0F);       /* left 90, arc */
+    run_for(300U + 100U);
+    assert_targets(&speed_controllers, 150.0F, 150.0F);      /* forward 2/3 */
+    run_for(1000U + 100U);
+    assert_targets(&speed_controllers, 200.0F, 40.0F);       /* right 90, arc */
+    run_for(300U + 100U + 1000U + 100U);
+    assert_targets(&speed_controllers, 40.0F, 200.0F);       /* rotate 180, arc */
+    assert(strstr(last_message, "tour step 11/11 (pass 1): rotate 180") != NULL);
+    run_for(600U);
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(strstr(last_message, "route tour complete") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+
+    send("route set inner -100");             /* spin in place */
+    assert(strstr(last_message, "inner=-100 %") != NULL);
+    send("route tour loop");
+    run_for(1000U + 100U);
+    assert_targets(&speed_controllers, -200.0F, 200.0F);     /* left 90, spin */
+    run_for(300U + 100U + 1000U + 100U + 300U + 100U + 1000U + 100U + 600U + 100U);
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    assert(strstr(last_message, "tour step 1/12 (pass 2): forward 1/3") != NULL);
+    assert_targets(&speed_controllers, 150.0F, 150.0F);
+    send("route status");
+    assert(strstr(last_message, "route status: tour step 1/12 (pass 2)") != NULL);
+    send("stop");
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(strstr(last_message, "route tour stopped by command") != NULL);
+    assert(sleep_pin == GPIO_PIN_RESET);
+    run_for(100U);
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+
+    /* Square: forward, pause, left 90, pause, again and again. */
+    send("route set inner 20");
+    send("route square loop");
+    assert(strstr(last_message, "tour step 1/4 (pass 1): forward L=150 R=150 rpm, 1000 ms") != NULL);
+    run_for(1000U);
+    assert_targets(&speed_controllers, 0.0F, 0.0F);
+    run_for(100U);
+    assert_targets(&speed_controllers, 40.0F, 200.0F);
+    run_for(300U + 100U);
+    assert(strstr(last_message, "tour step 1/4 (pass 2): forward") != NULL);
+    assert_targets(&speed_controllers, 150.0F, 150.0F);
+    run_for(4U * (1000U + 100U + 300U + 100U));
+    assert(strstr(last_message, "(pass 6)") != NULL);
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    send("route stop");
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    send("route square");                      /* one pass: forward, pause, left, pause */
+    run_for(1000U + 100U + 300U + 100U);
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    assert(strstr(last_message, "route tour complete") != NULL);
+
+    /* A STOP from elsewhere (Pi, failsafe) ends the tour too. */
+    send("route tour");
+    assert(robot_stop() == ROBOT_OK);
+    step(10U);
+    assert(strstr(last_message, "route tour ended") != NULL);
+    send("route status");
+    assert(strstr(last_message, "route status: idle") != NULL);
+
     /* Pi duties: applied per wheel, ramped, capped, and dropped by STOP. */
     send("limit 100");
     send("duty fl 84"); send("duty fr 84"); send("duty rl 84"); send("duty rr 84");
@@ -415,10 +553,24 @@ int main(void)
     assert(fabsf(motor_control_get_applied(MOTOR_FRONT_LEFT) - 0.84F) < 0.001F);
     assert(robot_stop() == ROBOT_OK);
     assert(robot_set_wheel_duty_percent(0U, 30U) == ROBOT_OK);
-    send("route square 1000");
+    send("route box 1000");
     advance_route(1000U);
     assert(fabsf(motor_control_get_applied(MOTOR_FRONT_LEFT) - 0.84F) < 0.001F);
     send("route stop");
+    /* The two square routes keep separate names and never overlap. */
+    send("route square loop");
+    assert(motor_console_square_active() == 0);
+    send("route box 500");
+    assert(motor_console_square_active() != 0);
+    assert(strstr(last_route_log, "route box started") != NULL);
+    send("route square loop");
+    assert(strstr(last_message, "box route active; command ignored") != NULL);
+    send("route status");
+    assert(strstr(last_route_log, "route status: box forward") != NULL);
+    send("route stop");
+    assert(sleep_pin == GPIO_PIN_RESET);
+    send("route square 500");
+    assert(sleep_pin == GPIO_PIN_RESET);
     puts("motor_console open-loop checks passed");
     return 0;
 }

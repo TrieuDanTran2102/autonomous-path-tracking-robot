@@ -9,6 +9,7 @@ SHUTDOWN_LOG = STATE_DIR / "pi_uart_shutdown.log"
 MOTOR_SEQUENCE_LOG_DIR = STATE_DIR / "motor_sequence"
 DRIVE_LOG_DIR = STATE_DIR / "drive_runs"
 DRIVE_CONFIG = Path.home() / ".config" / "robot-pi" / "drive.json"
+MISSION_RUN_LOG_DIR = STATE_DIR / "mission_runs"
 ARUCO_DATA_DIR = Path.home() / ".local" / "share" / "robot-pi" / "aruco"
 
 

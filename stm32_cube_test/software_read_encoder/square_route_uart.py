@@ -57,7 +57,7 @@ def send_and_wait(connection: serial.Serial, command: str, marker: str,
             if marker in line or (alternate_marker is not None and alternate_marker in line):
                 print(f"[STM32] {line}")
                 return line
-            if ("route square rejected" in line or "route square error;" in line or
+            if ("route box rejected" in line or "route box error;" in line or
                     f"unknown command: {command}" in line):
                 print(f"[STM32] {line}")
                 return None
@@ -93,10 +93,10 @@ def main(argv: list[str] | None = None) -> int:
         except (serial.SerialException, OSError) as exc:
             print(f"UART error: {exc}")
             return 2
-    command = "route stop" if args.stop else "route status" if args.status else f"route square {args.turn_ms}"
-    marker = "route stopped by command" if args.stop else "route status:" if args.status else "route square started:"
+    command = "route stop" if args.stop else "route status" if args.status else f"route box {args.turn_ms}"
+    marker = "route stopped by command" if args.stop else "route status:" if args.status else "route box started:"
     starting = not args.stop and not args.status
-    already_active_marker = "route square already active:"
+    already_active_marker = "route box already active:"
     try:
         with serial.Serial(
             port=args.port,
@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
                     print("Route not started: check BOOT0=0, reset, 921600 8N1, STM32 power,")
                     print("and CH340 RX <- STM32 PA9/TX plus common GND.")
                     return 2
-                if "route status: square " in status:
+                if "route status: box " in status:
                     print("Square route is already running. Use --stop before changing the turn duration.")
                     return 0
             reply = send_and_wait(connection, command, marker,

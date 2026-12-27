@@ -16,7 +16,7 @@ from robot_pi.api.http_server import PORT, PiHttpServer, heartbeat_online
 from robot_pi.mission.mission_store import MissionStore, default_mission_directory
 from robot_pi.app.shutdown import (DEFAULT_LOG, ShutdownReport, open_shutdown_log,
                       shutdown_uart, write_shutdown_summary)
-from robot_pi.app.paths import aruco_data_directory
+from robot_pi.app.paths import MISSION_RUN_LOG_DIR, aruco_data_directory
 from robot_pi.follower.follower_config import FollowerConfig, load_follower_config
 from robot_pi.follower.mission_runner import MissionRunner
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
@@ -176,7 +176,8 @@ class MissionComponent:
         self.runner: MissionRunner | None = None
 
     def start(self, service: PiService) -> None:
-        self.runner = MissionRunner(service.uart, service.pose.intake, self.config)
+        self.runner = MissionRunner(service.uart, service.pose.intake, self.config,
+                                    log_dir=MISSION_RUN_LOG_DIR)
         log.info("Path follower %s", "enabled" if self.config.enabled else
                  "disabled (PI_FOLLOWER_ENABLED=0): START is refused")
 

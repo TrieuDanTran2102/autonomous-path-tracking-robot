@@ -42,7 +42,7 @@ class FakeSerial:
 
 
 class ReplySerial(FakeSerial):
-    def __init__(self, status=b"idle", start_reply=b"route square started: forward=10000 ms"):
+    def __init__(self, status=b"idle", start_reply=b"route box started: forward=10000 ms"):
         super().__init__(b"")
         self.status = status
         self.start_reply = start_reply
@@ -51,21 +51,21 @@ class ReplySerial(FakeSerial):
         super().write(payload)
         if payload == b"route status\r\n":
             self.chunks.append(b"[123] INFO: route status: " + self.status + b"\r\n")
-        elif payload.startswith(b"route square "):
+        elif payload.startswith(b"route box "):
             self.chunks.append(b"[124] INFO: " + self.start_reply + b"\r\n")
         elif payload == b"help\r\n":
-            self.chunks.append(b"[123] INFO: auto route: route square <turn_ms>\r\n")
+            self.chunks.append(b"[123] INFO: auto route: route box <turn_ms>\r\n")
 
 
 class SquareRouteTest(unittest.TestCase):
     def test_start_command_and_acknowledgement(self):
-        connection = FakeSerial(b"[123] INFO: route square started: forward=10000 ms\r\n")
-        self.assertTrue(send_and_wait(connection, "route square 850", "route square started:"))
-        self.assertEqual(connection.written, b"route square 850\r\n")
+        connection = FakeSerial(b"[123] INFO: route box started: forward=10000 ms\r\n")
+        self.assertTrue(send_and_wait(connection, "route box 850", "route box started:"))
+        self.assertEqual(connection.written, b"route box 850\r\n")
 
     def test_rejection_is_not_reported_as_started(self):
-        connection = FakeSerial(b"[123] WARN: route square rejected: motor not initialized\r\n")
-        self.assertFalse(send_and_wait(connection, "route square 850", "route square started:"))
+        connection = FakeSerial(b"[123] WARN: route box rejected: motor not initialized\r\n")
+        self.assertFalse(send_and_wait(connection, "route box 850", "route box started:"))
 
     def test_status_acknowledgement_is_a_complete_line(self):
         connection = FakeSerial([b"[123] INFO: route status:", b" idle\r\n"])
@@ -107,14 +107,14 @@ class SquareRouteTest(unittest.TestCase):
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(main(["--port", "COM13", "--turn-ms", "2000"]), 0)
         self.assertEqual(connection.written,
-                         b"route status\r\nroute square 2000\r\n")
+                         b"route status\r\nroute box 2000\r\n")
 
     def test_start_does_not_interrupt_an_existing_square(self):
         for connection, commands in (
-            (ReplySerial(status=b"square forward, side=2/4, turn=1000 ms"),
+            (ReplySerial(status=b"box forward, side=2/4, turn=1000 ms"),
              b"route status\r\n"),
-            (ReplySerial(start_reply=b"route square already active: turn=1000 ms"),
-             b"route status\r\nroute square 2000\r\n"),
+            (ReplySerial(start_reply=b"route box already active: turn=1000 ms"),
+             b"route status\r\nroute box 2000\r\n"),
         ):
             with (self.subTest(commands=commands),
                   patch("square_route_uart.serial.Serial", return_value=connection),

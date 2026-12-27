@@ -113,6 +113,28 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 - `test/test_path_follower.py`: chiều quay, ngưỡng, chuyển điểm, các lý do dừng, cấu hình.
 - `test/test_mission_runner.py`: mô phỏng khép kín với `PoseIntake` thật và STM32 giả: 1 điểm, chữ L, hình vuông, điểm phía sau; mất marker, PC ngừng gửi, đổi phiên camera, mất heartbeat, bấm STOP, UART im, xe kẹt. Mô hình xe (tốc độ theo %, bề rộng, trễ motor, bánh lệch, nhiễu pose) là **giả định của mô phỏng**, không phải số đo.
 
+- `test/sim_path_follower.py`: chạy thử thuật toán trên PC với xe ảo, không cần Pi, STM32 hay camera. Ghi CSV và hình SVG (đường đặt và đường xe đi), in sai số ngang và sai số điểm cuối. Ví dụ, từ gốc repo:
+  `.venv\Scripts\python.exe RaspberryPi\Workspace\test\sim_path_follower.py --path square --size 1.0`
+  Thêm `--noise-cm 1 --noise-deg 2` (nhiễu camera), `--deadband-pct 18` (lệnh nhỏ không làm bánh quay), `--speed-scale 0.6` (pin yếu), hoặc `--points "0,0;1,0;1,1"`. Xe ảo: 100 % = 500 RPM, bánh 65 mm, bề rộng 0,152 m nhân `--skid` 1,5; đây là giả định, không phải số đo.
+
+## Log mỗi lần chạy
+
+Mỗi mission sau `START` ghi hai file vào `~/.local/state/robot-pi/mission_runs/` trên Pi:
+
+- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`. Dòng cuối `# end,<trạng thái>,<lý do>`.
+- `run_..._waypoints.csv`: điểm xuất phát (pose lúc START) và các điểm của mission.
+
+`GET /v1/mission/status` trả đường dẫn trong `log_file`. Lỗi ghi file không làm dừng xe; khi đó `log_file` là `null` và log Pi báo `Mission log disabled`.
+
+Vẽ đường đặt so với đường xe đi và in sai số (trên Pi, hoặc copy hai file về PC):
+
+```bash
+PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.plot_mission_run --latest
+PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.plot_mission_run <run_X.csv>
+```
+
+Hình `run_X.svg` nằm cạnh file CSV; mở bằng trình duyệt.
+
 ## Thử trên xe, theo thứ tự
 
 Chưa đạt bước nào thì dừng ở đó. Luôn có người cầm sẵn công tắc nguồn motor.
