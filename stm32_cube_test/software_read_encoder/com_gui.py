@@ -49,7 +49,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from serial.tools import list_ports
 
-from motion_model import PI_PERIOD_RE, RobotState
+from motion_model import DEFAULT_P_GAIN, PI_PERIOD_RE, RobotState
 from motion_widget import MotionPanel
 
 # --------------------------------------------------------------------------- #
@@ -1464,10 +1464,10 @@ class MainWindow(QtWidgets.QMainWindow):
             gain.setRange(0.0, 0.05)
             gain.setDecimals(4)
             gain.setSingleStep(0.001)
-            gain.setValue(0.008)
+            gain.setValue(DEFAULT_P_GAIN)
             gain.setKeyboardTracking(False)
             gain.setFixedWidth(78)
-            gain.setToolTip("Normalized PWM per RPM; start at 0.0080")
+            gain.setToolTip("Normalized PWM per RPM; firmware default 0.0200")
             self.p_gain_spins[side] = gain
             p_row.addWidget(caption)
             p_row.addWidget(gain)

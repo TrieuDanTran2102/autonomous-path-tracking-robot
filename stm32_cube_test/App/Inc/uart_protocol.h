@@ -64,6 +64,8 @@ typedef enum
     CMD_SET_REAR_SPEED_PERCENT = 0x70,
     CMD_ENABLE_REAR_SPEED      = 0x71,
     CMD_DISABLE_REAR_SPEED     = 0x72,
+    /* data: Kp x 10000 for both sides, 1..500 (0.0001..0.0500). Kept until reset. */
+    CMD_SET_SPEED_KP           = 0x73,
 
     CMD_MAX_COMMANDS
 } uart_command_t;

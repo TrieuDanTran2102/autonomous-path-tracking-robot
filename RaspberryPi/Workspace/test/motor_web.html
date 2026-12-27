@@ -24,17 +24,16 @@
 <h1>STM32 Motor Bench</h1>
 <p id="link" aria-live="polite">Đang kết nối…</p>
 <div class="controls">
-  <label>Thời gian giữ lệnh (giây)
-    <input id="hold" type="number" value="1" min="1" max="5" step="0.01" required>
-  </label>
   <button id="stop" type="button">STOP ưu tiên</button>
 </div>
-<p class="note">Lệnh chạy dùng thời gian đã nhập tại lúc bấm. Mỗi lượt chuẩn bị STOP → SYNC → START, rồi tự STOP khi hết hạn.</p>
 <h2>Lái bằng điều tốc</h2>
 <div class="controls">
-  <label>Tốc độ (%) <input id="drive-percent" type="number" value="20" min="1" max="100" step="1" required></label>
+  <label>Tốc độ (%) <input id="drive-percent" type="number" value="30" min="1" max="100" step="1" required></label>
   <label>Thời gian chạy (giây) <input id="drive-hold" type="number" value="3" min="0.5" max="30" step="0.5" required></label>
+  <label>Kp <input id="kp" type="number" value="0.02" min="0.0001" max="0.05" step="0.001" required></label>
+  <button id="send-kp" type="button">Gửi Kp</button>
 </div>
+<p id="kp-state" class="note" aria-live="polite"></p>
 <div class="drive-pad">
   <span></span><button class="drive" data-direction="forward" type="button">▲ Tiến</button><span></span>
   <button class="drive" data-direction="rotate_left" type="button">⟲ Xoay trái</button>
@@ -43,8 +42,10 @@
   <span></span><button class="drive" data-direction="reverse" type="button">▼ Lùi</button><span></span>
 </div>
 <p class="note">Bấm một hướng là chạy ngay (STOP → SYNC → START, đặt tốc độ, bật điều tốc). Đang chạy mà bấm hướng khác thì đổi hướng luôn và đếm lại thời gian chạy. Hết thời gian hoặc bấm Dừng sẽ gửi STOP. 100 % = 500 RPM.</p>
+<p class="note">Kp: PWM = Kp × (RPM đặt − RPM đo). Lớn hơn thì bánh khỏe hơn (dễ xoay tại chỗ), quá lớn thì bánh rung giật. Gửi được cả lúc đang chạy. Firmware mặc định 0,02; STM32 reset thì Kp quay về mặc định.</p>
 <h2>Bánh và nhóm bánh</h2>
 <div id="wheels" class="grid"></div>
+<p class="note">Các nút bên dưới (vòng hở, Bật điều tốc) dùng cùng "Thời gian chạy" nhưng firmware bench chỉ cho 1–5 giây: giá trị ngoài khoảng đó được kẹp về 1 hoặc 5.</p>
 <h2>Di chuyển vòng hở (duty cố định, không điều tốc)</h2>
 <div id="drive" class="grid"></div>
 <h2>Kiểu dừng</h2>
@@ -77,11 +78,12 @@
   let submitting = false;
   let latest = null;
 
+  // Open-loop runs and the manual enable accept only 1-5 s on the Pi side.
   function hold() {
-    const input = $("hold");
+    const input = $("drive-hold");
     if (!input.reportValidity()) return null;
     const value = Number(input.value);
-    return Number.isFinite(value) && value >= 1 && value <= 5 ? value : null;
+    return Number.isFinite(value) ? Math.min(5, Math.max(1, value)) : null;
   }
 
   function percent(id) {
@@ -98,6 +100,13 @@
     if (!Number.isInteger(percent) || percent < 1 || percent > 100) return null;
     if (!Number.isFinite(hold) || hold < 0.5 || hold > 30) return null;
     return {percent, hold};
+  }
+
+  function kpValue() {
+    const input = $("kp");
+    if (!input.reportValidity()) return null;
+    const value = Number(input.value);
+    return Number.isFinite(value) && value >= 0.0001 && value <= 0.05 ? value : null;
   }
 
   function addButtons(groups) {
@@ -132,6 +141,10 @@
     }
     for (const button of document.querySelectorAll(".drive")) button.disabled = !ready;
     $("drive-stop").disabled = false;
+    $("send-kp").disabled = !ready;
+    $("kp-state").textContent = state.kp === null
+      ? "Kp: chưa gửi từ trang này (firmware đang dùng mặc định 0,02 nếu đã nạp bản mới)"
+      : `Kp đã được firmware xác nhận: ${state.kp.toFixed(4)}`;
     $("set-speed").disabled = !ready;
     $("enable-speed").disabled = !ready || state.phase !== "target_set" ||
       !state.target || (state.target.RL === 0 && state.target.RR === 0);
@@ -188,6 +201,10 @@
     if (seconds !== null) post("/rear-control", {enabled: true, hold: seconds});
   });
   $("disable-speed").addEventListener("click", () => post("/rear-control", {enabled: false}));
+  $("send-kp").addEventListener("click", () => {
+    const kp = kpValue();
+    if (kp !== null) post("/kp", {kp});
+  });
   $("stop").addEventListener("click", () => post("/stop", {}));
   $("drive-stop").addEventListener("click", () => post("/stop", {}));
   for (const button of document.querySelectorAll(".drive")) {

@@ -6,6 +6,9 @@ import re
 import time
 from dataclasses import dataclass, field
 
+# Matches SPEED_CONTROLLER_DEFAULT_KP in App/Inc/speed_controller.h.
+DEFAULT_P_GAIN = 0.02
+
 
 WHEELS = ("FL", "FR", "RL", "RR")
 DEFAULT_DUTIES = {"FL": 96, "FR": 100, "RL": 96, "RR": 100}
@@ -86,7 +89,7 @@ class RobotState:
     pi_period_ms: int = 10
     p_enabled: bool = False
     p_targets_rpm: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
-    p_gains: dict[str, float] = field(default_factory=lambda: {"L": 0.008, "R": 0.008})
+    p_gains: dict[str, float] = field(default_factory=lambda: {"L": DEFAULT_P_GAIN, "R": DEFAULT_P_GAIN})
     p_outputs_pct: dict[str, float] = field(default_factory=lambda: {"L": 0.0, "R": 0.0})
     pending: str | None = None
     pending_since: float = 0.0
@@ -111,7 +114,7 @@ class RobotState:
         self.pi_period_ms = 10
         self.p_enabled = False
         self.p_targets_rpm = {"L": 0.0, "R": 0.0}
-        self.p_gains = {"L": 0.008, "R": 0.008}
+        self.p_gains = {"L": DEFAULT_P_GAIN, "R": DEFAULT_P_GAIN}
         self.p_outputs_pct = {"L": 0.0, "R": 0.0}
         self.ramp_start_effective.clear()
         self.status = "UNKNOWN / WAITING" if connected else "DISCONNECTED"
@@ -141,7 +144,7 @@ class RobotState:
                 self.pi_period_ms = 10
                 self.p_enabled = False
                 self.p_targets_rpm = {"L": 0.0, "R": 0.0}
-                self.p_gains = {"L": 0.008, "R": 0.008}
+                self.p_gains = {"L": DEFAULT_P_GAIN, "R": DEFAULT_P_GAIN}
                 self.p_outputs_pct = {"L": 0.0, "R": 0.0}
                 self.ramp_start_effective.clear()
                 self.status = "UNKNOWN / WAITING"

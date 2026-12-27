@@ -77,6 +77,8 @@ static const motor_cmd_entry_t cmd_table[CMD_MAX_COMMANDS] = {
     [CMD_SET_REAR_SPEED_PERCENT] = { NULL, MCF_KNOWN | MCF_MOTION | MCF_BLOCK_FAILSAFE },
     [CMD_ENABLE_REAR_SPEED]      = RUN(robot_enable_rear_speed_control),
     [CMD_DISABLE_REAR_SPEED]     = HALT(robot_disable_rear_speed_control),
+    /* Tuning only: allowed while running, leaves the target and its watchdog alone. */
+    [CMD_SET_SPEED_KP]           = { NULL, MCF_KNOWN | MCF_MOTION },
 };
 
 uint8_t motor_cmd_flags(uint8_t cmd)
@@ -115,6 +117,12 @@ static void execute(const motor_cmd_msg_t *m)
             rear_target_fresh = 1U;
             rear_speed_watchdog_feed(&rear_watchdog, osKernelGetTickCount());
         }
+    } else if (m->cmd == CMD_SET_SPEED_KP) {
+        result = (m->data == 0U) ? ROBOT_ERROR_INVALID_ARGUMENT :
+                 robot_set_rear_speed_kp((float)m->data / SPEED_CONTROLLER_KP_UART_SCALE);
+        code = result == ROBOT_OK ? ACK_MOTOR :
+               result == ROBOT_ERROR_INVALID_ARGUMENT ? ERR_MOTOR_SPEED_RANGE :
+               ERR_MOTOR_SPEED_NOT_READY;
     } else {
         if (fn == NULL) return;
         if (m->cmd == CMD_ENABLE_REAR_SPEED && !rear_target_fresh)

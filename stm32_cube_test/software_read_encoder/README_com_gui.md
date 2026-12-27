@@ -123,8 +123,10 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
   cho hai phía; nó chỉ tác động đến PWM sau khi **Enable P**.
 - **P speed**: đặt target RPM và Kp riêng cho bên trái/phải. **Set P** chỉ gửi cấu hình, chưa
   chạy xe. **Enable P** gửi cấu hình rồi bật P; **Disable P** gửi `p off`, tắt driver ngay.
-  Kp dùng đơn vị PWM chuẩn hóa/RPM, trong phạm vi 0--0.0500; giá trị khởi tạo 0.0080 chỉ để
-  bắt đầu thử. Khi P đang bật, dòng telemetry cập nhật PWM P thực tế theo từng bên và các cột
+  Kp dùng đơn vị PWM chuẩn hóa/RPM, trong phạm vi 0--0.0500; giá trị mặc định 0.0200 (firmware
+  và GUI; 0.0080 cũ không đủ lực xoay tại chỗ trên sàn). Pi cũng đổi được Kp qua lệnh UART
+  `0x73` (ô Kp trên `motor_web`). Khi P đang bật, dòng telemetry cập nhật PWM P thực tế theo
+  từng bên và các cột
   `*_target_pct` trong CSV phản ánh ngõ ra P sau khi đã xét `limit`.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng; khung giữ **1000 dòng gần nhất**
   và tự cuộn xuống dữ liệu mới.

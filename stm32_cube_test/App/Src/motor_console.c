@@ -433,6 +433,21 @@ robot_result_t robot_set_rear_speed_targets(float left_rpm, float right_rpm)
     return ROBOT_OK;
 }
 
+robot_result_t robot_set_rear_speed_kp(float kp)
+{
+    if ((motion_initialized == 0U) || (console_speed_controllers == 0))
+        return ROBOT_ERROR_NOT_INITIALIZED;
+    if (!isfinite(kp) || (kp <= 0.0F) || (kp > SPEED_CONTROLLER_MAX_KP))
+        return ROBOT_ERROR_INVALID_ARGUMENT;
+    if ((speed_controller_set_kp(console_speed_controllers, SPEED_SIDE_LEFT, kp) != 0) ||
+        (speed_controller_set_kp(console_speed_controllers, SPEED_SIDE_RIGHT, kp) != 0))
+        return ROBOT_ERROR_INVALID_ARGUMENT;
+    /* Same text as the console "p gain" reply, so com_gui shows the new Kp. */
+    (void)STATUS_INFO("p gain updated: L_x10000=%ld,R_x10000=%ld",
+                      scaled_long(kp, 10000.0F), scaled_long(kp, 10000.0F));
+    return ROBOT_OK;
+}
+
 robot_result_t robot_enable_rear_speed_control(void)
 {
     motor_control_result_t result;

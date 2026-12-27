@@ -116,8 +116,11 @@ p on                               # bật P; bắt đầu PWM từ 0 qua ramp
 p off                              # tắt P và stop driver ngay
 ```
 
-`Kp` khởi tạo là `0.0080` PWM/RPM nhưng chỉ là giá trị thử an toàn, không phải giá trị đã hiệu
-chuẩn. Ví dụ `p target 100 100`, `p gain 0.008 0.008`, `p on`. Lệnh chạy vòng hở (`forward`,
+`Kp` khởi tạo là `0.0200` PWM/RPM (`SPEED_CONTROLLER_DEFAULT_KP`). Giá trị cũ `0.0080` không
+đủ lực cho xe 4 bánh xoay tại chỗ trên sàn (thử ngày 27/12); 0.02 vẫn chưa phải giá trị đã hiệu
+chuẩn. Ví dụ `p target 100 100`, `p gain 0.02 0.02`, `p on`. Pi đổi Kp qua lệnh UART `0x73`
+(`data` = Kp × 10000, 1..500, áp cho cả hai bên, giữ tới khi reset; xem
+`RaspberryPi/Workspace/docs/MOTOR_SEQUENCE.md`). Lệnh chạy vòng hở (`forward`,
 `start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt P để không có hai nguồn cùng điều
 khiển PWM.
 

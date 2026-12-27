@@ -21,7 +21,8 @@ from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, CRC8_INIT, CRC8_POLY, CRC8_XOROUT,
     DATA_LEN, FOOTER, HEADER, MOTOR_COMMANDS, PACKET_SIZE, SEQ_NONE,
     STATUS_ERRORS, STATUS_EVENTS, Command, PacketParser, Status, StatusMsg, crc8, encode,
-    pack_rear_speed_percent, seq_str, status_to_str,
+    MAX_SPEED_KP_X10000, SPEED_KP_SCALE, pack_rear_speed_percent, pack_speed_kp,
+    seq_str, status_to_str,
 )
 from robot_pi.uart.uart_link import LIVENESS_COMMANDS, UartLink
 from robot_pi.uart.uart_telemetry import TELEMETRY_MAX_AGE_S, TELEMETRY_PAIR_TIMEOUT_S, TelemetryAssembler
@@ -146,6 +147,9 @@ class UartProtocol:
 
     def request_rear_speed_percent(self, left: int, right: int) -> str:
         return self._commands.request_rear_speed_percent(left, right)
+
+    def request_speed_kp(self, kp_x10000: int) -> str:
+        return self._commands.request_speed_kp(kp_x10000)
 
     def request_rear_speed_control(self, enabled: bool) -> str:
         return self._commands.request_rear_speed_control(enabled)

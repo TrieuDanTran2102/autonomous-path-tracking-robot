@@ -2,7 +2,7 @@
 
 Bộ bám đường nhận mission (danh sách điểm), đọc **Pose xe** mà PC gửi qua `POST /v1/pose`, rồi mỗi 0,1 giây gửi phần trăm tốc độ hai bánh sau xuống STM32 bằng opcode `0x70`. Mở lại mục "Bộ bám đường" đã tạm hoãn trong [.scratch/overhead-camera-pc/deferred-work.md](../../../.scratch/overhead-camera-pc/deferred-work.md), theo [ADR 0003](../../../docs/adr/0003-pi-runs-path-tracker.md). Chưa có Bộ lập đường: Pi đi thẳng giữa các điểm đã vẽ.
 
-**Chưa chạy bám đường trên xe.** Tốc độ mặc định lấy từ lần thử bàn ngày 26/12: dưới khoảng 20 % (100 RPM) bộ P của STM32 (Kp 0,008) không cho đủ PWM để bánh bắt đầu quay. Các số khác mới qua test và mô phỏng.
+**Chưa chạy bám đường trên xe.** Tốc độ mặc định lấy từ lần thử bàn ngày 26/12: dưới khoảng 20 % (100 RPM) bộ P của STM32 (Kp 0,008 lúc đó) không cho đủ PWM để bánh bắt đầu quay. Ngày 27/12 Kp mặc định đổi lên 0,02 vì với 0,008 xe không xoay tại chỗ được trên sàn; chỉnh thêm bằng ô Kp trên `motor_web`. Các số khác mới qua test và mô phỏng.
 
 ## Đầu vào và đầu ra
 

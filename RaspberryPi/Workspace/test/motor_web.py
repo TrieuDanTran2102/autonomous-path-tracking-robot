@@ -7,6 +7,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import math
 from pathlib import Path
 from secrets import randbelow
 import signal
@@ -16,7 +17,7 @@ from RaspberryPi.Workspace.test.motor_bench import (
     MAX_DRIVE_HOLD_S, MIN_DRIVE_HOLD_S,
 )
 from RaspberryPi.Workspace.test.motor_sequence_test import MIN_HOLD_S, MAX_HOLD_S, PORT
-from robot_pi.uart.uart_protocol import UartProtocol
+from robot_pi.uart.uart_protocol import MAX_SPEED_KP_X10000, SPEED_KP_SCALE, UartProtocol
 
 COMMANDS = {command.name: command for commands in COMMAND_GROUPS.values() for command in commands}
 MAX_BODY = 256
@@ -85,6 +86,16 @@ class Handler(BaseHTTPRequestHandler):
         return BenchAction("drive", left=left_sign * speed, right=right_sign * speed,
                            hold=float(hold))
 
+    @staticmethod
+    def kp_action(payload):
+        kp = payload["kp"]
+        if type(kp) not in (int, float) or not math.isfinite(kp):
+            raise ValueError("invalid_kp")
+        scaled = round(kp * SPEED_KP_SCALE)
+        if not 1 <= scaled <= MAX_SPEED_KP_X10000:
+            raise ValueError("invalid_kp")
+        return BenchAction("kp", kp=scaled)
+
     def do_GET(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
@@ -99,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
-        if self.path not in ("/run", "/rear-speed", "/rear-control", "/drive", "/stop"):
+        if self.path not in ("/run", "/rear-speed", "/rear-control", "/drive", "/kp", "/stop"):
             return self.reply(404, error="not_found")
         supplied = self.headers.get("X-Bench-Token", "").encode()
         if not hmac.compare_digest(supplied, self.bench.token.encode()):
@@ -120,6 +131,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 elif self.path == "/drive":
                     action = self.drive_action(payload)
+                elif self.path == "/kp":
+                    action = self.kp_action(payload)
                 elif self.path == "/rear-speed":
                     action = BenchAction("set_speed", left=self.percent(payload["left"]),
                                          right=self.percent(payload["right"]))

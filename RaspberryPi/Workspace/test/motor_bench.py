@@ -13,7 +13,9 @@ import time
 from RaspberryPi.Workspace.test.motor_sequence_test import (
     FakeSerial, HEARTBEAT_FRESH_MS, HEARTBEAT_WAIT_S, POLL_S, wait_command,
 )
-from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, Status, UartProtocol, encode
+from robot_pi.uart.uart_protocol import (
+    MAX_SPEED_KP_X10000, MOTOR_COMMANDS, SPEED_KP_SCALE, Command, Status, UartProtocol, encode,
+)
 
 
 WHEEL_COMMANDS = (
@@ -47,6 +49,7 @@ class BenchAction:
     hold: float | None = None
     left: int | None = None
     right: int | None = None
+    kp: int | None = None          # Kp x 10000, for kind "kp"
     generation: int = 0
 
     @property
@@ -54,7 +57,8 @@ class BenchAction:
         if self.command is not None:
             return self.command.name
         return {"set_speed": "SET_REAR_SPEED_PERCENT", "enable": "ENABLE_REAR_SPEED",
-                "disable": "DISABLE_REAR_SPEED", "stop": "STOP", "drive": "DRIVE"}[self.kind]
+                "disable": "DISABLE_REAR_SPEED", "stop": "STOP", "drive": "DRIVE",
+                "kp": "SET_SPEED_KP"}[self.kind]
 
 
 @dataclass
@@ -91,6 +95,12 @@ class BenchFakeSerial(FakeSerial):
             reply = (Status.ACK_MOTOR if self.target_fresh and self.target != (0, 0)
                      else Status.ERR_MOTOR_SPEED_NOT_READY)
             yield encode(reply, message.data, message.seq)
+        elif command == Command.SET_SPEED_KP:
+            # Like the firmware: tuning only, the target and its freshness stay as they are.
+            yield encode(Status.ACK_UART, message.data, message.seq)
+            reply = (Status.ACK_MOTOR if 1 <= message.data <= MAX_SPEED_KP_X10000
+                     else Status.ERR_MOTOR_SPEED_RANGE)
+            yield encode(reply, message.data, message.seq)
         elif command == Command.DISABLE_REAR_SPEED:
             self.target_fresh = False
             yield encode(Status.ACK_UART, message.data, message.seq)
@@ -117,6 +127,7 @@ class Bench(logging.Handler):
         self.job: str | None = None
         self.result: dict | None = None
         self.session = SpeedSession()
+        self.kp_x10000: int | None = None  # last Kp the STM32 confirmed
         self.generation = 0
         self.refreshed_at = 0.0
         self.stop_id: str | None = None
@@ -145,6 +156,7 @@ class Bench(logging.Handler):
                 "result": self.result, "phase": session.phase,
                 "target": None if session.left is None else {"RL": session.left, "RR": session.right},
                 "remaining_ms": remaining_ms,
+                "kp": None if self.kp_x10000 is None else self.kp_x10000 / SPEED_KP_SCALE,
                 "command_groups": {key: [command.name for command in values]
                                    for key, values in COMMAND_GROUPS.items()},
                 "events": list(self.events),
@@ -375,6 +387,28 @@ class Bench(logging.Handler):
             self._stop_and_reset()
             return False
 
+    def _set_kp(self, action: BenchAction) -> bool:
+        """Send 0x73. Allowed while driving, so the effect shows at once; kept until reset."""
+        with self.guard:
+            phase, deadline = self.session.phase, self.session.deadline
+        try:
+            if phase == "idle":
+                self._prepare()
+                deadline = None
+            else:
+                self._require_link(deadline=deadline)
+            command_id = self.uart.request_speed_kp(action.kp)
+            logging.info("Set speed Kp=%.4f command_id=%s", action.kp / SPEED_KP_SCALE, command_id)
+            self._confirmed(command_id, deadline=deadline)
+            with self.guard:
+                self.kp_x10000 = action.kp
+            logging.info("Speed Kp confirmed; the STM32 keeps it until it resets")
+            return True
+        except (OSError, RuntimeError) as exc:
+            logging.error("Set Kp interrupted: %s", exc)
+            self._stop_and_reset()
+            return False
+
     def _disable_speed(self) -> bool:
         try:
             with self.guard:
@@ -459,6 +493,8 @@ class Bench(logging.Handler):
                     confirmed = self._disable_speed()
                 elif action.kind == "drive":
                     confirmed = self._drive(action)
+                elif action.kind == "kp":
+                    confirmed = self._set_kp(action)
             except Exception:
                 logging.exception("Bench request failed")
                 self._stop_and_reset()

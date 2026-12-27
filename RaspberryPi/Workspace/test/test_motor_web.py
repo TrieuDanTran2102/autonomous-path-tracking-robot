@@ -88,7 +88,8 @@ class MotorWebTest(unittest.TestCase):
         status, page = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b'id="wheels"', page)
-        self.assertIn(b'id="hold"', page)
+        self.assertIn(b'id="drive-hold"', page)
+        self.assertNotIn(b'id="hold"', page)
         self.assertIn(b'id="rl"', page)
         self.assertIn(b'id="rr"', page)
         self.assertEqual(set(COMMANDS.values()), MOTOR_COMMANDS)
@@ -249,6 +250,66 @@ class MotorWebTest(unittest.TestCase):
                 stopped = self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"])
                 self.assertTrue(stopped["result"]["confirmed"])
                 self.assertEqual(self.commands()[-1], Command.STOP)
+
+    def kp_frames(self):
+        return [int.from_bytes(frame[3:5], "little") for frame in self.serial.frames
+                if frame[1] == Command.SET_SPEED_KP]
+
+    def test_kp_validation(self):
+        _, page = self.request("GET", "/")
+        self.assertIn(b'id="kp"', page)
+        self.assertIn(b'id="send-kp"', page)
+        for kp in (0, 0.00004, 0.0501, -0.01, True, "0.02", None):
+            with self.subTest(kp=kp):
+                self.assertEqual(self.request("POST", "/kp", {"kp": kp})[0], 400)
+        for raw in (b'{"kp": NaN}', b'{"kp": Infinity}'):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.raw_post("/kp", raw)[0], 400)
+        self.assertEqual(self.request("POST", "/kp", {})[0], 400)
+        self.assertEqual(self.commands(), [])
+        self.assertIsNone(self.bench.snapshot()["kp"])
+
+    def raw_post(self, path, body):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        try:
+            connection.request("POST", path, body=body, headers={
+                "Host": f"127.0.0.1:{self.server.server_port}",
+                "X-Bench-Token": self.bench.token, "Content-Type": "application/json"})
+            reply = connection.getresponse()
+            return reply.status, reply.read()
+        finally:
+            connection.close()
+
+    def test_kp_from_idle_prepares_and_does_not_move(self):
+        self.assertEqual(self.request("POST", "/kp", {"kp": 0.02})[0], 202)
+        done = self.wait_for(lambda state: not state["busy"] and state["result"] is not None)
+        self.assertTrue(done["result"]["confirmed"])
+        self.assertEqual(done["result"]["command"], "SET_SPEED_KP")
+        self.assertEqual(done["kp"], 0.02)
+        self.assertEqual(done["phase"], "idle")
+        self.assertEqual(self.commands(), [Command.STOP, Command.SYNC, Command.START,
+                                           Command.SET_SPEED_KP])
+        self.assertEqual(self.kp_frames(), [200])
+
+    @patch("RaspberryPi.Workspace.test.motor_bench.HEARTBEAT_FRESH_MS", 2000)
+    def test_kp_while_driving_keeps_the_drive_running(self):
+        self.assertEqual(self.request("POST", "/drive",
+                                      {"direction": "rotate_left", "percent": 40, "hold": 2})[0], 202)
+        self.wait_for(lambda state: state["phase"] == "active" and not state["busy"])
+        self.assertEqual(self.request("POST", "/kp", {"kp": 0.035})[0], 202)
+        tuned = self.wait_for(lambda state: state["kp"] == 0.035 and not state["busy"])
+        self.assertEqual(tuned["phase"], "active", "Kp must not stop the drive")
+        self.assertEqual(tuned["target"], {"RL": -40, "RR": 40})
+        self.assertEqual(self.kp_frames(), [350])
+        before = self.commands().count(Command.SET_REAR_SPEED_PERCENT)
+        time.sleep(0.5)
+        self.assertGreater(self.commands().count(Command.SET_REAR_SPEED_PERCENT), before,
+                           "the target refresh keeps running after a Kp change")
+        commands = self.commands()
+        self.assertEqual(commands[:3], [Command.STOP, Command.SYNC, Command.START])
+        self.assertNotIn(Command.STOP, commands[3:], "no STOP between the drive and the Kp change")
+        self.assertEqual(self.request("POST", "/stop")[0], 202)
+        self.wait_for(lambda state: state["phase"] == "idle" and not state["busy"])
 
     def test_halt_button_and_shutdown_active_session(self):
         self.assertEqual(self.request("POST", "/run", {"command": "BRAKE"})[0], 202)

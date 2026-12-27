@@ -266,6 +266,12 @@ int main(void)
     assert(speed_status.pwm_limit_percent == 20U);
     assert(robot_disable_rear_speed_control() == ROBOT_OK);
     assert(sleep_pin == GPIO_PIN_RESET);
+    /* UART 0x73 path: one Kp for both sides, range checked, log matches "p gain". */
+    assert(robot_set_rear_speed_kp(0.0F) == ROBOT_ERROR_INVALID_ARGUMENT);
+    assert(robot_set_rear_speed_kp(0.0501F) == ROBOT_ERROR_INVALID_ARGUMENT);
+    assert(robot_set_rear_speed_kp(0.025F) == ROBOT_OK);
+    assert(speed_controllers.left.kp == 0.025F && speed_controllers.right.kp == 0.025F);
+    assert(strstr(last_log, "p gain updated: L_x10000=250,R_x10000=250") != NULL);
     puts("motor_console open-loop checks passed");
     return 0;
 }

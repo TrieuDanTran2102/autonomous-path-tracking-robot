@@ -72,6 +72,8 @@ typedef struct
  * -500..500 RPM and are validated before either side is changed. */
 robot_result_t robot_set_rear_speed_targets(float left_rpm, float right_rpm);
 robot_result_t robot_enable_rear_speed_control(void);
+/* Same Kp on both sides, 0 < kp <= SPEED_CONTROLLER_MAX_KP; works while running. */
+robot_result_t robot_set_rear_speed_kp(float kp);
 robot_result_t robot_disable_rear_speed_control(void);
 robot_result_t robot_get_rear_speed_status(robot_rear_speed_status_t *status);
 

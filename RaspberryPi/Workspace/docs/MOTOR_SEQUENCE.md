@@ -126,6 +126,13 @@ Trong `taskMotor`, firmware đổi từng phần trăm sang RPM theo
 `robot_set_rear_speed_targets()`. `0x71` bật bộ điều tốc qua
 `request_rear_speed_control(True)`; `0x72` tắt qua `False`.
 
+`0x73 SET_SPEED_KP` đặt Kp của bộ P cho **cả hai bên**: `data` = Kp × 10000, từ 1 đến 500
+(0,0001..0,0500), ví dụ `200` = 0,02. Pi dùng `pack_speed_kp()` và
+`UartProtocol.request_speed_kp()`; cũng phải sau STOP → SYNC → START. Lệnh gửi được cả lúc
+đang chạy: nó không đụng tới mục tiêu tốc độ, cũng không nạp hay tắt watchdog 500 ms của `0x70`.
+Ngoài khoảng trả `ERR_MOTOR_SPEED_RANGE`. Kp giữ tới khi STM32 reset, sau đó về mặc định
+`SPEED_CONTROLLER_DEFAULT_KP` (0,02). Trên `motor_web` là ô **Kp** và nút **Gửi Kp**.
+
 Phiên UART thật phải hoàn tất STOP → SYNC → CMD_START và xác nhận từng bước
 trước khi đặt mục tiêu rồi bật điều tốc. Sau STOP hoặc tắt điều tốc, phải đặt
 mục tiêu mới trước lần bật tiếp theo. `ACK_UART` chỉ xác nhận frame hợp lệ;

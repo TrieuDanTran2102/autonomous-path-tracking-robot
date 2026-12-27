@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from RaspberryPi.Workspace.test.motor_sequence_test import FakeSerial, SimulatedUart, run_sequence, wait_command
-from robot_pi.uart.uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent
+from robot_pi.uart.uart_protocol import Command, PacketParser, Status, StatusMsg, UartProtocol, encode, pack_rear_speed_percent, pack_speed_kp
 
 
 class RearTelemetryTest(unittest.TestCase):
@@ -101,6 +101,11 @@ class RearSpeedPercentTest(unittest.TestCase):
         for invalid in ((-101, 0), (0, 101), (1.0, 0), (True, 0)):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 pack_rear_speed_percent(*invalid)
+        self.assertEqual(Command.SET_SPEED_KP, 0x73)
+        self.assertEqual(pack_speed_kp(200), 200)
+        for invalid in (0, 501, -1, 2.0, True):
+            with self.subTest(kp=invalid), self.assertRaises(ValueError):
+                pack_speed_kp(invalid)
 
         with SimulatedUart(SpeedSerial) as uart:
             result = wait_command(uart, uart.request_rear_speed_percent(-30, 100))

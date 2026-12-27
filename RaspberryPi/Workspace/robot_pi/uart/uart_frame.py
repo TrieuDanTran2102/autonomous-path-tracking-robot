@@ -42,6 +42,7 @@ class Command(IntEnum):
     SET_REAR_SPEED_PERCENT = 0x70
     ENABLE_REAR_SPEED = 0x71
     DISABLE_REAR_SPEED = 0x72
+    SET_SPEED_KP = 0x73
 
 
 MOTOR_COMMANDS = frozenset({
@@ -155,6 +156,17 @@ def pack_rear_speed_percent(left: int, right: int) -> int:
     if type(left) is not int or type(right) is not int or not (-100 <= left <= 100) or not (-100 <= right <= 100):
         raise ValueError("rear speed percent must be integers from -100 to 100")
     return (left & 0xFF) | ((right & 0xFF) << 8)
+
+
+# 0x73 carries Kp x 10000 for both sides (firmware SPEED_CONTROLLER_KP_UART_SCALE).
+SPEED_KP_SCALE = 10000
+MAX_SPEED_KP_X10000 = 500  # 0.0500, firmware SPEED_CONTROLLER_MAX_KP
+
+
+def pack_speed_kp(kp_x10000: int) -> int:
+    if type(kp_x10000) is not int or not 1 <= kp_x10000 <= MAX_SPEED_KP_X10000:
+        raise ValueError("speed Kp x10000 must be an integer from 1 to 500")
+    return kp_x10000
 
 
 def _decode_frame(buf: bytearray) -> StatusMsg | None:
