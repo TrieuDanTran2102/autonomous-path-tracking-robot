@@ -58,25 +58,30 @@ class LockResult:
     text: str
 
 
-def lock_exposure_and_gain(capture) -> LockResult:
-    """Tắt tự động phơi sáng và giữ nguyên exposure, gain hiện tại nếu driver cho phép.
+def lock_exposure_and_gain(capture, exposure_value: float | None = None,
+                           gain_value: float | None = None) -> LockResult:
+    """Tắt tự động phơi sáng rồi đặt exposure, gain; None thì giữ nguyên giá trị hiện tại.
+
+    Exposure theo đơn vị của driver; với DirectShow là log2 giây (-5 = 31 ms, -7 = 8 ms). Ảnh
+    phơi lâu làm marker nhòe và mất dấu khi xe chạy.
 
     Chỉ báo "locked" khi driver xác nhận bằng cách đọc lại đúng giá trị vừa đặt; nếu không thì
     nói rõ là không khóa được thay vì giả vờ."""
     exposure = False
-    current_exposure = capture.get(cv2.CAP_PROP_EXPOSURE)
+    current_exposure = (capture.get(cv2.CAP_PROP_EXPOSURE) if exposure_value is None
+                        else float(exposure_value))
     for manual in _MANUAL_EXPOSURE_VALUES:
         if capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, manual) and (
                 abs(capture.get(cv2.CAP_PROP_AUTO_EXPOSURE) - manual) < 1e-6):
             exposure = bool(capture.set(cv2.CAP_PROP_EXPOSURE, current_exposure)) and (
                 abs(capture.get(cv2.CAP_PROP_EXPOSURE) - current_exposure) < 1e-6)
             break
-    current_gain = capture.get(cv2.CAP_PROP_GAIN)
+    current_gain = capture.get(cv2.CAP_PROP_GAIN) if gain_value is None else float(gain_value)
     gain = bool(capture.set(cv2.CAP_PROP_GAIN, current_gain)) and (
         abs(capture.get(cv2.CAP_PROP_GAIN) - current_gain) < 1e-6)
     parts = [
-        "exposure locked" if exposure else "exposure not locked (driver does not confirm it)",
-        "gain locked" if gain else "gain not locked (driver does not confirm it)",
+        f"exposure locked at {current_exposure:g}" if exposure else "exposure not locked (driver does not confirm it)",
+        f"gain locked at {current_gain:g}" if gain else "gain not locked (driver does not confirm it)",
     ]
     return LockResult(exposure, gain, ", ".join(parts))
 
@@ -93,6 +98,7 @@ class LocalCameraWorker:
                  reopen_interval_s: float = REOPEN_INTERVAL_S,
                  max_frame_gap_s: float = MAX_FRAME_GAP_S,
                  lock_exposure_gain: bool = True,
+                 exposure: float | None = None, gain: float | None = None,
                  session_id_factory: Callable[[], str] = lambda: str(uuid.uuid4())) -> None:
         self.device = device
         self._capture_factory = capture_factory
@@ -100,6 +106,7 @@ class LocalCameraWorker:
         self._reopen_interval_s = reopen_interval_s
         self._max_frame_gap_s = max_frame_gap_s
         self._lock_exposure_gain = lock_exposure_gain
+        self._exposure, self._gain = exposure, gain
         self._new_session_id = session_id_factory
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -198,7 +205,7 @@ class LocalCameraWorker:
         lock_text = "exposure/gain left automatic"
         if self._lock_exposure_gain:
             try:
-                lock_text = lock_exposure_and_gain(capture).text
+                lock_text = lock_exposure_and_gain(capture, self._exposure, self._gain).text
             except Exception as exc:  # noqa: BLE001
                 lock_text = f"exposure/gain not locked ({exc})"
         session_id = self._new_session_id()

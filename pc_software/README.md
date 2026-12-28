@@ -32,7 +32,7 @@ Nối camera USB với PC, nhập IP Pi và token trong **PI LINK**, bấm **Tes
 - Pi không còn nhận ảnh hay dò marker. Các route `/v1/camera/*` đã bị gỡ; dashboard chỉ gọi `POST /v1/pose` và `POST /v1/pose/end` cho pose.
 - Windows (DirectShow): sau khi rút camera, driver vẫn trả khung đen mỗi giây thay vì báo lỗi, nên dashboard coi hai khung liên tiếp cách nhau quá `max_frame_gap_s` là mất camera.
 
-Các tham số khác của camera cục bộ (`frame_timeout_s`, `max_frame_gap_s`, `reopen_interval_s`, `lock_exposure_gain`) nằm trong mục `local_camera` của `config/camera.yaml`.
+Các tham số khác của camera cục bộ (`frame_timeout_s`, `max_frame_gap_s`, `reopen_interval_s`, `lock_exposure_gain`, `exposure`, `gain`) nằm trong mục `local_camera` của `config/camera.yaml`.
 
 ### Thử đường gửi pose không cần camera
 

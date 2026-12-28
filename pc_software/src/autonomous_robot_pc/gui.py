@@ -353,6 +353,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.local_reopen_interval_s = float(local_config.get("reopen_interval_s", 1.0))
         self.local_max_frame_gap_s = float(local_config.get("max_frame_gap_s", 0.5))
         self.local_lock_exposure_gain = bool(local_config.get("lock_exposure_gain", True))
+        self.local_exposure = local_config.get("exposure")   # None: giữ giá trị camera tự chọn
+        self.local_gain = local_config.get("gain")
         self.local_capture_factory = default_capture_factory   # tests thay bằng capture giả
         self.local_worker: LocalCameraWorker | None = None
         self.local_processor: PoseProcessor | None = None
@@ -1188,6 +1190,8 @@ class RobotApp(QtWidgets.QMainWindow):
             reopen_interval_s=self.local_reopen_interval_s,
             max_frame_gap_s=self.local_max_frame_gap_s,
             lock_exposure_gain=self.local_lock_exposure_gain,
+            exposure=self.local_exposure,
+            gain=self.local_gain,
         )
         processor = PoseProcessor(worker, self.pose_estimator)
         processor.add_listener(self.pose_uplink.submit)   # luồng xử lý gửi thẳng, không qua GUI
