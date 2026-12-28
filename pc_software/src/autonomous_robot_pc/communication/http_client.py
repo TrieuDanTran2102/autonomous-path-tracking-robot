@@ -28,6 +28,8 @@ COMMANDS_ROUTE = "/v1/commands"
 MOTOR_TELEMETRY_ROUTE = "/v1/telemetry/motors"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
+MISSION_RUNS_ROUTE = "/v1/mission/runs"
+RUN_ID = re.compile(r"run_\d{8}_\d{6}_[0-9a-f]{8}")
 # Pi error code -> PiError.kind on the pose routes only; other routes keep `bad_request`.
 POSE_ERROR_KINDS = {
     "session_superseded": "session_superseded",
@@ -45,6 +47,7 @@ DEMO_PI_TOKEN = "abc123"
 CONNECT_TIMEOUT_S = 1.0  # thiết lập kết nối TCP
 READ_TIMEOUT_S = 1.5     # chờ Pi trả lời sau khi đã gửi yêu cầu
 COMMAND_RESULT_TIMEOUT_S = 1.5
+RUN_FILE_READ_TIMEOUT_S = 10.0   # a mission CSV or plot is a few hundred KB over Wi-Fi
 
 
 class PiError(Exception):
@@ -70,6 +73,11 @@ class PiReply:
     data: dict
     latency_ms: float
     status_code: int = 200
+
+
+@dataclass(frozen=True)
+class PiFileReply(PiReply):
+    content: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -155,7 +163,7 @@ class PiHttpClient:
 
     def _call(
         self, method: str, path: str, *, headers=None, require_json=True, allow_empty=False,
-        timeout: tuple[float, float] | None = None, command_response=False,
+        timeout: tuple[float, float] | None = None, command_response=False, raw=False,
         error_kinds: dict[str, str] | None = None, **kwargs
     ) -> PiReply:
         started = time.perf_counter()
@@ -208,6 +216,8 @@ class PiHttpClient:
             raise PiError("server_error", detail, simulated=simulated)
         if not 200 <= code < 300:
             raise PiError("bad_response", f"HTTP {code}")
+        if raw:
+            return PiFileReply({}, latency_ms, code, response.content)
         if not require_json or (allow_empty and code == 204) or (
             command_response and not response.content
         ):
@@ -285,6 +295,38 @@ class PiHttpClient:
         if reply.data.get("accepted") is not True or reply.data.get("sha256") != digest:
             raise PiError("bad_response", "Missing acceptance or SHA-256 does not match mission")
         return reply
+
+    def list_mission_runs(self) -> list[str]:
+        """GET /v1/mission/runs: ids of the finished, reported runs, newest first."""
+        runs = self._call("GET", MISSION_RUNS_ROUTE).data.get("runs")
+        if not isinstance(runs, list) or not all(isinstance(run, str) for run in runs):
+            raise PiError("bad_response", "Invalid mission run list")
+        return runs
+
+    def read_mission_run(self, run_id: str) -> dict:
+        """GET /v1/mission/runs/<run_id>: `{"run_id", "files": [{"name", "size", "sha256"}]}`."""
+        self._check_run_id(run_id)
+        data = self._call("GET", f"{MISSION_RUNS_ROUTE}/{run_id}").data
+        files = data.get("files")
+        if data.get("run_id") != run_id or not isinstance(files, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("name"), str)
+            and type(entry.get("size")) is int and isinstance(entry.get("sha256"), str)
+            for entry in files
+        ):
+            raise PiError("bad_response", "Invalid mission run file list")
+        return data
+
+    def download_mission_file(self, run_id: str, name: str) -> bytes:
+        """GET /v1/mission/runs/<run_id>?file=<name>: the bytes of one file of a run."""
+        self._check_run_id(run_id)
+        reply = self._call("GET", f"{MISSION_RUNS_ROUTE}/{run_id}", params={"file": name},
+                           raw=True, timeout=(self._timeout[0], RUN_FILE_READ_TIMEOUT_S))
+        return reply.content
+
+    @staticmethod
+    def _check_run_id(run_id: str) -> None:
+        if not RUN_ID.fullmatch(run_id):
+            raise PiError("bad_config", "invalid mission run id")
 
     def send_command(self, command: str) -> PiReply:
         if command not in ROBOT_COMMANDS:

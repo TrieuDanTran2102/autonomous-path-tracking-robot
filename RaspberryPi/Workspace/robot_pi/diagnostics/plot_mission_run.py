@@ -9,29 +9,14 @@ Reads run_X.csv and run_X_waypoints.csv, writes run_X.svg next to them.
 from __future__ import annotations
 
 import argparse
-import csv
-import itertools
 import sys
 from pathlib import Path
 
 from robot_pi.app.paths import MISSION_RUN_LOG_DIR
-from robot_pi.follower.run_plot import summary, write_svg
+from robot_pi.follower.run_report import load_run, run_metrics, write_run_plot
 
-
-def load_run(run_csv: Path) -> tuple[list[tuple[float, float]], list[dict], str]:
-    waypoints_csv = run_csv.with_name(run_csv.stem + "_waypoints.csv")
-    with waypoints_csv.open(encoding="utf-8") as stream:
-        plan = [(float(row["x_m"]), float(row["y_m"])) for row in csv.DictReader(stream)]
-    rows, ending = [], "no end line (Pi stopped while recording?)"
-    with run_csv.open(encoding="utf-8") as stream:
-        lines = []
-        for line in stream:
-            if line.startswith("# end,"):
-                ending = line.strip()[len("# end,"):]
-            else:
-                lines.append(line)
-    rows = list(csv.DictReader(lines))
-    return plan, rows, ending
+# `load_run` stays importable from here: tests and notebooks use this path.
+__all__ = ["load_run", "main"]
 
 
 def main(argv=None) -> int:
@@ -53,18 +38,15 @@ def main(argv=None) -> int:
     else:
         parser.error("give a run CSV or --latest")
     plan, rows, ending = load_run(run_csv)
-    driven = [(float(r["x_m"]), float(r["y_m"])) for r in rows]
-    stats = summary(plan, driven)
-    duration = float(rows[-1]["t_s"]) if rows else 0.0
-    turns = sum(1 for a, b in itertools.pairwise(rows)
-                if a["mode"] != "TURN" and b["mode"] == "TURN")
-    svg = run_csv.with_suffix(".svg")
-    write_svg(svg, plan, driven,
-              f"{run_csv.stem}: {ending}, t={duration:.1f} s, "
-              f"CTE max={stats['cte_max_m'] * 100:.1f} cm, end={stats['end_error_m'] * 100:.1f} cm")
+    stats = run_metrics(plan, rows)
+    if stats is None:
+        print(f"{run_csv} recorded no tick: nothing to plot", file=sys.stderr)
+        return 2
+    svg = write_run_plot(run_csv, plan, rows, ending, stats)
     print(f"Run           : {run_csv}")
     print(f"End           : {ending}")
-    print(f"Duration      : {duration:.1f} s, {len(rows)} ticks, {turns} turns")
+    print(f"Duration      : {stats['duration_s']:.1f} s, {stats['ticks']} ticks, "
+          f"{stats['turns']} turns")
     print(f"Cross-track   : max {stats['cte_max_m'] * 100:.1f} cm, "
           f"mean {stats['cte_mean_m'] * 100:.1f} cm")
     print(f"End error     : {stats['end_error_m'] * 100:.1f} cm")

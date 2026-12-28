@@ -24,6 +24,7 @@ from robot_pi.api.http_server import heartbeat_online
 from robot_pi.follower.follower_config import FollowerConfig
 from robot_pi.follower.path_follower import PathFollower, WheelCommand
 from robot_pi.follower.run_recorder import RunRecorder
+from robot_pi.follower.run_report import new_run_id, write_run_report
 from robot_pi.uart.uart_commands import COMMAND_TIMEOUT_S
 from robot_pi.uart.uart_frame import Command
 
@@ -102,12 +103,13 @@ class MissionRunner:
                     return str(exc)
             digest, points = self._mission
             self._aborted = False
+            run_id = new_run_id(digest)
             self._status = self._fresh_status(STARTING)
             self._status.update(mission_sha256=digest, waypoint_count=len(points),
-                                started_at_ms=int(time.time() * 1000),
+                                started_at_ms=int(time.time() * 1000), run_id=run_id,
                                 pose_source=self.config.pose_source)
             epoch = snapshot["camera_session_epoch"]
-            self._thread = threading.Thread(target=self._session, args=(points, epoch),
+            self._thread = threading.Thread(target=self._session, args=(points, epoch, run_id),
                                             name="Mission runner", daemon=True)
             self._thread.start()
         log.info("Mission %s started", digest[:12])
@@ -144,14 +146,14 @@ class MissionRunner:
         return {"state": state, "reason": None, "mission_sha256": None, "waypoint_count": 0,
                 "waypoint_index": 0, "mode": None, "distance_m": None,
                 "heading_error_deg": None, "last_command": None, "stop_confirmed": None,
-                "started_at_ms": None, "log_file": None, "pose_source": None,
-                "camera_age_ms": None}
+                "started_at_ms": None, "ended_at_ms": None, "run_id": None, "log_file": None,
+                "pose_source": None, "camera_age_ms": None}
 
-    def _session(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
+    def _session(self, points: Sequence[tuple[float, float]], epoch: int, run_id: str) -> None:
         try:
             self._prepare()
             self._update(state=RUNNING)
-            self._follow(points, epoch)
+            self._follow(points, epoch, run_id)
         except _Aborted:
             return
         except _Fault as exc:
@@ -160,10 +162,24 @@ class MissionRunner:
             log.exception("Mission runner failed")
             self._stop_vehicle(STOPPED, "runner_exception")
         finally:
+            fault = None
             if self._recorder is not None:
                 status = self.status()
                 self._recorder.close(status["state"], status["reason"] or "")
+                fault = self._recorder.fault
                 self._recorder = None
+            self._publish_report(run_id, points, fault)
+
+    def _publish_report(self, run_id: str, points, recorder_fault: str | None) -> None:
+        """Plot the run and write its JSON report; the vehicle is already stopped by now."""
+        self._update(ended_at_ms=int(time.time() * 1000))
+        if self._log_dir is None:
+            return
+        try:
+            self._log_dir.mkdir(parents=True, exist_ok=True)
+            write_run_report(self._log_dir, run_id, self.status(), points, recorder_fault)
+        except Exception:      # a report must never hide how the mission ended
+            log.exception("Mission report %s could not be written", run_id)
 
     def _prepare(self) -> None:
         """STOP -> SYNC -> START, each confirmed by the STM32, as the bench does."""
@@ -196,7 +212,7 @@ class MissionRunner:
         return {"x_m": estimate.x_m, "y_m": estimate.y_m,
                 "heading_rad": estimate.heading_rad}, info
 
-    def _follow(self, points: Sequence[tuple[float, float]], epoch: int) -> None:
+    def _follow(self, points: Sequence[tuple[float, float]], epoch: int, run_id: str) -> None:
         cfg = self.config
         follower = PathFollower(points, cfg, self._clock())
         first = self._pose.snapshot()["latest"]
@@ -204,7 +220,8 @@ class MissionRunner:
             else points[0]
         with self._lock:
             digest = self._status["mission_sha256"] or "0" * 64
-        self._recorder = RunRecorder(self._log_dir, digest, points, start, self._clock)
+        self._recorder = RunRecorder(self._log_dir, digest, points, start, self._clock,
+                                     run_id=run_id)
         self._update(log_file=None if self._recorder.path is None else str(self._recorder.path))
         speed_enabled = False
         next_tick = self._clock()

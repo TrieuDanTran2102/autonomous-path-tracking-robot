@@ -11,8 +11,9 @@ import logging
 import math
 import time
 from collections.abc import Callable, Sequence
-from datetime import datetime
 from pathlib import Path
+
+from robot_pi.follower.run_report import new_run_id
 
 log = logging.getLogger("mission")
 COLUMNS = ("t_s", "x_m", "y_m", "heading_deg", "quality", "mode", "waypoint",
@@ -28,7 +29,7 @@ def _rounded(value: float | None, digits: int):
 class RunRecorder:
     def __init__(self, directory: Path | None, digest: str,
                  waypoints: Sequence[tuple[float, float]], start_pose: tuple[float, float],
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, run_id: str | None = None):
         self.fault: str | None = None
         self.path: Path | None = None
         self._file = None
@@ -40,7 +41,7 @@ class RunRecorder:
         try:
             directory = Path(directory)
             directory.mkdir(parents=True, exist_ok=True)
-            stem = f"run_{datetime.now():%Y%m%d_%H%M%S}_{digest[:8]}"
+            stem = run_id or new_run_id(digest)
             # The plan starts where the vehicle started, as the follower drives from there.
             with (directory / f"{stem}_waypoints.csv").open("w", newline="",
                                                             encoding="utf-8") as stream:

@@ -692,6 +692,8 @@ def test_real_mode_motor_telemetry_displays_rear_wheels(
             data = {"ok": True}
         elif url.endswith("/v1/status"):
             data = {"motor_link": {"online": True, "heartbeat_ack_age_ms": 84}}
+        elif url.endswith("/v1/mission/runs"):     # background mission-report sync
+            data = {"runs": []}
         else:
             data = next(payloads)
         response = requests.Response()

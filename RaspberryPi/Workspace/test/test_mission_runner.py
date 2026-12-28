@@ -6,6 +6,7 @@ is an assumption of this simulation, not a measurement of the real robot.
 """
 
 import contextlib
+import hashlib
 import http.client
 import io
 import itertools
@@ -23,6 +24,7 @@ from robot_pi.ekf.ekf_config import EkfConfig
 from robot_pi.ekf.ekf_runner import EkfRunner
 from robot_pi.follower.follower_config import FollowerConfig
 from robot_pi.follower.mission_runner import DONE, STOPPED, MissionRunner
+from robot_pi.follower.run_report import RunArchive
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.uart.uart_frame import Command
 from robot_pi.uart.uart_imu import ImuSample
@@ -433,6 +435,175 @@ class RunLogTest(unittest.TestCase):
 
     def test_no_folder_no_log(self):
         self.assertIsNone(self.run_logged(None)["log_file"])
+
+
+class RunReportTest(unittest.TestCase):
+    """Every started run leaves a JSON report; the archive and the HTTP routes serve it."""
+
+    def run_logged(self, directory, points=((0.6, 0.0), (0.6, 0.4))):
+        return RunLogTest.run_logged(self, directory, points)
+
+    def serve(self, directory):
+        server = PiHttpServer(("127.0.0.1", 0), "secret", mission_runs=RunArchive(directory))
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02},
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
+
+        def get(path, token="secret"):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1],
+                                                    timeout=2)
+            try:
+                connection.request("GET", path, headers={"Authorization": f"Bearer {token}"})
+                reply = connection.getresponse()
+                return reply.status, reply.getheader("Content-Type"), reply.read()
+            finally:
+                connection.close()
+        return get
+
+    def test_a_finished_run_has_a_report_with_the_plot_tool_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = self.run_logged(Path(tmp))
+            run_id = status["run_id"]
+            self.assertRegex(run_id, r"^run_\d{8}_\d{6}_cccccccc$")
+            self.assertEqual(Path(status["log_file"]).stem, run_id)
+            self.assertIsNotNone(status["ended_at_ms"])
+            report = json.loads((Path(tmp) / f"{run_id}_report.json").read_text(encoding="utf-8"))
+            self.assertEqual((report["state"], report["reason"], report["stop_confirmed"]),
+                             ("DONE", "mission_complete", True))
+            self.assertEqual(report["end_line"], "DONE,mission_complete")
+            self.assertEqual(report["waypoints"], [{"x_m": 0.6, "y_m": 0.0},
+                                                   {"x_m": 0.6, "y_m": 0.4}])
+            self.assertEqual(report["mission_sha256"], "c" * 64)
+            self.assertEqual(report["pose_source"], "camera")
+            metrics = report["metrics"]
+            self.assertGreater(metrics["ticks"], 10)
+            self.assertGreaterEqual(metrics["turns"], 1)
+            self.assertLess(metrics["end_error_m"], 0.15)
+            self.assertTrue(report["plot"])
+            self.assertIn("<polyline", (Path(tmp) / f"{run_id}.svg").read_text(encoding="utf-8"))
+            self.assertIsNone(report["report_error"])
+
+    def test_the_report_numbers_equal_what_the_plot_tool_prints(self):
+        from robot_pi.diagnostics.plot_mission_run import main as plot_main
+        with tempfile.TemporaryDirectory() as tmp:
+            status = self.run_logged(Path(tmp))
+            report = json.loads(
+                (Path(tmp) / f"{status['run_id']}_report.json").read_text(encoding="utf-8"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                plot_main([status["log_file"]])
+            metrics = report["metrics"]
+            self.assertIn(f"max {metrics['cte_max_m'] * 100:.1f} cm", out.getvalue())
+            self.assertIn(f"End error     : {metrics['end_error_m'] * 100:.1f} cm", out.getvalue())
+
+    def test_a_run_that_fails_before_any_tick_still_has_a_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = World()
+            stm32 = FakeStm32(world)
+            original = stm32.request_bench_command
+            stm32.request_bench_command = lambda command: (
+                stm32._queue("START", ok=False, error="ERR_UART_SYNC_REQUIRED")
+                if command == Command.START else original(command))
+            runner = MissionRunner(stm32, world.intake, CAMERA, clock=lambda: world.now,
+                                   sleep=world.sleep, log_dir=Path(tmp))
+            runner.set_mission({"waypoints": [{"x_m": 0.6, "y_m": 0.0}]}, "e" * 64)
+            runner.start()
+            status = finish(self, runner)
+            report = json.loads(
+                (Path(tmp) / f"{status['run_id']}_report.json").read_text(encoding="utf-8"))
+            self.assertEqual((report["state"], report["reason"]),
+                             ("STOPPED", "uart_start_ERR_UART_SYNC_REQUIRED"))
+            self.assertIsNone(report["metrics"])
+            self.assertFalse(report["plot"])
+            self.assertEqual(sorted(p.suffix for p in Path(tmp).iterdir()), [".json"])
+            self.assertEqual(RunArchive(Path(tmp)).manifest(status["run_id"])["files"][0]["name"],
+                             f"{status['run_id']}_report.json")
+
+    def test_a_stopped_run_has_a_report_with_the_reason_and_a_plot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = World()
+            stm32 = FakeStm32(world)
+            runner = MissionRunner(stm32, world.intake, CAMERA, clock=lambda: world.now,
+                                   sleep=world.sleep, log_dir=Path(tmp))
+            runner.set_mission({"waypoints": [{"x_m": 1.5, "y_m": 0.0}]}, "d" * 64)
+            world.at(2.0, lambda: setattr(world, "pose_status", "MARKER_MISSING"))
+            runner.start()
+            status = finish(self, runner)
+            report = json.loads(
+                (Path(tmp) / f"{status['run_id']}_report.json").read_text(encoding="utf-8"))
+            self.assertEqual((report["state"], report["reason"]), ("STOPPED", "pose_unusable"))
+            self.assertEqual(report["end_line"], "STOPPED,pose_unusable")
+            self.assertTrue(report["plot"])
+
+    def test_no_log_folder_means_no_report(self):
+        self.assertIsNone(self.run_logged(None)["log_file"])   # must not raise
+
+    def test_the_archive_lists_only_complete_runs_newest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            older = "run_20261228_080000_aaaaaaaa"
+            newer = "run_20261228_090000_bbbbbbbb"
+            for run_id in (older, newer):
+                (directory / f"{run_id}_report.json").write_text("{}", encoding="utf-8")
+            (directory / "run_20261228_100000_cccccccc.csv").write_text("x", encoding="utf-8")
+            (directory / "run_20261228_100000_cccccccc_report.json.tmp").write_text("{")
+            (directory / "run_evil_report.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(RunArchive(directory).list_runs(), [newer, older])
+            self.assertEqual(RunArchive(directory / "missing").list_runs(), [])
+
+    def test_http_serves_the_list_the_manifest_and_the_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = self.run_logged(Path(tmp))
+            run_id = status["run_id"]
+            get = self.serve(Path(tmp))
+            code, _, body = get("/v1/mission/runs")
+            self.assertEqual((code, json.loads(body)), (200, {"runs": [run_id]}))
+            code, _, body = get(f"/v1/mission/runs/{run_id}")
+            manifest = json.loads(body)
+            self.assertEqual(code, 200)
+            self.assertEqual([f["name"] for f in manifest["files"]],
+                             [f"{run_id}{suffix}" for suffix in
+                              (".csv", "_waypoints.csv", ".svg", "_report.json")])
+            for entry in manifest["files"]:
+                code, content_type, data = get(f"/v1/mission/runs/{run_id}?file={entry['name']}")
+                self.assertEqual(code, 200)
+                self.assertEqual(len(data), entry["size"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+            self.assertEqual(get(f"/v1/mission/runs/{run_id}?file={run_id}.svg")[1], "image/svg+xml")
+
+    def test_http_refuses_unknown_runs_odd_names_and_a_bad_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_id = self.run_logged(Path(tmp))["run_id"]
+            (Path(tmp).parent / "secret.txt").write_text("nope", encoding="utf-8")
+            self.addCleanup((Path(tmp).parent / "secret.txt").unlink)
+            get = self.serve(Path(tmp))
+            self.assertEqual(get("/v1/mission/runs", token="wrong")[0], 401)
+            self.assertEqual(get(f"/v1/mission/runs/{run_id}", token="wrong")[0], 401)
+            self.assertEqual(get("/v1/mission/runs/run_20200101_000000_00000000")[0], 404)
+            for odd in (f"/v1/mission/runs/{run_id}?file=secret.txt",
+                        f"/v1/mission/runs/{run_id}?file=..%2Fsecret.txt",
+                        f"/v1/mission/runs/{run_id}?file=../secret.txt",
+                        f"/v1/mission/runs/{run_id}?file={run_id}.csv&file={run_id}.svg",
+                        f"/v1/mission/runs/{run_id}?file=",
+                        f"/v1/mission/runs/{run_id}/{run_id}.csv",
+                        "/v1/mission/runs/..", "/v1/mission/runs/",
+                        f"/v1/mission/runs/{run_id}?file={run_id}.json"):
+                with self.subTest(odd):
+                    self.assertEqual(get(odd)[0], 404)
+
+    def test_http_without_an_archive_says_so(self):
+        server = PiHttpServer(("127.0.0.1", 0), "secret")
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02},
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+        connection.request("GET", "/v1/mission/runs", headers={"Authorization": "Bearer secret"})
+        reply = connection.getresponse()
+        self.assertEqual((reply.status, json.loads(reply.read())["error"]),
+                         (503, "mission_runs_unavailable"))
+        connection.close()
 
 
 class EkfWorld(World):

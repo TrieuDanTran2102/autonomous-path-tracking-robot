@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sys
 import time
@@ -50,6 +51,7 @@ from autonomous_robot_pc.communication.http_client import (
 from autonomous_robot_pc.communication.pose_uplink import PoseUplink
 from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import MotorTelemetrySample, Waypoint, WheelCode
+from autonomous_robot_pc.mission_reports import SyncResult, sync_mission_reports
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
 from autonomous_robot_pc.path.path_validation import validate_waypoints
@@ -62,6 +64,7 @@ POSE_CREDENTIALS_DEBOUNCE_MS = 400   # chờ ô IP/token ngừng đổi rồi m�
 MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
+MISSION_REPORT_POLL_MS = 5000   # ask the Pi for newly finished mission runs
 MOTOR_STATUS_MAX_AGE_MS = 2000
 
 COLOR_BG = "#0b0d10"
@@ -411,6 +414,12 @@ class RobotApp(QtWidgets.QMainWindow):
         self.telemetry_expiry_timer.setSingleShot(True)
         self.telemetry_expiry_timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.telemetry_expiry_timer.timeout.connect(self._expire_motor_telemetry)
+        self.mission_report_dir = config_dir.parent / "mission_reports"
+        self.mission_report_service = ConnectionService(self)
+        self.mission_report_service.finished.connect(self._on_mission_reports_finished)
+        self.mission_report_timer = QtCore.QTimer(self)
+        self.mission_report_timer.setInterval(MISSION_REPORT_POLL_MS)
+        self.mission_report_timer.timeout.connect(self._poll_mission_reports)
         self._build_ui()
         self.pi_link.host_edit.textChanged.connect(self._remember_pose_credentials)
         self.pi_link.token_edit.textChanged.connect(self._remember_pose_credentials)
@@ -879,6 +888,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._update_mission_button()
         if was_connected and not self._pi_connected:
             self._stop_motor_status()
+            self.mission_report_timer.stop()
             if self._command_busy:
                 self._command_unconfirmed = True
                 self.command_status.setText("Chưa xác nhận")
@@ -894,6 +904,9 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_status_service.transport.motor_online = False
         if self._pi_connected and not was_connected:
             self.motor_status_timer.start()
+            if not self.demo_mode:
+                self.mission_report_timer.start()
+                self._poll_mission_reports()
         self._update_robot_commands()
         self._sync_motor_telemetry_polling()
 
@@ -919,6 +932,25 @@ class RobotApp(QtWidgets.QMainWindow):
             lambda client: client.read_status(timeout=(0.35, 0.65)),
         ):
             self._motor_status_started_at = time.monotonic()
+
+    def _poll_mission_reports(self) -> None:
+        """Save the reports of missions the Pi has finished; no widget shows them yet."""
+        host, token = self.pi_link.credentials()
+        if self._closing or not self._pi_connected or self.demo_mode or not (host and token.strip()):
+            return
+        directory = self.mission_report_dir
+        self.mission_report_service.submit(
+            "mission-reports", host, token, lambda client: sync_mission_reports(client, directory)
+        )
+
+    @QtCore.Slot(str, str, object, object)
+    def _on_mission_reports_finished(self, _operation, _host, reply, error) -> None:
+        if self._closing or error is not None or not isinstance(reply, SyncResult):
+            return      # a Pi without the route, a wrong token or no network: try again later
+        for run_id, reason in reply.failed.items():
+            logging.getLogger(__name__).warning("Mission report %s not saved: %s", run_id, reason)
+        if reply.saved:
+            self._set_status(f"Mission report saved: {', '.join(reply.saved)}")
 
     def _stop_motor_status(self) -> None:
         self._motor_status_generation += 1
@@ -1828,6 +1860,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._closing = True
         self.pi_link.shutdown()
         self._stop_motor_status()
+        self.mission_report_timer.stop()
         self.telemetry_timer.stop()
         self._reset_motor_telemetry()
         self.frame_timer.stop()
@@ -1838,6 +1871,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.command_service.shutdown()
         self.telemetry_service.shutdown()
         self.motor_status_service.shutdown()
+        self.mission_report_service.shutdown()
         super().closeEvent(event)
 
 

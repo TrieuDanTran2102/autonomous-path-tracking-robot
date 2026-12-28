@@ -5,6 +5,7 @@ import os
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
 from robot_pi.pose.pose_intake import PoseRejected
@@ -18,6 +19,8 @@ COMMAND_RESULT_PREFIX = "/v1/commands/"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
 MISSION_STATUS_ROUTE = "/v1/mission/status"
+MISSION_RUNS_ROUTE = "/v1/mission/runs"
+MISSION_RUNS_PREFIX = "/v1/mission/runs/"
 DRIVE_ROUTE = "/v1/drive"
 LOOPBACK = frozenset(("127.0.0.1", "::1"))
 POSE_ESTIMATE_ROUTE = "/v1/pose/estimate"
@@ -43,6 +46,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if no_store:
             self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -93,6 +104,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.mission_status is None:
                 return self._send(503, {"error": "mission_runner_unavailable"})
             self._send(200, self.server.mission_status(), no_store=True)
+        elif self.path.split("?", 1)[0] == MISSION_RUNS_ROUTE or self.path.startswith(MISSION_RUNS_PREFIX):
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            self._mission_runs()
         elif self.path == POSE_ESTIMATE_ROUTE:
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -176,6 +191,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad_request", "detail": "body phải là JSON có trường text"})
         print(f"[echo] {text!r}")
         self._send(200, {"echo": text, "len": len(text)})
+
+    def _mission_runs(self):
+        """Reports of finished runs: the list, one run's file list, or one file (`?file=`)."""
+        archive = self.server.mission_runs
+        if archive is None:
+            return self._send(503, {"error": "mission_runs_unavailable"})
+        url = urlsplit(self.path)
+        parts = url.path[len(MISSION_RUNS_ROUTE):].split("/")      # "" or "/<run_id>"
+        if parts == [""]:
+            return self._send(200, {"runs": archive.list_runs()}, no_store=True)
+        if len(parts) != 2:
+            return self._send(404, {"error": "not_found"})
+        names = parse_qs(url.query, keep_blank_values=True).get("file")
+        if names is None:
+            manifest = archive.manifest(parts[1])
+            if manifest is None:
+                return self._send(404, {"error": "run_not_found"})
+            return self._send(200, manifest, no_store=True)
+        found = archive.read(parts[1], names[0]) if len(names) == 1 else None
+        if found is None:
+            return self._send(404, {"error": "run_file_not_found"})
+        self._send_bytes(*found)
 
     def _pose(self, raw, *, ending=False):
         intake = self.server.pose_intake
@@ -280,9 +317,10 @@ class PiHttpServer(ThreadingHTTPServer):
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
                  read_imu_telemetry=lambda: None, read_command_result=None, simulated=False,
                  pose_intake=None, read_pose_estimate=lambda: None,
-                 mission_status=None, on_mission_accepted=None, drive=None):
+                 mission_status=None, on_mission_accepted=None, drive=None, mission_runs=None):
         self.token = token
         self.mission_status = mission_status
+        self.mission_runs = mission_runs
         self.on_mission_accepted = on_mission_accepted
         self.pose_intake = pose_intake
         self.drive = drive

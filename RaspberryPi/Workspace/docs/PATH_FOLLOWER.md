@@ -150,6 +150,12 @@ PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.plot_mission_ru
 
 Hình `run_X.svg` nằm cạnh file CSV; mở bằng trình duyệt.
 
+### Báo cáo cuối lượt chạy và gửi sang PC
+
+Khi một lượt kết thúc (xong, lỗi hay bị dừng tay), Pi tự vẽ hình như lệnh trên và ghi thêm `run_<id>_report.json`. Lượt lỗi ngay ở bước chuẩn bị (chưa có tick nào) vẫn có file JSON này, chỉ không có CSV, hình và `metrics`. File JSON gồm `state`, `reason`, `stop_confirmed`, `mission_sha256`, `pose_source`, `waypoints`, `start_pose`, `started_at_ms`, `ended_at_ms`, `end_line`, `recorder_fault`, `plot`, và `metrics` là các số `plot_mission_run` in ra (`duration_s`, `ticks`, `turns`, `cte_max_m`, `cte_mean_m`, `end_error_m`). `GET /v1/mission/status` có thêm `run_id` và `ended_at_ms`. Mã: `follower/run_report.py`.
+
+Pi **không** gọi lên PC. PC hỏi `GET /v1/mission/runs` (50 lượt mới nhất đã có báo cáo), rồi tải từng lượt chưa có về `mission_reports/<run_id>/` ở gốc repo: dashboard làm việc này ngầm mỗi 5 giây khi PI LINK đang CONNECTED, hoặc chạy tay `python -m autonomous_robot_pc.mission_reports --host <ip> --token <token> [--watch 5]`. Một lượt chỉ hiện sau khi cả bốn file đã ghi xong, và PC chỉ giữ thư mục sau khi kích thước và SHA-256 từng file khớp. Pi chưa xóa lượt cũ; thư mục `mission_runs/` lớn dần.
+
 ## Thử trên xe, theo thứ tự
 
 Chưa đạt bước nào thì dừng ở đó. Luôn có người cầm sẵn công tắc nguồn motor.

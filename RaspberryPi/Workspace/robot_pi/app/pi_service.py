@@ -22,6 +22,7 @@ from robot_pi.ekf.ekf_log import EkfRecorder
 from robot_pi.ekf.ekf_runner import EkfRunner
 from robot_pi.follower.follower_config import FollowerConfig, load_follower_config
 from robot_pi.follower.mission_runner import MissionRunner
+from robot_pi.follower.run_report import RunArchive
 from robot_pi.pose.pose_config import PoseThresholds, load_pose_thresholds
 from robot_pi.pose.pose_intake import PoseIntake
 from robot_pi.pose.pose_store import PoseStore
@@ -286,6 +287,7 @@ class HttpComponent:
             uart, command, runner, service.drive)
         self.server.pose_intake = service.pose.intake
         self.server.mission_status = runner.status
+        self.server.mission_runs = RunArchive(MISSION_RUN_LOG_DIR)
         self.server.on_mission_accepted = runner.set_mission
         self.server.drive = service.drive
         self.server.read_pose_estimate = service.ekf.runner.read_estimate
