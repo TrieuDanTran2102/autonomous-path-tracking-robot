@@ -276,6 +276,19 @@ int main(void)
     assert(motor_control_get_test_pwm_limit() > 0.199F &&
            motor_control_get_test_pwm_limit() < 0.201F);
 
+    /* An over-long line is dropped whole: its tail must not run as a command.
+     * TX echoed into RX used to turn the end of the help text into "p off". */
+    send("p on");
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    feed("0123456789012345678901234567890x");  /* fills the 32-byte buffer */
+    send("p off");
+    assert(speed_controller_is_enabled(&speed_controllers) == 1);
+    send("p off");                              /* the next line works again */
+    assert(speed_controller_is_enabled(&speed_controllers) == 0);
+    /* An unknown command gets one short reply, not the help text. */
+    send("bogus");
+    assert(strstr(last_message, "unknown command; type help") != NULL);
+
     send("limit 100");
     send("route box 50");
     assert(strstr(last_route_log, "route box rejected") != NULL);

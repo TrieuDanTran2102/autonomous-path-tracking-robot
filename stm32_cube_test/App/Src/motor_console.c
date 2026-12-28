@@ -81,6 +81,8 @@ static uint32_t console_rx_consumed;
 static speed_controller_pair_t *console_speed_controllers;
 static motor_console_mode_t console_mode;
 static char console_line[MOTOR_CONSOLE_LINE_SIZE];
+/* Set by an over-long line: drop the rest of it, so its tail never runs as a command. */
+static uint8_t console_line_overflow;
 static uint32_t console_line_length;
 static uint32_t next_report_ms;
 static uint8_t encoder_log_enabled = 1U;  /* `enc off` mutes only the USART1 line */
@@ -1484,8 +1486,8 @@ static void execute_command(uint32_t now_ms)
         print_help();
     else if (length > 0U)
     {
+        /* No help here: if TX echoes into RX, the reply must not feed itself. */
         (void)STATUS_WARN("unknown command; type help");
-        print_help();
     }
 }
 
@@ -1517,6 +1519,7 @@ static void read_commands(uint32_t now_ms)
     {
         console_rx_consumed = produced;
         console_line_length = 0U;
+        console_line_overflow = 0U;
         (void)STATUS_WARN("USART1 console RX overrun; discarded partial command");
         return;
     }
@@ -1530,12 +1533,13 @@ static void read_commands(uint32_t now_ms)
 
         if ((character == '\r') || (character == '\n'))
         {
-            if (console_line_length > 0U)
+            if ((console_line_overflow == 0U) && (console_line_length > 0U))
             {
                 console_line[console_line_length] = '\0';
                 execute_command(now_ms);
-                console_line_length = 0U;
             }
+            console_line_length = 0U;
+            console_line_overflow = 0U;
         }
         else if ((character == 0x08U) || (character == 0x7FU))
         {
@@ -1546,7 +1550,7 @@ static void read_commands(uint32_t now_ms)
             if (console_line_length < (MOTOR_CONSOLE_LINE_SIZE - 1U))
                 console_line[console_line_length++] = (char)character;
             else
-                console_line_length = 0U;
+                console_line_overflow = 1U;
         }
     }
 }
@@ -1753,6 +1757,7 @@ void motor_console_init(UART_HandleTypeDef *uart)
     duty_rear_left = MOTOR_CONSOLE_DUTY_REAR_LEFT;
     duty_rear_right = MOTOR_CONSOLE_DUTY_REAR_RIGHT;
     console_line_length = 0U;
+    console_line_overflow = 0U;
     console_rx_laps = 0U;
     console_rx_consumed = 0U;
     next_report_ms = 0U;
