@@ -19,11 +19,26 @@ log = logging.getLogger("mission")
 COLUMNS = ("t_s", "x_m", "y_m", "heading_deg", "quality", "mode", "waypoint",
            "distance_m", "heading_error_deg", "left_pct", "right_pct",
            # last raw camera pose and source health; x_m, y_m, heading_deg are what was steered by
-           "camera_x_m", "camera_y_m", "camera_heading_deg", "camera_age_ms", "gyro_ok", "wheel_ok")
+           "camera_x_m", "camera_y_m", "camera_heading_deg", "camera_age_ms", "gyro_ok", "wheel_ok",
+           # newest STM32 rear-wheel telemetry (5 Hz, so one sample spans several ticks; a changed
+           # wheel_sample is a new one): measured speed in m/s and the PWM percent the firmware applies
+           "wheel_sample", "wheel_age_ms", "rl_mps", "rr_mps",
+           "pwm_fl_pct", "pwm_fr_pct", "pwm_rl_pct", "pwm_rr_pct")
 
 
 def _rounded(value: float | None, digits: int):
     return "" if value is None else round(value, digits)
+
+
+def _wheel_cells(wheels: dict | None) -> list:
+    """The eight wheel columns of one row; empty when the STM32 sent no fresh sample."""
+    if not wheels:
+        return [""] * 8
+    speed = wheels.get("wheel_speed_mps") or {}
+    pwm = wheels.get("applied_pwm") or {}       # None for firmware that reports no PWM
+    return [wheels.get("sample_id", ""), wheels.get("age_ms", ""),
+            *(_rounded(speed.get(wheel), 3) for wheel in ("RL", "RR")),
+            *(pwm.get(wheel, "") for wheel in ("FL", "FR", "RL", "RR"))]
 
 
 class RunRecorder:
@@ -58,7 +73,7 @@ class RunRecorder:
         except OSError as exc:
             self._fail(exc)
 
-    def record(self, pose: dict, quality, command, info: dict) -> None:
+    def record(self, pose: dict, quality, command, info: dict, wheels: dict | None = None) -> None:
         if self._writer is None:
             return
         try:
@@ -76,7 +91,8 @@ class RunRecorder:
                 "" if info["camera_heading_rad"] is None
                 else round(math.degrees(info["camera_heading_rad"]), 2),
                 *("" if info[name] is None else int(info[name])
-                  for name in ("camera_age_ms", "gyro_ok", "wheel_ok"))))
+                  for name in ("camera_age_ms", "gyro_ok", "wheel_ok")),
+                *_wheel_cells(wheels)))
         except OSError as exc:
             self._fail(exc)
 

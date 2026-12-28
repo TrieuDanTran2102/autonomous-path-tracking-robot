@@ -235,7 +235,8 @@ class MissionRunner:
             command = follower.step(pose["x_m"], pose["y_m"], pose["heading_rad"],
                                     self._clock())
             self._record(command, info["camera_age_ms"])
-            self._recorder.record(pose, snapshot["latest"].get("quality"), command, info)
+            self._recorder.record(pose, snapshot["latest"].get("quality"), command, info,
+                                  self._wheel_sample())
             if command.fault:
                 raise _Fault(command.fault)
             if command.done:
@@ -252,6 +253,17 @@ class MissionRunner:
                 self._sleep(delay)
             else:
                 next_tick = self._clock()
+
+    def _wheel_sample(self) -> dict | None:
+        """Newest rear-wheel speed and PWM for the CSV; a log extra, never a reason to stop."""
+        read = getattr(self._uart, "read_wheel_pwm", None)
+        if read is None:
+            return None
+        try:
+            return read()
+        except Exception:
+            log.debug("Wheel telemetry not readable for the mission log", exc_info=True)
+            return None
 
     def _request(self, function, *args) -> str:
         with self._lock:

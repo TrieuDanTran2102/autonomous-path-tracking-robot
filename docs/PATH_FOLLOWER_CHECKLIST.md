@@ -102,7 +102,7 @@ Motor tắt, `main.py` đang chạy, xe trong tầm camera. Mở terminal thứ 
 - [ ] Sau mỗi lượt, vẽ hình đường đặt và đường xe đi từ log trên Pi:
   `PYTHONPATH=RaspberryPi/Workspace python3 -m robot_pi.diagnostics.plot_mission_run --latest`
   Log nằm ở `~/.local/state/robot-pi/mission_runs/` (CSV pose, chế độ, lệnh bánh, lý do dừng; hình `.svg` cạnh file CSV). Copy cả thư mục về PC sau buổi thử.
-- [ ] Log mission **không có RPM RL/RR**. Nếu cần RPM cho báo cáo, đọc riêng `GET /v1/telemetry/motors` trên Pi hoặc xem bằng `com_gui.py` trong lúc thử.
+- [ ] Log mission có tốc độ bánh sau (`rl_mps`, `rr_mps`, m/s) và PWM từng bánh (`pwm_*_pct`), cập nhật 5 Hz. Muốn RPM thì đổi: RPM = m/s ÷ (π × 0,065) × 60. Khi xe không đi thẳng dù lệnh hai bên bằng nhau, so `rl_mps` với `rr_mps` và `pwm_rl_pct` với `pwm_rr_pct` trong chế độ DRIVE.
 - [ ] Quay video đoạn thẳng và chữ L đã chạy được. Lưu thêm video lộ trình STM32 theo thời gian để dự phòng.
 - [ ] Ghi rõ kết quả nào là bám đường trên xe thật, kết quả nào là mô phỏng (xe ảo), và kết quả nào là lộ trình chạy theo thời gian.
 

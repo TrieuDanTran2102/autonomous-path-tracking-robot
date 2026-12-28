@@ -136,7 +136,7 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 
 Mỗi mission sau `START` ghi hai file vào `~/.local/state/robot-pi/mission_runs/` trên Pi:
 
-- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`, rồi pose camera gốc (`camera_x_m`, `camera_y_m`, `camera_heading_deg`), `camera_age_ms`, `gyro_ok`, `wheel_ok`. `x_m`, `y_m`, `heading_deg` là pose xe đã bám theo. Dòng cuối `# end,<trạng thái>,<lý do>`.
+- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`, rồi pose camera gốc (`camera_x_m`, `camera_y_m`, `camera_heading_deg`), `camera_age_ms`, `gyro_ok`, `wheel_ok`, rồi mẫu telemetry bánh sau mới nhất của STM32: `wheel_sample` (số thứ tự mẫu), `wheel_age_ms`, `rl_mps`, `rr_mps` (tốc độ đo, m/s, dương là tiến) và `pwm_fl_pct`, `pwm_fr_pct`, `pwm_rl_pct`, `pwm_rr_pct` (PWM firmware đang áp). Telemetry đến 5 Hz nên một mẫu lặp qua vài dòng; `wheel_sample` đổi là mẫu mới. Ô trống nghĩa là không có mẫu còn mới (cũ hơn 1 s), hoặc firmware cũ không báo PWM. `x_m`, `y_m`, `heading_deg` là pose xe đã bám theo. Dòng cuối `# end,<trạng thái>,<lý do>`.
 - `run_..._waypoints.csv`: điểm xuất phát (pose lúc START) và các điểm của mission.
 
 `GET /v1/mission/status` trả đường dẫn trong `log_file`. Lỗi ghi file không làm dừng xe; khi đó `log_file` là `null` và log Pi báo `Mission log disabled`.

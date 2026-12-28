@@ -437,6 +437,66 @@ class RunLogTest(unittest.TestCase):
         self.assertIsNone(self.run_logged(None)["log_file"])
 
 
+class WheelColumnsTest(unittest.TestCase):
+    """The CSV keeps the STM32's rear-wheel speed and PWM beside every control tick."""
+
+    def run_with(self, directory, read_wheel_pwm=None):
+        world = World()
+        stm32 = FakeStm32(world)
+        if read_wheel_pwm is not None:
+            stm32.read_wheel_pwm = lambda: read_wheel_pwm(world)
+        runner = MissionRunner(stm32, world.intake, CAMERA, clock=lambda: world.now,
+                               sleep=world.sleep, log_dir=directory)
+        runner.set_mission({"waypoints": [{"x_m": 0.6, "y_m": 0.0}]}, "c" * 64)
+        self.assertEqual(runner.start(), {"mission_state": "STARTING"})
+        status = finish(self, runner)
+        self.assertEqual(status["state"], DONE)
+        return load_run_rows(Path(status["log_file"]))
+
+    def test_every_tick_carries_the_newest_wheel_sample(self):
+        def sample(world):
+            return {"sample_id": int(world.now * 5) + 1, "age_ms": 40,
+                    "wheel_speed_mps": {"FL": None, "FR": None, "RL": 0.41234, "RR": 0.3},
+                    "applied_pwm": {"FL": 31, "FR": 30, "RL": 29, "RR": -3}}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = self.run_with(Path(tmp), sample)
+            first = rows[0]
+            self.assertEqual((first["rl_mps"], first["rr_mps"], first["wheel_age_ms"]),
+                             ("0.412", "0.3", "40"))
+            self.assertEqual((first["pwm_fl_pct"], first["pwm_fr_pct"], first["pwm_rl_pct"],
+                              first["pwm_rr_pct"]), ("31", "30", "29", "-3"))
+            ids = [row["wheel_sample"] for row in rows]
+            self.assertGreater(len(set(ids)), 1)             # new samples show up as new ids
+            self.assertLess(len(set(ids)), len(ids))         # 5 Hz telemetry spans several ticks
+
+    def test_no_sample_leaves_the_cells_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for reader in (None, lambda world: None):
+                rows = self.run_with(Path(tmp), reader)
+                self.assertTrue(all(row["rl_mps"] == row["pwm_rl_pct"] == row["wheel_sample"] == ""
+                                    for row in rows))
+
+    def test_firmware_without_pwm_still_logs_the_speeds(self):
+        def sample(world):
+            return {"sample_id": 1, "age_ms": 10, "applied_pwm": None,
+                    "wheel_speed_mps": {"RL": 0.2, "RR": 0.19}}
+        with tempfile.TemporaryDirectory() as tmp:
+            row = self.run_with(Path(tmp), sample)[0]
+            self.assertEqual((row["rl_mps"], row["rr_mps"], row["pwm_rl_pct"]), ("0.2", "0.19", ""))
+
+    def test_a_failing_telemetry_read_does_not_stop_the_mission(self):
+        def broken(world):
+            raise RuntimeError("uart gone")
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = self.run_with(Path(tmp), broken)     # run_with asserts the mission is DONE
+            self.assertGreater(len(rows), 5)
+
+
+def load_run_rows(run_csv):
+    from robot_pi.diagnostics.plot_mission_run import load_run
+    return load_run(run_csv)[1]
+
+
 class RunReportTest(unittest.TestCase):
     """Every started run leaves a JSON report; the archive and the HTTP routes serve it."""
 
