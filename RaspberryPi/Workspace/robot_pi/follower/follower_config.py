@@ -40,6 +40,14 @@ class FollowerConfig:
     progress_window_s: float = 4.0     # no progress for this long stops the mission
     min_progress_m: float = 0.02
     min_turn_progress_deg: float = 4.0
+    # Turning in place overshoots: the wheels sit at +-100 % PWM and reversing them takes about a
+    # second, so the car keeps spinning after TURN ends (bench 28/12: 55 deg past the target at
+    # 104 deg/s). Two remedies, each off at 0:
+    turn_lead_s: float = 0.25          # leave TURN this many seconds of spin early
+    turn_lead_max_deg: float = 40.0    # ...but never earlier than this error
+    turn_settle_s: float = 0.4         # after TURN, command 0/0 at least this long and re-measure
+    turn_settle_max_s: float = 1.0     # stop waiting for the spin to die after this long
+    settle_rate_deg_s: float = 8.0     # the spin counts as stopped below this rate
     left_sign: int = 1                 # -1 when a positive percent turns the left side backward
     right_sign: int = 1
     swap_sides: bool = False           # 1 when the left and right commands are wired swapped
@@ -67,6 +75,16 @@ class FollowerConfig:
             value = getattr(self, name)
             require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
         require(self.goal_tolerance_m < 1.0, "goal_tolerance_m must be below 1 m")
+        for name in ("turn_lead_s", "turn_settle_s"):
+            value = getattr(self, name)
+            require(math.isfinite(value) and 0 <= value <= 2, f"{name} must be 0..2 (0 = off)")
+        for name in ("turn_lead_max_deg", "turn_settle_max_s", "settle_rate_deg_s"):
+            value = getattr(self, name)
+            require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
+        require(self.turn_lead_max_deg < self.turn_enter_deg or self.turn_lead_max_deg <= 90,
+                "turn_lead_max_deg must be at most 90")
+        require(self.turn_settle_max_s >= self.turn_settle_s,
+                "need turn_settle_max_s >= turn_settle_s")
         require(self.turn_exit_deg < self.turn_enter_deg <= 180,
                 "need turn_exit_deg < turn_enter_deg <= 180")
         require(0.02 <= self.period_s <= 0.5, "period_s must be 0.02..0.5")

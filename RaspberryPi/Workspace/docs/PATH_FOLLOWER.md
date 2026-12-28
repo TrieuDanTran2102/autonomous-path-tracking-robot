@@ -48,8 +48,16 @@ e   = wrap(atan2(yt - y, xt - x) - θ)         # góc lệch, trong (-180°, 180
 1. **Tới điểm:** `d < GOAL_TOLERANCE_M` (0,08 m) thì chuyển sang điểm kế tiếp; hết điểm thì STOP, trạng thái `DONE`.
 2. **Chọn chế độ, có trễ (hysteresis):**
    - đang DRIVE mà `|e| > TURN_ENTER_DEG` (25°) thì chuyển TURN;
-   - đang TURN mà `|e| < TURN_EXIT_DEG` (10°) thì chuyển DRIVE;
+   - đang TURN mà `|e|` nhỏ hơn ngưỡng thoát thì kết thúc quay (ngưỡng thoát: bước 2a bên dưới);
    - giữa 10° và 25° thì giữ chế độ cũ, để xe không giật qua lại.
+
+   **2a. Thoát quay sớm theo tốc độ xoay.** Sau lệnh dừng quay, xe còn xoay thêm: hai bánh đang ở PWM ±100 % và đảo chiều qua đường dốc của firmware mất khoảng 1 giây (đo ngày 28/12: lố 55° ở 104°/giây). Bộ bám đường ước lượng tốc độ xoay `ω` từ các góc hướng liên tiếp (hướng EKF đã gồm gyro), rồi kết thúc quay khi
+   ```
+   |e| < max(TURN_EXIT_DEG, min(ω_về_đích * TURN_LEAD_S, TURN_LEAD_MAX_DEG))
+   ```
+   `ω_về_đích` là phần tốc độ xoay đang làm `|e|` giảm; khi xe đứng yên thì ngưỡng vẫn là 10°. `TURN_LEAD_S=0` tắt bước này.
+
+   **2b. Chế độ SETTLE (dừng rồi đo lại).** Hết quay thì gửi `L=R=0` ít nhất `TURN_SETTLE_S` (0,4 s) và cho tới khi `|ω| ≤ SETTLE_RATE_DEG_S` (8°/giây), tối đa `TURN_SETTLE_MAX_S` (1 s). Sau đó đo lại `e` từ pose mới: còn `|e| > TURN_EXIT_DEG` thì quay lại (TURN), ngược lại thì DRIVE. Trong SETTLE không tính "không tiến triển". `TURN_SETTLE_S=0` tắt bước này. CSV ghi `mode=SETTLE`, và cột `turns` của báo cáo chỉ đếm số lần vào TURN.
 3. **TURN, quay tại chỗ:**
    ```
    k = clamp(|e| / 45°, 0.5, 1)

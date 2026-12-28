@@ -13,8 +13,11 @@ from dataclasses import dataclass
 
 from robot_pi.follower.follower_config import FollowerConfig
 
-TURN, DRIVE = "TURN", "DRIVE"
+TURN, DRIVE, SETTLE = "TURN", "DRIVE", "SETTLE"
 MOVING_AWAY_M = 0.15
+RATE_SMOOTHING = 0.6              # weight of the newest heading difference in the spin rate
+RATE_LIMIT_RAD_S = math.radians(300)   # a faster "spin" is a pose glitch, not the vehicle
+RATE_GAP_S = 0.5                  # a longer pause between steps: do not differentiate across it
 TURNING_WRONG_WAY_RAD = math.radians(45)
 
 
@@ -54,6 +57,10 @@ class PathFollower:
         self._best_at = start_time
         self._finished = False
         self._fault: str | None = None
+        self._last_heading: float | None = None
+        self._last_time = start_time
+        self._rate = 0.0                    # smoothed spin rate, rad/s, positive counter-clockwise
+        self._settle_since = start_time
 
     @property
     def waypoint_index(self) -> int:
@@ -83,17 +90,24 @@ class PathFollower:
                 return self._stop(done=True, distance=distance)
         error = wrap_angle(math.atan2(ty - y, tx - x) - heading)
         magnitude = abs(error)
+        self._track_rate(heading, now)
         enter, leave = math.radians(cfg.turn_enter_deg), math.radians(cfg.turn_exit_deg)
         previous = self._mode
         if self._mode is None:
             self._mode = TURN if magnitude > leave else DRIVE
         elif self._mode == DRIVE and magnitude > enter:
             self._mode = TURN
-        elif self._mode == TURN and magnitude < leave:
-            self._mode = DRIVE
+        elif self._mode == TURN and magnitude < self._turn_exit(error, leave):
+            self._mode = SETTLE if cfg.turn_settle_s > 0 else DRIVE
+            self._settle_since = now
+        elif self._mode == SETTLE and self._settled(now):
+            # The car stands still: aim again from a fresh pose instead of driving off crooked.
+            self._mode = TURN if magnitude > leave else DRIVE
         if self._mode != previous:
             self._reset_progress(now)
 
+        if self._mode == SETTLE:      # waiting for the spin to die: no progress is expected
+            return self._output(0, 0, distance, error)
         fault = self._check_progress(distance if self._mode == DRIVE else magnitude, now)
         if fault:
             return self._fail(fault, distance, error)
@@ -108,6 +122,30 @@ class PathFollower:
                         min(cfg.steer_max_percent, round(cfg.steer_gain * error)))
             left, right = base - steer, base + steer
         return self._output(left, right, distance, error)
+
+    def _track_rate(self, heading: float, now: float) -> None:
+        """Smoothed spin rate from successive headings; the EKF heading already holds the gyro."""
+        last, dt = self._last_heading, now - self._last_time
+        self._last_heading, self._last_time = heading, now
+        if last is None or dt <= 0 or dt > RATE_GAP_S:
+            self._rate = 0.0
+            return
+        raw = max(-RATE_LIMIT_RAD_S, min(RATE_LIMIT_RAD_S, wrap_angle(heading - last) / dt))
+        self._rate += RATE_SMOOTHING * (raw - self._rate)
+
+    def _turn_exit(self, error: float, leave: float) -> float:
+        """Error below which TURN ends: `leave`, or earlier by the spin still to come."""
+        cfg = self._config
+        closing = self._rate if error > 0 else -self._rate     # rad/s toward zero error
+        lead = closing * cfg.turn_lead_s if closing > 0 else 0.0
+        return max(leave, min(lead, math.radians(cfg.turn_lead_max_deg)))
+
+    def _settled(self, now: float) -> bool:
+        cfg = self._config
+        waited = now - self._settle_since
+        if waited >= cfg.turn_settle_max_s:
+            return True
+        return waited >= cfg.turn_settle_s and abs(self._rate) <= math.radians(cfg.settle_rate_deg_s)
 
     def _reset_progress(self, now: float) -> None:
         self._best = None

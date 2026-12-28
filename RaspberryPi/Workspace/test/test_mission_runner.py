@@ -81,7 +81,9 @@ class FakeStm32:
             raise RuntimeError("confirmed_stop_and_sync_required")
         self.target_fresh = True
         if self.world.motors_enabled and not self.silent:
-            self.world.set_wheels(left, right)
+            # The firmware keeps the P loop enabled at a zero target (it brakes toward 0); only
+            # STOP disables it.
+            self.world.cmd = (float(left), float(right))
         self.world.target = (left, right)
         return self._queue("SPEED", left, right)
 

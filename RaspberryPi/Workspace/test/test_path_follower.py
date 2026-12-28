@@ -4,7 +4,7 @@ import math
 import unittest
 
 from robot_pi.follower.follower_config import FollowerConfig, load_follower_config
-from robot_pi.follower.path_follower import DRIVE, TURN, PathFollower
+from robot_pi.follower.path_follower import DRIVE, SETTLE, TURN, PathFollower
 
 CFG = FollowerConfig(enabled=True)
 
@@ -51,9 +51,12 @@ class WheelSignTest(unittest.TestCase):
             self.assertLessEqual(max(abs(command.left), abs(command.right)), 20)
 
 
+PLAIN = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=0)   # no lead exit, no settle
+
+
 class ModeTest(unittest.TestCase):
     def test_hysteresis_keeps_the_mode_between_the_two_thresholds(self):
-        path = follower([(1.0, 0.0)])
+        path = follower([(1.0, 0.0)], PLAIN)
         self.assertEqual(path.step(0, 0, math.radians(60), 0.1).mode, TURN)
         self.assertEqual(path.step(0, 0, math.radians(15), 0.2).mode, TURN)
         self.assertEqual(path.step(0, 0, math.radians(5), 0.3).mode, DRIVE)
@@ -155,6 +158,214 @@ class ConfigTest(unittest.TestCase):
                             ("PI_FOLLOWER_TURN_EXIT_DEG", "40")):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 load_follower_config({name: value})
+
+
+
+def spin(path, start_deg, rate_deg_s, steps, t0=0.1, period=0.1):
+    """Feed a heading that turns at a constant rate; returns the commands, one per step."""
+    commands = []
+    for i in range(steps):
+        heading = math.radians(start_deg + rate_deg_s * period * i)
+        commands.append(path.step(0.0, 0.0, heading, t0 + period * i))
+    return commands
+
+
+class TurnLeadTest(unittest.TestCase):
+    """Leaving TURN early by the spin still to come, because the car coasts after the command."""
+
+    def test_a_fast_spin_leaves_turn_before_the_exit_threshold(self):
+        path = follower([(-1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+        # Target behind: error 180 -> spin counter-clockwise from heading 90 deg... use +x target.
+        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+        commands = spin(path, -60.0, 100.0, 8)          # heading -60 -> +10 deg, error 60 -> -10
+        errors = [math.degrees(c.heading_error_rad) for c in commands]
+        first_drive = next(i for i, c in enumerate(commands) if c.mode == DRIVE)
+        self.assertGreater(errors[first_drive], 10.0)    # left TURN while still > 10 deg away
+        self.assertLessEqual(errors[first_drive], 40.0)  # but never earlier than the cap
+
+    def test_a_slow_spin_still_waits_for_the_exit_threshold(self):
+        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+        commands = spin(path, -60.0, 10.0, 60)
+        first_drive = next(c for c in commands if c.mode == DRIVE)
+        self.assertLess(abs(math.degrees(first_drive.heading_error_rad)), 10.0)
+
+    def test_no_lead_before_the_car_is_spinning(self):
+        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+        self.assertEqual(path.step(0, 0, math.radians(-30), 0.1).mode, TURN)
+        self.assertEqual(path.step(0, 0, math.radians(-30), 0.2).mode, TURN)   # standing still
+
+    def test_turning_the_other_way_leads_too(self):
+        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+        commands = spin(path, 60.0, -100.0, 8)           # clockwise, error -60 -> +10
+        first_drive = next(c for c in commands if c.mode == DRIVE)
+        self.assertGreater(abs(math.degrees(first_drive.heading_error_rad)), 10.0)
+
+    def test_the_lead_is_capped(self):
+        config = FollowerConfig(enabled=True, turn_settle_s=0, turn_lead_s=2.0,
+                                turn_lead_max_deg=30.0)
+        path = follower([(1.0, 0.0)], config)
+        commands = spin(path, -120.0, 150.0, 10)
+        first_drive = next(c for c in commands if c.mode == DRIVE)
+        self.assertLessEqual(abs(math.degrees(first_drive.heading_error_rad)), 30.0 + 15.0)
+        self.assertEqual(commands[0].mode, TURN)
+
+    def test_a_single_pose_glitch_cannot_end_a_turn_far_from_the_target(self):
+        path = follower([(1.0, 0.0)])
+        path.step(0, 0, math.radians(-90), 0.1)
+        glitch = path.step(0, 0, math.radians(-85), 0.2)
+        self.assertEqual(glitch.mode, TURN)
+
+
+class SettleTest(unittest.TestCase):
+    CONFIG = FollowerConfig(enabled=True, turn_lead_s=0)      # settle on (0.4 s), no lead
+
+    def leave_turn(self, path):
+        path.step(0, 0, math.radians(-60), 0.1)
+        return path.step(0, 0, math.radians(-5), 0.2)          # error 5 deg < exit: leaves TURN
+
+    def test_the_wheels_stop_after_a_turn(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        command = self.leave_turn(path)
+        self.assertEqual((command.mode, command.left, command.right), (SETTLE, 0, 0))
+        self.assertFalse(command.fault)
+
+    def test_it_waits_at_least_the_settle_time(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.leave_turn(path)
+        for now in (0.3, 0.4, 0.5):                            # heading still, but too early
+            self.assertEqual(path.step(0, 0, math.radians(-5), now).mode, SETTLE)
+        self.assertEqual(path.step(0, 0, math.radians(-5), 0.7).mode, DRIVE)
+
+    def test_it_keeps_waiting_while_the_car_still_spins(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.leave_turn(path)
+        heading = -5.0
+        for i in range(1, 6):
+            heading += 6.0                                      # 60 deg/s
+            command = path.step(0, 0, math.radians(heading), 0.2 + 0.1 * i)
+            self.assertEqual(command.mode, SETTLE, f"step {i}")
+
+    def test_it_gives_up_waiting_after_the_maximum(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.leave_turn(path)
+        heading, mode = -5.0, SETTLE
+        for i in range(1, 15):
+            heading += 6.0 if i % 2 else -6.0                   # camera noise, never still
+            heading = max(-30.0, min(0.0, heading))
+            mode = path.step(0, 0, math.radians(heading), 0.2 + 0.1 * i).mode
+            if mode != SETTLE:
+                break
+        self.assertNotEqual(mode, SETTLE)
+        self.assertLessEqual(0.2 + 0.1 * i, 0.2 + self.CONFIG.turn_settle_max_s + 0.15)
+
+    def test_a_large_leftover_error_turns_again_and_a_small_one_drives(self):
+        crooked = follower([(1.0, 0.0)], self.CONFIG)
+        self.leave_turn(crooked)
+        for now in (0.3, 0.4, 0.5, 0.6):                       # the car settles 25 deg short
+            crooked.step(0, 0, math.radians(-25), now)
+        self.assertEqual(crooked.step(0, 0, math.radians(-25), 0.7).mode, TURN)
+        straight = follower([(1.0, 0.0)], self.CONFIG)
+        self.leave_turn(straight)
+        for now in (0.3, 0.4, 0.5, 0.6):
+            straight.step(0, 0, math.radians(-3), now)
+        self.assertEqual(straight.step(0, 0, math.radians(-3), 0.7).mode, DRIVE)
+
+    def test_waiting_does_not_count_as_no_progress(self):
+        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=1.0,
+                                turn_settle_max_s=2.0, progress_window_s=0.5)
+        path = follower([(1.0, 0.0)], config)
+        self.leave_turn(path)
+        for i in range(1, 9):
+            command = path.step(0, 0, math.radians(-5), 0.2 + 0.1 * i)
+            self.assertIsNone(command.fault)
+
+    def test_settle_can_be_switched_off(self):
+        path = follower([(1.0, 0.0)], PLAIN)
+        path.step(0, 0, math.radians(-60), 0.1)
+        self.assertEqual(path.step(0, 0, math.radians(-5), 0.2).mode, DRIVE)
+
+    def test_reaching_a_waypoint_while_settling_moves_on(self):
+        path = follower([(1.0, 0.0), (1.0, 1.0)], self.CONFIG)
+        self.leave_turn(path)
+        command = path.step(0.97, 0.0, 0.0, 0.3)               # inside the 8 cm goal
+        self.assertEqual(command.waypoint_index, 1)
+        self.assertNotEqual(command.mode, SETTLE)
+
+
+class OvershootModelTest(unittest.TestCase):
+    """A rough car: PWM slews at the firmware's 2.0 up / 3.0 down per second, 104 deg/s at
+    +-100 %. It reproduces the bench of 28/12 (the car keeps spinning after TURN ends)."""
+
+    SPIN = math.radians(104)
+
+    @staticmethod
+    def slew(value, target, dt):
+        rate = (2.0 if abs(target) > abs(value) else 3.0) * dt
+        return value + max(-rate, min(rate, target - value))
+
+    def drive(self, config, seconds=3.0):
+        x = y = 0.0
+        heading = math.radians(87.7)
+        left = right = 0.0
+        path = PathFollower([(-0.45, 0.57)], config, 0.0)
+        modes, peak, now, error, driving_since = [], 0.0, 0.0, None, None
+        while now < seconds:
+            command = path.step(x, y, heading, now)
+            if command.fault or command.done:
+                break
+            if command.mode == DRIVE and driving_since is None:
+                driving_since = now
+            if driving_since is not None and now >= driving_since + 1.0 and error is None:
+                error = math.degrees(command.heading_error_rad)   # one second into the drive
+            level = 1.0 if command.mode == TURN else 0.9
+            sign = lambda v: math.copysign(1.0, v) if v else 0.0
+            targets = sign(command.left) * level, sign(command.right) * level
+            for _ in range(10):
+                left = self.slew(left, targets[0], 0.01)
+                right = self.slew(right, targets[1], 0.01)
+                heading += self.SPIN * (right - left) / 2 * 0.01
+                speed = 0.36 * (left + right) / 2
+                x += speed * math.cos(heading) * 0.01
+                y += speed * math.sin(heading) * 0.01
+            modes.append(command.mode)
+            peak = max(peak, math.degrees(heading))
+            now += config.period_s
+        return modes, peak, error
+
+    def test_without_the_remedies_the_car_overshoots_far(self):
+        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=0, turn_enter_deg=180,
+                                steer_max_percent=1)
+        _, peak, error = self.drive(config, seconds=4.0)
+        self.assertGreater(peak - 128.3, 30.0)       # past the bearing of 128 deg by 30+ deg
+        self.assertLess(error, -40.0)
+
+    def test_with_the_remedies_it_stops_near_the_bearing(self):
+        config = FollowerConfig(enabled=True, turn_enter_deg=180, steer_max_percent=1)
+        modes, peak, error = self.drive(config, seconds=4.0)
+        self.assertIn(SETTLE, modes)
+        self.assertLess(peak - 128.3, 12.0)
+        self.assertLess(abs(error), 12.0)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_the_new_settings_default_to_on(self):
+        config = FollowerConfig()
+        self.assertGreater(config.turn_lead_s, 0)
+        self.assertGreater(config.turn_settle_s, 0)
+
+    def test_they_come_from_the_environment(self):
+        config = load_follower_config({"PI_FOLLOWER_TURN_LEAD_S": "0",
+                                       "PI_FOLLOWER_TURN_SETTLE_S": "0.6",
+                                       "PI_FOLLOWER_TURN_SETTLE_MAX_S": "1.5"})
+        self.assertEqual((config.turn_lead_s, config.turn_settle_s, config.turn_settle_max_s),
+                         (0.0, 0.6, 1.5))
+
+    def test_bad_values_are_refused(self):
+        for text in ({"turn_settle_s": -0.1}, {"turn_lead_s": 5.0},
+                     {"turn_settle_s": 1.5, "turn_settle_max_s": 1.0},
+                     {"settle_rate_deg_s": 0.0}, {"turn_lead_max_deg": 120.0}):
+            with self.subTest(text), self.assertRaises(ValueError):
+                FollowerConfig(**text)
 
 
 if __name__ == "__main__":
