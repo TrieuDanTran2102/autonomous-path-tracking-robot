@@ -287,6 +287,16 @@ def test_the_panel_is_below_the_three_columns_and_off_screen_until_scrolled_to(w
     assert panel.history.root == window.mission_report_dir
 
 
+def test_a_report_folder_appears_without_any_pi_link(window, tmp_path):
+    """The table reads the disk: a dropped link or the command-line tool must not hide a run."""
+    assert not window._pi_connected and not window.mission_report_timer.isActive()
+    assert window.mission_history_timer.isActive()
+    make_run(window.mission_report_dir, NEWER)
+    window.mission_history_timer.timeout.emit()            # what the 1.5 s timer does
+    assert window.mission_history.table.rowCount() == 1
+    assert window.mission_history.records[0].run_id == NEWER
+
+
 def test_a_saved_report_appears_in_the_table_and_the_status_bar(window, tmp_path):
     make_run(window.mission_report_dir, OLDER, state="STOPPED", reason="turning_wrong_way")
     window._on_mission_reports_finished("mission-reports", "pi", SyncResult((OLDER,), {}), None)

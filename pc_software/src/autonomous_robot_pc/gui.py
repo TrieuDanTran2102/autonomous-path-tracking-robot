@@ -66,7 +66,8 @@ POSE_CREDENTIALS_DEBOUNCE_MS = 400   # chờ ô IP/token ngừng đổi rồi m�
 MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
-MISSION_REPORT_POLL_MS = 5000   # ask the Pi for newly finished mission runs
+MISSION_REPORT_POLL_MS = 3000   # ask the Pi for newly finished mission runs
+MISSION_HISTORY_SCAN_MS = 1500  # look for new report folders on disk; needs no Pi link
 MOTOR_STATUS_MAX_AGE_MS = 2000
 
 COLOR_BG = "#0b0d10"
@@ -459,6 +460,12 @@ class RobotApp(QtWidgets.QMainWindow):
         self.mission_report_timer.setInterval(MISSION_REPORT_POLL_MS)
         self.mission_report_timer.timeout.connect(self._poll_mission_reports)
         self._build_ui()
+        # The table reads the folder, so it must not depend on the Pi link: a link that drops
+        # for a moment, or a report saved by the command-line tool, still shows up.
+        self.mission_history_timer = QtCore.QTimer(self)
+        self.mission_history_timer.setInterval(MISSION_HISTORY_SCAN_MS)
+        self.mission_history_timer.timeout.connect(self._scan_mission_history)
+        self.mission_history_timer.start()
         self.pi_link.host_edit.textChanged.connect(self._remember_pose_credentials)
         self.pi_link.token_edit.textChanged.connect(self._remember_pose_credentials)
         self._remember_pose_credentials()
@@ -991,10 +998,14 @@ class RobotApp(QtWidgets.QMainWindow):
         if self._closing or not self._pi_connected or self.demo_mode or not (host and token.strip()):
             return
         directory = self.mission_report_dir
-        self.mission_history.refresh()      # also shows reports saved by the command-line tool
         self.mission_report_service.submit(
             "mission-reports", host, token, lambda client: sync_mission_reports(client, directory)
         )
+
+    def _scan_mission_history(self) -> None:
+        """Show report folders that appeared on disk (any source), whatever the Pi link says."""
+        if not self._closing:
+            self.mission_history.refresh()
 
     @QtCore.Slot(str, str, object, object)
     def _on_mission_reports_finished(self, _operation, _host, reply, error) -> None:
@@ -1916,6 +1927,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.pi_link.shutdown()
         self._stop_motor_status()
         self.mission_report_timer.stop()
+        self.mission_history_timer.stop()
         self.telemetry_timer.stop()
         self._reset_motor_telemetry()
         self.frame_timer.stop()
