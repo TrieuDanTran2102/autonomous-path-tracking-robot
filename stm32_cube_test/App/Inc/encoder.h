@@ -6,7 +6,7 @@
 
 #define ENCODER_SPEED_EMA_ALPHA 0.20F
 
-/* Only MOTOR_REAR_LEFT (TIM2) and MOTOR_REAR_RIGHT (TIM4) have encoders. */
+/* Only MOTOR_REAR_LEFT (TIM4) and MOTOR_REAR_RIGHT (TIM2) have encoders; the cables are crossed, see encoder.c. */
 int encoder_init(void);
 void encoder_update(float dt_s);
 /* Configure measured TIM counts per OUTPUT shaft revolution in TI12 mode. */

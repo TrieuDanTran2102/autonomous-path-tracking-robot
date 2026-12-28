@@ -7,9 +7,11 @@ Phần code trong `App/` dùng cấu hình thực tế của `stm32_cube_test.io
 | Vị trí | Driver | IN1 (TIM1) | IN2 (TIM3) | Encoder |
 |---|---|---|---|---|
 | Trước trái TT thường | DRV8833 trái, A | PE9/CH1 | PA6/CH1 | Không có |
-| Sau trái IC20773 | DRV8833 trái, B | PE11/CH2 | PA7/CH2 | PA0/PA1, TIM2 |
+| Sau trái IC20773 | DRV8833 trái, B | PE11/CH2 | PA7/CH2 | PD12/PD13, TIM4 (thực tế, xem ghi chú dưới bảng) |
 | Trước phải TT thường | DRV8833 phải, A | PE13/CH3 | PB0/CH3 | Không có |
-| Sau phải IC20773 | DRV8833 phải, B | PE14/CH4 | PB1/CH4 | PD12/PD13, TIM4 |
+| Sau phải IC20773 | DRV8833 phải, B | PE14/CH4 | PB1/CH4 | PA0/PA1, TIM2 (thực tế, xem ghi chú dưới bảng) |
+
+Ghi chú (đo trên xe 2026-12-28): dây encoder hai bánh sau đang cắm chéo so với thiết kế ban đầu (encoder bánh trái ở PD12/PD13, bánh phải ở PA0/PA1). Firmware bù bằng cách đổi timer trong `encoder.c`, nên `REAR_LEFT` đọc TIM4 và `REAR_RIGHT` đọc TIM2. Nếu sau này cắm lại dây theo thiết kế, phải bỏ phần đổi này và đảo lại hai cờ `encoder_set_inverted` trong `app_main.c`.
 
 Nối **PD5 tới `nSLEEP` của cả hai module** và thêm điện trở kéo xuống GND để driver giữ trạng thái tắt trong lúc STM32 khởi động. Nối GND chung. Cấp nguồn motor phù hợp vào VM riêng, không lấy từ chân STM32. Nếu module đã kéo `nSLEEP` lên sẵn, xác nhận sơ đồ module trước khi nối PD5.
 
