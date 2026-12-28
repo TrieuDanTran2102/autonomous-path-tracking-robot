@@ -53,7 +53,7 @@ Mã đã có test (Pi: `test_mission_runner.py` lớp `RunReportTest`; PC: `test
 
 - **Pi.** Mỗi lượt sau START có `run_id` (trong `GET /v1/mission/status`, cùng `ended_at_ms`). Khi kết thúc, Pi vẽ hình và ghi `<run_id>_report.json` trong `~/.local/state/robot-pi/mission_runs/`. Ba route mới, cần token: `GET /v1/mission/runs` (danh sách), `GET /v1/mission/runs/<run_id>` (file kèm kích thước và SHA-256), `GET /v1/mission/runs/<run_id>?file=<tên>` (một file). Chỉ bốn tên file của lượt đó được phục vụ. Mã: `follower/run_report.py`, `follower/mission_runner.py`, `api/http_server.py`.
 - **PC.** `mission_reports.py` tải các lượt chưa có về `mission_reports/<run_id>/` ở gốc repo (4 file: CSV, waypoint, SVG, JSON). Mỗi file được kiểm kích thước và SHA-256; thư mục chỉ xuất hiện khi đủ file. Dashboard tự làm việc này mỗi 5 s khi PI LINK CONNECTED (không có widget mới; thông báo ngắn ở thanh trạng thái); chạy tay: `python -m autonomous_robot_pc.mission_reports --host <ip> --token <token> [--watch 5]`.
-- **Chưa làm / giới hạn.** Dashboard chưa có bảng hay thông báo kết thúc. Pi chưa xóa lượt cũ. Chế độ demo của dashboard không đồng bộ. Báo cáo chưa có điện áp pin. CSV đã có tốc độ bánh sau và PWM từng bánh (thêm 2026-12-28 sau lượt chạy `run_20261228_131823_cb5e994b`, xe chạy vòng tròn dù lệnh 30/30), nhưng JSON chưa có số tóm tắt chênh lệch hai bên. `plot_mission_run` không còn vẽ khi lượt không có tick nào (trả mã 2) thay vì in số vô nghĩa.
+- **Chưa làm / giới hạn.** Bảng lịch sử đã có (phần 5), và khi một lượt vừa về, thanh trạng thái hiện một câu tóm tắt (trạng thái, nguồn lỗi, sai số điểm cuối); chưa có cửa sổ hay âm báo.
 
 ## 4. Độ chính xác: đề xuất các phép đo (cần thảo luận)
 
@@ -117,11 +117,11 @@ Bảng lịch sử nên có sẵn chỗ cho hai cột này nhưng để trống 
 
 | Mục | Quyết định hiện tại | Mở lại khi |
 | --- | --- | --- |
-| Vị trí và dạng | Bảng đặt **bên dưới khung preview camera và khối chữ** (POSE, POSE STREAM, LAST POSE EVENT, POSE LINK, RUN LOG, RUN SUMMARY). Mỗi dòng một mission, dòng mới nhất ở trên. | Phần 3 đã có sự kiện kết thúc. |
-| Cột đề xuất | Giờ bắt đầu · Thời lượng · **Trạng thái** · **Nguồn lỗi** · Waypoint (tới/tổng) · Sai số điểm cuối · Sai số ngang TB/lớn nhất · Hausdorff · Mission/thực tế · Mission/thay thế/thực tế (để trống tới khi có vật cản) · Nguồn pose. | Cùng mục trên. |
-| Tô màu trạng thái | Hoàn thành, bị dừng tay, lỗi (theo nguồn) dùng màu và **chữ** (không chỉ màu). `stop_confirmed` sai phải nổi bật riêng. | Cùng mục trên. |
-| Chi tiết một dòng | Chọn dòng thì hiện hình mission và vệt chạy chồng lên nhau. Hình chính là `.svg` Pi gửi kèm thông báo kết thúc (xem phần 3), cùng các thông số ở 4.4. | Cùng mục trên. |
-| Lưu giữa các phiên | Chưa chốt: chỉ giữ trong phiên dashboard, hay lưu file phía PC, hay luôn lấy lại danh sách từ Pi. Đề xuất lấy từ Pi (một nguồn sự thật, không lệch khi chạy từ hai PC). | Quyết định cách Pi giữ nhiều lượt ở phần 3. |
+| Vị trí và dạng | **Đã làm (2026-12-28).** Panel MISSION HISTORY nằm cuối cột giữa, **bên dưới khung preview và khối chữ** POSE / POSE LOG. Mỗi dòng một mission, mới nhất ở trên. Nguồn dữ liệu là thư mục `mission_reports/` trên PC (không hỏi Pi trực tiếp), nên không lệch giữa các phiên. | Cần thêm cột hoặc đổi bố cục. |
+| Cột | **Đã làm:** Giờ · Thời lượng · **Trạng thái** · **Nguồn lỗi** · Waypoint (tới/tổng) · Sai số cuối · CTE tb / max · Hausdorff · Góc lệch max · Quay · Pose · Đường thay thế (luôn "—" tới khi Pi có Bộ lập đường). Hausdorff và góc lệch max tính ở PC từ CSV, theo pose mà xe đã bám theo (`pose_source`), nên chưa phải sai số so với vị trí thật. Chưa có cột Mission/thay thế/thực tế riêng và chưa có so sánh theo pose camera (xem 4.2). | Có đường thay thế, hoặc chốt dùng pose camera làm số chính. |
+| Tô màu trạng thái | **Đã làm:** xanh = Hoàn thành, vàng = Bị dừng tay, đỏ = Lỗi, xám = Chưa rõ; luôn kèm chữ. Dấu ⚠ ở ô trạng thái khi STM32 chưa xác nhận STOP (trừ lượt bị dừng tay mà `stop_confirmed` là `null`, vì lệnh STOP của người vận hành sở hữu việc dừng), hoặc khi báo cáo có vấn đề (Pi không ghi được log, CSV hỏng). Nguồn lỗi chỉ là gợi ý từ chuỗi `reason`, bảng ánh xạ ở `monitoring/mission_history.py` (`classify`); `reason` lạ hiện "Không rõ". | Thêm `reason` mới ở Pi (ví dụ `wheel_stalled`). |
+| Chi tiết một dòng | **Đã làm:** chọn dòng thì bên phải hiện hình `.svg` do Pi vẽ (trên nền trắng) và các dòng chữ: lý do dừng, STM32 xác nhận STOP, tỉ lệ độ dài vệt / đường đặt, cảnh báo, đường dẫn thư mục. Chưa có điện áp pin và RPM tóm tắt. | Cần xem thêm tham số chạy (xem 4.4). |
+| Lưu giữa các phiên | **Đã chọn:** thư mục `mission_reports/` trên PC là nguồn sự thật cho bảng; dashboard đọc lại khi mở và mỗi 5 s khi PI LINK đang CONNECTED. Một PC khác sẽ chỉ thấy các lượt nó đã tải về. | Chạy dashboard từ hai PC cùng lúc. |
 | Xuất ra báo cáo | Chưa làm. Có thể xuất CSV của bảng để đưa vào báo cáo. | Cần số liệu cho báo cáo. |
 
 ## 6. Câu hỏi còn mở cần thảo luận

@@ -51,7 +51,9 @@ from autonomous_robot_pc.communication.http_client import (
 from autonomous_robot_pc.communication.pose_uplink import PoseUplink
 from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import MotorTelemetrySample, Waypoint, WheelCode
+from autonomous_robot_pc.mission_history_panel import MissionHistoryPanel
 from autonomous_robot_pc.mission_reports import SyncResult, sync_mission_reports
+from autonomous_robot_pc.monitoring.mission_history import summary_line
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
 from autonomous_robot_pc.path.path_validation import validate_waypoints
@@ -105,6 +107,14 @@ QDoubleSpinBox, QListWidget {{
 QDoubleSpinBox:focus, QListWidget:focus {{ border-color: #1f6feb; }}
 QListWidget::item:selected {{ background: #1f6feb; color: white; }}
 QSplitter::handle {{ background: #151a21; }}
+QTableWidget {{
+    background: #07090b; border: 1px solid #2b3440; gridline-color: #1a2029;
+    selection-background-color: #1f3a5f; selection-color: {COLOR_TEXT};
+}}
+QHeaderView::section {{
+    background: #11161c; color: {COLOR_MUTED}; border: 0; border-right: 1px solid #1a2029;
+    border-bottom: 1px solid #2b3440; padding: 4px 8px; font-size: 11px; font-weight: 700;
+}}
 """
 
 class MotorCanvas(QtWidgets.QWidget):
@@ -307,6 +317,34 @@ class MarkerChipRow(QtWidgets.QWidget):
         return sorted(picked)
 
 
+class PageScrollArea(QtWidgets.QScrollArea):
+    """`top` fills the visible height; `below` sits under it, reached by scrolling down."""
+
+    TOP_MIN_HEIGHT = 520
+
+    def __init__(self, top: QtWidgets.QWidget, below: QtWidgets.QWidget) -> None:
+        super().__init__()
+        self.top = top
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        column.addWidget(top)
+        column.addWidget(below)
+        self.setWidget(page)
+        self._fit_top()
+
+    def _fit_top(self) -> None:
+        self.top.setMinimumHeight(max(self.viewport().height(), self.TOP_MIN_HEIGHT))
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_top()
+
+
 class RobotApp(QtWidgets.QMainWindow):
     motor_telemetry_received = QtCore.Signal(object, object)
     CAMERA_OPEN_TIMEOUT_S = 5.0
@@ -481,7 +519,17 @@ class RobotApp(QtWidgets.QMainWindow):
             + 2 * self.setup_scroll.frameWidth()
         )
         body.addWidget(self.setup_scroll)
-        body.addWidget(self._build_camera_panel())
+        camera_panel = self._build_camera_panel()
+        # Cột giữa cuộn dọc khi cửa sổ thấp: khung camera (>= 340 px) cộng bảng lịch sử (>= 380 px)
+        # cao hơn một màn hình nhỏ, và ảnh đường đi không được bị cắt.
+        self.camera_scroll = QtWidgets.QScrollArea()
+        self.camera_scroll.setWidgetResizable(True)
+        self.camera_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.camera_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.camera_scroll.setWidget(camera_panel)
+        self.camera_scroll.setMinimumWidth(
+            camera_panel.minimumWidth() + self.camera_scroll.verticalScrollBar().sizeHint().width())
+        body.addWidget(self.camera_scroll)
         motor_panel = self._build_motor_panel()
         self.motor_scroll = QtWidgets.QScrollArea()
         self.motor_scroll.setWidgetResizable(True)
@@ -502,7 +550,11 @@ class RobotApp(QtWidgets.QMainWindow):
         body.setStretchFactor(1, 1)
         body.setStretchFactor(2, 0)
         body.setSizes([315, 850, 315])
-        root.addWidget(body, 1)
+        # Lịch sử mission nằm dưới cả ba cột (rộng hết cửa sổ) và mặc định nằm ngoài màn hình:
+        # ba cột chiếm vừa đúng cửa sổ, kéo xuống mới thấy lịch sử.
+        self.mission_history = MissionHistoryPanel(self.mission_report_dir)
+        self.page_scroll = PageScrollArea(body, self.mission_history)
+        root.addWidget(self.page_scroll, 1)
 
         self.status_label = QtWidgets.QLabel("Ready. Connect to Pi or start demo.")
         self.status_label.setObjectName("muted")
@@ -939,6 +991,7 @@ class RobotApp(QtWidgets.QMainWindow):
         if self._closing or not self._pi_connected or self.demo_mode or not (host and token.strip()):
             return
         directory = self.mission_report_dir
+        self.mission_history.refresh()      # also shows reports saved by the command-line tool
         self.mission_report_service.submit(
             "mission-reports", host, token, lambda client: sync_mission_reports(client, directory)
         )
@@ -950,7 +1003,9 @@ class RobotApp(QtWidgets.QMainWindow):
         for run_id, reason in reply.failed.items():
             logging.getLogger(__name__).warning("Mission report %s not saved: %s", run_id, reason)
         if reply.saved:
-            self._set_status(f"Mission report saved: {', '.join(reply.saved)}")
+            new = self.mission_history.refresh()
+            self._set_status(summary_line(new[0]) if new
+                             else f"Mission report saved: {', '.join(reply.saved)}")
 
     def _stop_motor_status(self) -> None:
         self._motor_status_generation += 1
