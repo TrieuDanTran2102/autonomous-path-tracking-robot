@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from robot_pi.follower.follower_config import FollowerConfig
 
@@ -38,6 +38,7 @@ class WheelCommand:
     done: bool = False
     fault: str | None = None
     coast_deg: float | None = None  # learned early-exit angle for the direction of this error
+    brake: bool = False           # hold the wheels with BRAKE instead of a 0/0 speed target
 
 
 class PathFollower:
@@ -134,7 +135,7 @@ class PathFollower:
             self._reset_progress(now)
 
         if self._mode == SETTLE:      # waiting for the spin to die: no progress is expected
-            return self._output(0, 0, distance, error)
+            return replace(self._output(0, 0, distance, error), brake=cfg.turn_brake)
         fault = self._check_progress(distance if self._mode == DRIVE else magnitude, now, distance)
         if fault:
             return self._fail(fault, distance, error)

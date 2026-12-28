@@ -16,6 +16,7 @@ import random
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from robot_pi.api.http_server import PiHttpServer
@@ -74,6 +75,14 @@ class FakeStm32:
         if command == Command.START:
             self.ready = True
             return self._queue("START")
+        if command == Command.BRAKE:
+            if not self.ready:
+                raise RuntimeError("confirmed_stop_and_sync_required")
+            self.target_fresh = False       # as motor_cmd.c: a new target must come before ENABLE
+            if not self.silent:
+                self.world.set_wheels(0, 0)
+                self.world.actual = [0.0, 0.0]
+            return self._queue("BRAKE")
         raise RuntimeError("unexpected_bench_command")
 
     def request_rear_speed_percent(self, left, right):
@@ -226,6 +235,67 @@ class PathTest(unittest.TestCase):
         times = [t for t, name, _ in stm32.log if name == "SPEED"]
         gaps = [b - a for a, b in itertools.pairwise(times)]
         self.assertLess(max(gaps), 0.2)
+
+
+class TurnBrakeTest(unittest.TestCase):
+    """SETTLE brakes with 0x62; the speed loop must be enabled again before the next motion."""
+
+    POINTS = [(0.0, 0.5)]            # 90 deg to the left of the start pose
+
+    def test_brake_once_per_stop_then_speed_and_enable(self):
+        _, stm32, runner, _ = run_mission(self.POINTS)
+        self.assertEqual(finish(self, runner)["state"], DONE)
+        names = stm32.names()
+        self.assertIn("BRAKE", names)
+        for index, name in enumerate(names):
+            if name == "BRAKE":
+                self.assertEqual(names[index + 1:index + 3], ["SPEED", "ENABLE"])
+
+    def test_no_wheel_command_while_settling(self):
+        _, stm32, runner, _ = run_mission(self.POINTS)
+        finish(self, runner)
+        at = next(t for t, name, _ in stm32.log if name == "BRAKE")
+        after = next(t for t, name, _ in stm32.log if t >= at and name == "SPEED")
+        self.assertGreaterEqual(after - at, CAMERA.turn_settle_s - 0.11)
+
+    def test_operator_stop_while_braking(self):
+        world, stm32, runner, _ = run_mission(self.POINTS)
+        real = stm32.request_bench_command
+
+        def brake_then_stop(command):
+            command_id = real(command)
+            if command == Command.BRAKE:
+                world.at(world.now + 0.05, runner_stop)
+            return command_id
+
+        def runner_stop():
+            runner.abort("operator_stop")
+            stm32.request_stop()
+
+        stm32.request_bench_command = brake_then_stop
+        status = finish(self, runner)
+        self.assertEqual((status["state"], status["reason"]), (STOPPED, "operator_stop"))
+        last = len(stm32.names()) - 1 - stm32.names()[::-1].index("BRAKE")
+        self.assertEqual(set(stm32.names()[last + 1:]), {"STOP"})
+
+    def test_unanswered_brake_stops_the_mission(self):
+        _, stm32, runner, _ = run_mission(self.POINTS)
+        real = stm32.request_bench_command
+
+        def mute(command):
+            stm32.silent = stm32.silent or command == Command.BRAKE
+            return real(command)
+
+        stm32.request_bench_command = mute
+        status = finish(self, runner)
+        self.assertEqual(status["state"], STOPPED)
+        self.assertTrue(status["reason"].startswith("uart_brake_"), status["reason"])
+
+    def test_switched_off_it_sends_a_zero_target_as_before(self):
+        _, stm32, runner, _ = run_mission(self.POINTS, config=replace(CAMERA, turn_brake=False))
+        self.assertEqual(finish(self, runner)["state"], DONE)
+        self.assertNotIn("BRAKE", stm32.names())
+        self.assertIn((0, 0), [args for _, name, args in stm32.log if name == "SPEED"])
 
 
 class StopTest(unittest.TestCase):

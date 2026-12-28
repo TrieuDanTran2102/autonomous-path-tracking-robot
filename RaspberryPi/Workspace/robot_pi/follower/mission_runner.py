@@ -223,7 +223,7 @@ class MissionRunner:
         self._recorder = RunRecorder(self._log_dir, digest, points, start, self._clock,
                                      run_id=run_id)
         self._update(log_file=None if self._recorder.path is None else str(self._recorder.path))
-        speed_enabled = False
+        speed_enabled = braked = False
         next_tick = self._clock()
         while True:
             snapshot = self._pose.snapshot()
@@ -242,11 +242,17 @@ class MissionRunner:
             if command.done:
                 self._stop_vehicle(DONE, "mission_complete")
                 return
-            self._confirmed("SPEED", self._uart.request_rear_speed_percent,
-                            command.left, command.right)
-            if not speed_enabled and (command.left, command.right) != (0, 0):
-                self._confirmed("ENABLE", self._uart.request_rear_speed_control, True)
-                speed_enabled = True
+            if command.brake:
+                if not braked:      # the firmware holds the brake until the next ENABLE or STOP
+                    self._confirmed("BRAKE", self._uart.request_bench_command, Command.BRAKE)
+                    braked, speed_enabled = True, False     # BRAKE turns the speed loop off
+            else:
+                self._confirmed("SPEED", self._uart.request_rear_speed_percent,
+                                command.left, command.right)
+                if not speed_enabled and (command.left, command.right) != (0, 0):
+                    self._confirmed("ENABLE", self._uart.request_rear_speed_control, True)
+                    speed_enabled = True
+                braked = False
             next_tick += cfg.period_s
             delay = next_tick - self._clock()
             if delay > 0:

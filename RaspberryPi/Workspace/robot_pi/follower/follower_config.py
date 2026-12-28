@@ -56,6 +56,9 @@ class FollowerConfig:
     turn_coast_max_deg: float = 40.0   # the learned coast stays below this
     turn_coast_gain: float = 0.5       # share of each turn's miss added to the coast; 0 = fixed
     turn_coast_rate_deg_s: float = 10.0  # exit early only once the car spins at least this fast
+    # 1: SETTLE sends BRAKE (0x62, all four motors shorted) instead of a 0/0 speed target, whose PWM
+    # needs 0.33 s to ramp down. Bench 28/12, wheels lifted: 42 deg of wheel roll against 153 deg.
+    turn_brake: bool = True
     turn_settle_s: float = 0.4         # after TURN, command 0/0 at least this long and re-measure
     turn_settle_max_s: float = 1.0     # stop waiting for the spin to die after this long
     settle_rate_deg_s: float = 8.0     # the spin counts as stopped below this rate
