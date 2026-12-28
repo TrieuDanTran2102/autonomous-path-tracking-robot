@@ -19,6 +19,7 @@ RATE_SMOOTHING = 0.6              # weight of the newest heading difference in t
 RATE_LIMIT_RAD_S = math.radians(300)   # a faster "spin" is a pose glitch, not the vehicle
 RATE_GAP_S = 0.5                  # a longer pause between steps: do not differentiate across it
 TURNING_WRONG_WAY_RAD = math.radians(45)
+PASS_MARGIN_M = 0.02              # moving this far past its closest point means the car passed by
 
 
 def wrap_angle(angle: float) -> float:
@@ -62,6 +63,7 @@ class PathFollower:
         self._last_time = start_time
         self._rate = 0.0                    # smoothed spin rate, rad/s, positive counter-clockwise
         self._settle_since = start_time
+        self._closest = math.inf            # smallest distance to the current waypoint so far
         # Learned coast per spin direction (+1 counter-clockwise, -1 clockwise), radians
         self._coast = {1: math.radians(config.turn_coast_deg), -1: math.radians(config.turn_coast_deg)}
         self._pending: tuple[int, float, float] | None = None   # (direction, heading, |e|) at exit
@@ -80,12 +82,20 @@ class PathFollower:
         if now - self._started_at > self._config.mission_timeout_s:
             return self._fail("mission_timeout")
         cfg = self._config
+        moving = self._mode in (TURN, DRIVE)    # the wheels may still be running at this tick
+        advanced = False
         while True:
             tx, ty = self._points[self._index]
             distance = math.hypot(tx - x, ty - y)
-            if distance >= cfg.goal_tolerance_m:
+            self._closest = min(self._closest, distance)
+            passed = (self._index < len(self._points) - 1 and cfg.capture_radius_m > 0
+                      and self._closest < cfg.capture_radius_m
+                      and distance > self._closest + PASS_MARGIN_M)
+            if distance >= cfg.goal_tolerance_m and not passed:
                 break
             self._index += 1
+            self._closest = math.inf
+            advanced = True
             self._mode = None
             self._pending = None
             self._reset_progress(now)
@@ -97,6 +107,13 @@ class PathFollower:
         magnitude = abs(error)
         self._track_rate(heading, now)
         enter, leave = math.radians(cfg.turn_enter_deg), math.radians(cfg.turn_exit_deg)
+        accept = max(leave, min(math.radians(cfg.turn_accept_deg), enter))
+        if advanced and moving and self._mode is None and cfg.turn_settle_s > 0:
+            # Reached a waypoint with the wheels running: a new turn on top of that would start
+            # with the PWM still slewing the old way (28/12: +12 deg the wrong way, an arc of 0.3 m).
+            # Stop first when the next waypoint needs a turn; otherwise keep driving.
+            self._mode = SETTLE if magnitude > accept else DRIVE
+            self._settle_since = now
         previous = self._mode
         if self._mode is None:
             self._mode = TURN if magnitude > leave else DRIVE
@@ -112,14 +129,13 @@ class PathFollower:
             # A bang-bang spin lands only within about +-30 deg of the aim (dead time, coast), so
             # asking for +-10 deg here makes it hunt forever. Accept the wider window and let the
             # steering in DRIVE take out what is left.
-            accept = max(leave, min(math.radians(cfg.turn_accept_deg), enter))
             self._mode = TURN if magnitude > accept else DRIVE
         if self._mode != previous:
             self._reset_progress(now)
 
         if self._mode == SETTLE:      # waiting for the spin to die: no progress is expected
             return self._output(0, 0, distance, error)
-        fault = self._check_progress(distance if self._mode == DRIVE else magnitude, now)
+        fault = self._check_progress(distance if self._mode == DRIVE else magnitude, now, distance)
         if fault:
             return self._fail(fault, distance, error)
         if self._mode == TURN:
@@ -189,7 +205,7 @@ class PathFollower:
         self._best = None
         self._best_at = now
 
-    def _check_progress(self, metric: float, now: float) -> str | None:
+    def _check_progress(self, metric: float, now: float, distance: float) -> str | None:
         cfg = self._config
         needed = (cfg.min_progress_m if self._mode == DRIVE
                   else math.radians(cfg.min_turn_progress_deg))
@@ -199,7 +215,8 @@ class PathFollower:
             return None
         if self._mode == DRIVE and metric > self._best + MOVING_AWAY_M:
             return "moving_away_from_waypoint"
-        if self._mode == TURN and metric > self._best + TURNING_WRONG_WAY_RAD:
+        if (self._mode == TURN and metric > self._best + TURNING_WRONG_WAY_RAD
+                and distance >= cfg.wrong_way_min_distance_m):
             return "turning_wrong_way"
         if now - self._best_at > cfg.progress_window_s:
             return "no_progress"

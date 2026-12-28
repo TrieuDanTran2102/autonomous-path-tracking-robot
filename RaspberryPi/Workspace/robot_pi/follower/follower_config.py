@@ -33,6 +33,12 @@ class FollowerConfig:
     steer_gain: float = 12.0           # percent per radian of heading error while driving
     goal_tolerance_m: float = 0.08     # a waypoint closer than this is reached
     slow_radius_m: float = 0.20        # start slowing down this far from a waypoint
+    # A waypoint that is not the last one also counts as reached when the car came this close and
+    # is now moving away: it passed by (28/12: it slid past at 0.09 m with the 0.08 m goal).
+    capture_radius_m: float = 0.12     # 0 = only goal_tolerance_m counts
+    # Within this distance the bearing swings faster than the car turns, so a growing heading
+    # error is not "turning the wrong way"; the check is off there. 0 = checked everywhere.
+    wrong_way_min_distance_m: float = 0.20
     turn_enter_deg: float = 25.0       # driving: stop and rotate when the error grows past this
     turn_exit_deg: float = 10.0        # rotating: drive again when the error falls below this
     period_s: float = 0.1              # control period (10 Hz)
@@ -83,6 +89,11 @@ class FollowerConfig:
             value = getattr(self, name)
             require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
         require(self.goal_tolerance_m < 1.0, "goal_tolerance_m must be below 1 m")
+        for name in ("capture_radius_m", "wrong_way_min_distance_m"):
+            value = getattr(self, name)
+            require(math.isfinite(value) and 0 <= value < 1.0, f"{name} must be 0..1 m")
+        require(self.capture_radius_m == 0 or self.capture_radius_m >= self.goal_tolerance_m,
+                "capture_radius_m must be 0 or at least goal_tolerance_m")
         value = self.turn_settle_s
         require(math.isfinite(value) and 0 <= value <= 2, "turn_settle_s must be 0..2 (0 = off)")
         value = self.turn_coast_gain

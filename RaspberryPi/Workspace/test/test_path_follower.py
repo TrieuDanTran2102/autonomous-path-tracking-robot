@@ -403,6 +403,93 @@ class SettleTest(unittest.TestCase):
         self.assertNotEqual(command.mode, SETTLE)
 
 
+class ApproachTest(unittest.TestCase):
+    """Reaching a waypoint: passing close counts, a swinging bearing is no fault, stop to turn."""
+
+    def run_points(self, path, points, heading=0.0):
+        commands = []
+        for i, (x, y) in enumerate(points):
+            commands.append(path.step(x, y, heading, 0.1 * (i + 1)))
+        return commands
+
+    PASS_BY = [(0.80, 0.09), (0.95, 0.09), (1.00, 0.09), (1.08, 0.09)]   # closest 0.09, then away
+
+    def test_passing_close_by_counts_as_reached(self):
+        path = follower([(1.0, 0.0), (1.0, 1.0)], FollowerConfig(enabled=True))
+        commands = self.run_points(path, self.PASS_BY)
+        self.assertEqual([c.waypoint_index for c in commands], [0, 0, 0, 1])
+
+    def test_the_last_waypoint_needs_the_goal_tolerance(self):
+        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True))
+        commands = self.run_points(path, self.PASS_BY)
+        self.assertFalse(commands[-1].done)
+        self.assertEqual(commands[-1].waypoint_index, 0)
+
+    def test_capture_can_be_switched_off(self):
+        config = FollowerConfig(enabled=True, capture_radius_m=0)
+        path = follower([(1.0, 0.0), (1.0, 1.0)], config)
+        commands = self.run_points(path, self.PASS_BY)
+        self.assertEqual(commands[-1].waypoint_index, 0)
+
+    def test_a_car_still_closing_in_is_not_taken_as_passed(self):
+        path = follower([(1.0, 0.0), (1.0, 1.0)], FollowerConfig(enabled=True))
+        commands = self.run_points(path, [(0.7, 0.09), (0.8, 0.09), (0.9, 0.09), (0.95, 0.09)])
+        self.assertEqual(commands[-1].waypoint_index, 0)
+
+    def test_moving_away_from_far_is_not_capture(self):
+        path = follower([(1.0, 0.0), (1.0, 1.0)], FollowerConfig(enabled=True))
+        commands = self.run_points(path, [(0.5, 0.3), (0.5, 0.3), (0.3, 0.3), (0.2, 0.3)])
+        self.assertEqual(commands[-1].waypoint_index, 0)
+
+    def test_a_swinging_bearing_near_the_target_is_not_a_wrong_way_turn(self):
+        path = follower([(0.0, 0.1)])
+        path.step(0.0, 0.0, 0.0, 0.1)                # error +90 degrees, 10 cm away
+        command = path.step(0.0, 0.0, math.radians(-50), 0.2)
+        self.assertIsNone(command.fault)
+        far = FollowerConfig(enabled=True, wrong_way_min_distance_m=0.0)
+        strict = follower([(0.0, 0.1)], far)
+        strict.step(0.0, 0.0, 0.0, 0.1)
+        self.assertEqual(strict.step(0.0, 0.0, math.radians(-50), 0.2).fault, "turning_wrong_way")
+
+    def test_a_turn_after_a_waypoint_starts_from_a_stop(self):
+        path = follower([(1.0, 0.0), (1.0, 1.0)])
+        path.step(0.5, 0.0, 0.0, 0.1)                # driving along +x
+        command = path.step(0.97, 0.0, 0.0, 0.2)     # reached: the next one is 90 deg to the left
+        self.assertEqual((command.waypoint_index, command.mode, command.left, command.right),
+                         (1, SETTLE, 0, 0))
+        for now in (0.3, 0.4, 0.5):
+            self.assertEqual(path.step(0.97, 0.0, 0.0, now).mode, SETTLE)
+        self.assertEqual(path.step(0.97, 0.0, 0.0, 0.7).mode, TURN)
+
+    def test_a_waypoint_straight_ahead_is_driven_on_without_stopping(self):
+        path = follower([(1.0, 0.0), (2.0, 0.0)])
+        path.step(0.5, 0.0, 0.0, 0.1)
+        command = path.step(0.97, 0.0, 0.0, 0.2)
+        self.assertEqual((command.waypoint_index, command.mode), (1, DRIVE))
+
+    def test_a_mild_turn_to_the_next_waypoint_is_steered_not_stopped(self):
+        path = follower([(1.0, 0.0), (2.0, 0.5)])    # 26 deg, just over the accept window
+        path.step(0.5, 0.0, 0.0, 0.1)
+        self.assertEqual(path.step(0.97, 0.0, math.radians(10), 0.2).mode, DRIVE)
+
+    def test_the_first_waypoint_at_the_car_does_not_make_it_wait(self):
+        path = follower([(0.0, 0.0), (0.0, 1.0)])
+        command = path.step(0.0, 0.0, 0.0, 0.1)      # standing start, next one 90 deg left
+        self.assertEqual((command.waypoint_index, command.mode), (1, TURN))
+
+    def test_without_settle_the_old_switch_is_kept(self):
+        config = FollowerConfig(enabled=True, turn_settle_s=0)
+        path = follower([(1.0, 0.0), (1.0, 1.0)], config)
+        path.step(0.5, 0.0, 0.0, 0.1)
+        self.assertEqual(path.step(0.97, 0.0, 0.0, 0.2).mode, TURN)
+
+    def test_bad_values_are_refused(self):
+        for text in ({"capture_radius_m": 0.05}, {"capture_radius_m": -0.1},
+                     {"wrong_way_min_distance_m": -1.0}):
+            with self.subTest(text), self.assertRaises(ValueError):
+                FollowerConfig(**text)
+
+
 class OvershootModelTest(unittest.TestCase):
     """A rough car: PWM slews at the firmware's 2.0 up / 3.0 down per second, 104 deg/s at
     +-100 %. It reproduces the bench of 28/12 (the car keeps spinning after TURN ends)."""

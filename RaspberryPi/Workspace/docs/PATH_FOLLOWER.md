@@ -96,6 +96,7 @@ Ví dụ với mặc định (MIN 20, DRIVE 25, TURN 25, MAX 30, STEER_GAIN 12, 
 
 - Không cải thiện thêm `MIN_PROGRESS_M` (2 cm) hoặc `MIN_TURN_PROGRESS_DEG` (4°) trong `PROGRESS_WINDOW_S` (4 s) thì dừng, báo `no_progress` (xe kẹt, bánh không đủ lực).
 - Xa hơn mức tốt nhất 0,15 m thì báo `moving_away_from_waypoint`; góc lệch tăng thêm 45° thì báo `turning_wrong_way`. Hai lỗi này thường do chiều bánh sai.
+- Gần đích, hướng tới đích đổi rất nhanh theo vị trí xe, nên: (a) `turning_wrong_way` không được báo khi cách đích dưới `WRONG_WAY_MIN_DISTANCE_M` (0,2 m); (b) một waypoint không phải điểm cuối cũng tính là đã tới khi xe từng vào trong `CAPTURE_RADIUS_M` (0,12 m) rồi xa dần thêm 2 cm (xe lướt qua, run 28/12 đi qua ở 0,09 m với mốc 0,08 m); điểm cuối vẫn cần `GOAL_TOLERANCE_M`; (c) tới waypoint khi bánh còn chạy mà waypoint kế cần quay (`|e| > TURN_ACCEPT_DEG`) thì dừng (SETTLE) trước rồi mới quay, còn nếu chỉ lệch nhẹ thì tiếp tục DRIVE và lái. Xe đứng yên lúc bắt đầu (waypoint đầu ở ngay xe) không phải chờ.
 
 ### Luồng chạy (`MissionRunner`)
 
