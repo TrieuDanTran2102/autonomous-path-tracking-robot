@@ -467,6 +467,7 @@ class WheelColumnsTest(unittest.TestCase):
                              ("0.412", "0.3", "40"))
             self.assertEqual((first["pwm_fl_pct"], first["pwm_fr_pct"], first["pwm_rl_pct"],
                               first["pwm_rr_pct"]), ("31", "30", "29", "-3"))
+            self.assertEqual(first["coast_deg"], "25.0")            # the learned exit angle is logged
             ids = [row["wheel_sample"] for row in rows]
             self.assertGreater(len(set(ids)), 1)             # new samples show up as new ids
             self.assertLess(len(set(ids)), len(ids))         # 5 Hz telemetry spans several ticks

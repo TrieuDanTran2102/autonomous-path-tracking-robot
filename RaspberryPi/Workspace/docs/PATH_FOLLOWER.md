@@ -51,11 +51,17 @@ e   = wrap(atan2(yt - y, xt - x) - θ)         # góc lệch, trong (-180°, 180
    - đang TURN mà `|e|` nhỏ hơn ngưỡng thoát thì kết thúc quay (ngưỡng thoát: bước 2a bên dưới);
    - giữa 10° và 25° thì giữ chế độ cũ, để xe không giật qua lại.
 
-   **2a. Thoát quay sớm theo tốc độ xoay.** Sau lệnh dừng quay, xe còn xoay thêm: hai bánh đang ở PWM ±100 % và đảo chiều qua đường dốc của firmware mất khoảng 1 giây (đo ngày 28/12: lố 55° ở 104°/giây). Bộ bám đường ước lượng tốc độ xoay `ω` từ các góc hướng liên tiếp (hướng EKF đã gồm gyro), rồi kết thúc quay khi
+   **2a. Thoát quay sớm một góc trôi, học theo từng lần quay.** Sau lệnh dừng quay, xe còn xoay thêm do đường dốc PWM của firmware (PWM đang ±100 % và giảm 3,0/giây). Góc trôi đo trên 51 lần quay ngày 28/12 gần như cố định, khoảng 21–29°, không tỉ lệ với tốc độ xoay (ω từ 32 đến 137°/giây). Vì vậy bộ bám đường kết thúc quay khi
    ```
-   |e| < max(TURN_EXIT_DEG, min(ω_về_đích * TURN_LEAD_S, TURN_LEAD_MAX_DEG))
+   |e| < max(TURN_EXIT_DEG, C[chiều quay])
    ```
-   `ω_về_đích` là phần tốc độ xoay đang làm `|e|` giảm; khi xe đứng yên thì ngưỡng vẫn là 10°. `TURN_LEAD_S=0` tắt bước này.
+   với điều kiện xe đã thật sự xoay về phía đích (`ω_về_đích ≥ TURN_COAST_RATE_DEG_S`, 10°/giây); chưa xoay thì vẫn dùng ngưỡng 10°, để một lệnh quay ngắn không bị cắt khi bánh chưa lăn. `C` bắt đầu từ `TURN_COAST_DEG` (25°), riêng cho từng chiều.
+
+   Sau mỗi lần quay (khi SETTLE kết thúc), Pi đo góc đã trôi thật `coast = heading_sau − heading_lúc_thoát` và cập nhật
+   ```
+   C ← clamp(C + TURN_COAST_GAIN * clamp(coast − |e_lúc_thoát|, ±20°), 0, TURN_COAST_MAX_DEG)
+   ```
+   Trôi quá đích (`coast > |e|`) thì lần sau thoát sớm hơn; dừng thiếu thì thoát muộn hơn. `C` được học lại từ giá trị mặc định mỗi lần chạy nhiệm vụ. Lần quay kết thúc bằng ngưỡng 10° (xe quay chậm) không dùng để học. `TURN_COAST_DEG=0` tắt cả thoát sớm lẫn học; `TURN_COAST_GAIN=0` giữ `C` cố định.
 
    **2b. Chế độ SETTLE (dừng rồi đo lại).** Hết quay thì gửi `L=R=0` ít nhất `TURN_SETTLE_S` (0,4 s) và cho tới khi `|ω| ≤ SETTLE_RATE_DEG_S` (8°/giây), tối đa `TURN_SETTLE_MAX_S` (1 s). Sau đó đo lại `e` từ pose mới: còn `|e| > TURN_ACCEPT_DEG` (25°, không vượt `TURN_ENTER_DEG`) thì quay lại (TURN), ngược lại thì DRIVE và để lái (steering) bù phần lệch còn lại. Không dùng 10° ở bước này vì một lần quay bang-bang chỉ dừng được trong khoảng ±30° quanh hướng đích, ngưỡng 10° làm xe quay qua lại mãi (run 164223: 23 lần quay, 27 s, không lần nào DRIVE). Trong SETTLE không tính "không tiến triển". `TURN_SETTLE_S=0` tắt bước này. CSV ghi `mode=SETTLE`, và cột `turns` của báo cáo chỉ đếm số lần vào TURN.
 3. **TURN, quay tại chỗ:**
@@ -144,7 +150,7 @@ Mọi trường của `FollowerConfig` đặt được bằng `PI_FOLLOWER_<TÊN
 
 Mỗi mission sau `START` ghi hai file vào `~/.local/state/robot-pi/mission_runs/` trên Pi:
 
-- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`, rồi pose camera gốc (`camera_x_m`, `camera_y_m`, `camera_heading_deg`), `camera_age_ms`, `gyro_ok`, `wheel_ok`, rồi mẫu telemetry bánh sau mới nhất của STM32: `wheel_sample` (số thứ tự mẫu), `wheel_age_ms`, `rl_mps`, `rr_mps` (tốc độ đo, m/s, dương là tiến) và `pwm_fl_pct`, `pwm_fr_pct`, `pwm_rl_pct`, `pwm_rr_pct` (PWM firmware đang áp). Telemetry đến 5 Hz nên một mẫu lặp qua vài dòng; `wheel_sample` đổi là mẫu mới. Ô trống nghĩa là không có mẫu còn mới (cũ hơn 1 s), hoặc firmware cũ không báo PWM. `x_m`, `y_m`, `heading_deg` là pose xe đã bám theo. Dòng cuối `# end,<trạng thái>,<lý do>`.
+- `run_<ngày>_<giờ>_<sha8>.csv`: mỗi chu kỳ 0,1 s một dòng gồm `t_s`, pose (`x_m`, `y_m`, `heading_deg`, `quality`), chế độ, điểm đích, khoảng cách, góc lệch, lệnh `left_pct`, `right_pct`, rồi pose camera gốc (`camera_x_m`, `camera_y_m`, `camera_heading_deg`), `camera_age_ms`, `gyro_ok`, `wheel_ok`, rồi mẫu telemetry bánh sau mới nhất của STM32: `wheel_sample` (số thứ tự mẫu), `wheel_age_ms`, `rl_mps`, `rr_mps` (tốc độ đo, m/s, dương là tiến) và `pwm_fl_pct`, `pwm_fr_pct`, `pwm_rl_pct`, `pwm_rr_pct` (PWM firmware đang áp), cuối cùng `coast_deg` (góc thoát quay sớm `C` đang học cho chiều lệch hiện tại, ô trống khi tắt). Telemetry đến 5 Hz nên một mẫu lặp qua vài dòng; `wheel_sample` đổi là mẫu mới. Ô trống nghĩa là không có mẫu còn mới (cũ hơn 1 s), hoặc firmware cũ không báo PWM. `x_m`, `y_m`, `heading_deg` là pose xe đã bám theo. Dòng cuối `# end,<trạng thái>,<lý do>`.
 - `run_..._waypoints.csv`: điểm xuất phát (pose lúc START) và các điểm của mission.
 
 `GET /v1/mission/status` trả đường dẫn trong `log_file`. Lỗi ghi file không làm dừng xe; khi đó `log_file` là `null` và log Pi báo `Mission log disabled`.

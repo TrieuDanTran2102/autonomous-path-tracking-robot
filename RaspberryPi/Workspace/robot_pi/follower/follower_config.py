@@ -43,8 +43,13 @@ class FollowerConfig:
     # Turning in place overshoots: the wheels sit at +-100 % PWM and reversing them takes about a
     # second, so the car keeps spinning after TURN ends (bench 28/12: 55 deg past the target at
     # 104 deg/s). Two remedies, each off at 0:
-    turn_lead_s: float = 0.25          # leave TURN this many seconds of spin early
-    turn_lead_max_deg: float = 40.0    # ...but never earlier than this error
+    # The spin that follows the stop command is a fairly constant angle (21-29 deg in 51 turns on
+    # 28/12), not a fixed time, because the PWM ramp is what coasts. So TURN ends that many degrees
+    # early, and the angle is learned per direction from every turn.
+    turn_coast_deg: float = 25.0       # first guess of the coast; 0 turns the early exit off
+    turn_coast_max_deg: float = 40.0   # the learned coast stays below this
+    turn_coast_gain: float = 0.5       # share of each turn's miss added to the coast; 0 = fixed
+    turn_coast_rate_deg_s: float = 10.0  # exit early only once the car spins at least this fast
     turn_settle_s: float = 0.4         # after TURN, command 0/0 at least this long and re-measure
     turn_settle_max_s: float = 1.0     # stop waiting for the spin to die after this long
     settle_rate_deg_s: float = 8.0     # the spin counts as stopped below this rate
@@ -78,14 +83,18 @@ class FollowerConfig:
             value = getattr(self, name)
             require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
         require(self.goal_tolerance_m < 1.0, "goal_tolerance_m must be below 1 m")
-        for name in ("turn_lead_s", "turn_settle_s"):
-            value = getattr(self, name)
-            require(math.isfinite(value) and 0 <= value <= 2, f"{name} must be 0..2 (0 = off)")
-        for name in ("turn_lead_max_deg", "turn_settle_max_s", "settle_rate_deg_s"):
+        value = self.turn_settle_s
+        require(math.isfinite(value) and 0 <= value <= 2, "turn_settle_s must be 0..2 (0 = off)")
+        value = self.turn_coast_gain
+        require(math.isfinite(value) and 0 <= value <= 1, "turn_coast_gain must be 0..1")
+        value = self.turn_coast_deg
+        require(math.isfinite(value) and 0 <= value <= self.turn_coast_max_deg,
+                "turn_coast_deg must be 0..turn_coast_max_deg (0 = off)")
+        for name in ("turn_coast_max_deg", "turn_coast_rate_deg_s", "turn_settle_max_s",
+                     "settle_rate_deg_s"):
             value = getattr(self, name)
             require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
-        require(self.turn_lead_max_deg < self.turn_enter_deg or self.turn_lead_max_deg <= 90,
-                "turn_lead_max_deg must be at most 90")
+        require(self.turn_coast_max_deg <= 90, "turn_coast_max_deg must be at most 90")
         require(self.turn_settle_max_s >= self.turn_settle_s,
                 "need turn_settle_max_s >= turn_settle_s")
         require(self.turn_exit_deg <= self.turn_accept_deg,

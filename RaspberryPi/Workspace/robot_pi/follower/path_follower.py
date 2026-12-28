@@ -36,6 +36,7 @@ class WheelCommand:
     heading_error_rad: float | None
     done: bool = False
     fault: str | None = None
+    coast_deg: float | None = None  # learned early-exit angle for the direction of this error
 
 
 class PathFollower:
@@ -61,6 +62,9 @@ class PathFollower:
         self._last_time = start_time
         self._rate = 0.0                    # smoothed spin rate, rad/s, positive counter-clockwise
         self._settle_since = start_time
+        # Learned coast per spin direction (+1 counter-clockwise, -1 clockwise), radians
+        self._coast = {1: math.radians(config.turn_coast_deg), -1: math.radians(config.turn_coast_deg)}
+        self._pending: tuple[int, float, float] | None = None   # (direction, heading, |e|) at exit
 
     @property
     def waypoint_index(self) -> int:
@@ -83,6 +87,7 @@ class PathFollower:
                 break
             self._index += 1
             self._mode = None
+            self._pending = None
             self._reset_progress(now)
             if self._index == len(self._points):
                 self._index -= 1
@@ -98,9 +103,11 @@ class PathFollower:
         elif self._mode == DRIVE and magnitude > enter:
             self._mode = TURN
         elif self._mode == TURN and magnitude < self._turn_exit(error, leave):
+            self._pending = self._exit_record(error, heading) if cfg.turn_settle_s > 0 else None
             self._mode = SETTLE if cfg.turn_settle_s > 0 else DRIVE
             self._settle_since = now
         elif self._mode == SETTLE and self._settled(now):
+            self._learn_coast(heading)
             # The car stands still: aim again from a fresh pose instead of driving off crooked.
             # A bang-bang spin lands only within about +-30 deg of the aim (dead time, coast), so
             # asking for +-10 deg here makes it hunt forever. Accept the wider window and let the
@@ -137,12 +144,39 @@ class PathFollower:
         raw = max(-RATE_LIMIT_RAD_S, min(RATE_LIMIT_RAD_S, wrap_angle(heading - last) / dt))
         self._rate += RATE_SMOOTHING * (raw - self._rate)
 
+    def _closing(self, error: float) -> float:
+        """Spin rate toward zero error, rad/s (negative while turning away)."""
+        return self._rate if error > 0 else -self._rate
+
     def _turn_exit(self, error: float, leave: float) -> float:
-        """Error below which TURN ends: `leave`, or earlier by the spin still to come."""
+        """Error below which TURN ends: `leave`, or earlier by the coast that is still to come."""
         cfg = self._config
-        closing = self._rate if error > 0 else -self._rate     # rad/s toward zero error
-        lead = closing * cfg.turn_lead_s if closing > 0 else 0.0
-        return max(leave, min(lead, math.radians(cfg.turn_lead_max_deg)))
+        if cfg.turn_coast_deg <= 0 or self._closing(error) < math.radians(cfg.turn_coast_rate_deg_s):
+            return leave        # not spinning yet: the wheels have not even started
+        return max(leave, self._coast[1 if error > 0 else -1])
+
+    def _exit_record(self, error: float, heading: float) -> tuple[int, float, float] | None:
+        """What a learning step needs from the tick that ended TURN, or None when not to learn."""
+        cfg = self._config
+        if cfg.turn_coast_deg <= 0 or cfg.turn_coast_gain <= 0:
+            return None
+        if self._closing(error) < math.radians(cfg.turn_coast_rate_deg_s):
+            return None         # ended by the plain threshold, with no coast worth measuring
+        return (1 if error > 0 else -1, heading, abs(error))
+
+    def _learn_coast(self, heading: float) -> None:
+        """After a turn: the coast measured is what this exit threshold should have been."""
+        record, self._pending = self._pending, None
+        if record is None:
+            return
+        cfg = self._config
+        direction, exit_heading, exit_error = record
+        coast = direction * wrap_angle(heading - exit_heading)       # spin after the exit, > 0
+        passed = coast - exit_error           # > 0: went past the bearing, < 0: stopped short of it
+        limit = math.radians(20.0)            # one odd pose must not move the estimate far
+        step = cfg.turn_coast_gain * max(-limit, min(limit, passed))   # passed: leave earlier
+        self._coast[direction] = max(0.0, min(math.radians(cfg.turn_coast_max_deg),
+                                              self._coast[direction] + step))
 
     def _settled(self, now: float) -> bool:
         cfg = self._config
@@ -178,7 +212,9 @@ class PathFollower:
         right = max(-limit, min(limit, int(right))) * cfg.right_sign
         if cfg.swap_sides:
             left, right = right, left
-        return WheelCommand(left, right, self._mode, self._index, distance, error)
+        coast = math.degrees(self._coast[1 if error > 0 else -1])
+        return WheelCommand(left, right, self._mode, self._index, distance, error,
+                            coast_deg=coast if self._config.turn_coast_deg > 0 else None)
 
     def _stop(self, *, done: bool = False, distance: float | None = None) -> WheelCommand:
         return WheelCommand(0, 0, None, self._index, distance, None, done=done)

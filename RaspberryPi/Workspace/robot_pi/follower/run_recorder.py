@@ -23,7 +23,9 @@ COLUMNS = ("t_s", "x_m", "y_m", "heading_deg", "quality", "mode", "waypoint",
            # newest STM32 rear-wheel telemetry (5 Hz, so one sample spans several ticks; a changed
            # wheel_sample is a new one): measured speed in m/s and the PWM percent the firmware applies
            "wheel_sample", "wheel_age_ms", "rl_mps", "rr_mps",
-           "pwm_fl_pct", "pwm_fr_pct", "pwm_rl_pct", "pwm_rr_pct")
+           "pwm_fl_pct", "pwm_fr_pct", "pwm_rl_pct", "pwm_rr_pct",
+           # the follower's learned TURN early-exit angle for this error's direction
+           "coast_deg")
 
 
 def _rounded(value: float | None, digits: int):
@@ -92,7 +94,8 @@ class RunRecorder:
                 else round(math.degrees(info["camera_heading_rad"]), 2),
                 *("" if info[name] is None else int(info[name])
                   for name in ("camera_age_ms", "gyro_ok", "wheel_ok")),
-                *_wheel_cells(wheels)))
+                *_wheel_cells(wheels),
+                "" if command.coast_deg is None else round(command.coast_deg, 1)))
         except OSError as exc:
             self._fail(exc)
 

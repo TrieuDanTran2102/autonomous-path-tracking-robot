@@ -51,7 +51,7 @@ class WheelSignTest(unittest.TestCase):
             self.assertLessEqual(max(abs(command.left), abs(command.right)), 20)
 
 
-PLAIN = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=0)   # no lead exit, no settle
+PLAIN = FollowerConfig(enabled=True, turn_coast_deg=0, turn_settle_s=0)   # no early exit, no settle
 
 
 class ModeTest(unittest.TestCase):
@@ -170,44 +170,41 @@ def spin(path, start_deg, rate_deg_s, steps, t0=0.1, period=0.1):
     return commands
 
 
-class TurnLeadTest(unittest.TestCase):
-    """Leaving TURN early by the spin still to come, because the car coasts after the command."""
+class CoastExitTest(unittest.TestCase):
+    """Leaving TURN early by the coast that still follows the stop command (a fixed angle)."""
 
-    def test_a_fast_spin_leaves_turn_before_the_exit_threshold(self):
-        path = follower([(-1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
-        # Target behind: error 180 -> spin counter-clockwise from heading 90 deg... use +x target.
-        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+    NO_SETTLE = FollowerConfig(enabled=True, turn_settle_s=0)
+
+    def test_a_spinning_car_leaves_turn_one_coast_before_the_bearing(self):
+        path = follower([(1.0, 0.0)], self.NO_SETTLE)
         commands = spin(path, -60.0, 100.0, 8)          # heading -60 -> +10 deg, error 60 -> -10
         errors = [math.degrees(c.heading_error_rad) for c in commands]
         first_drive = next(i for i, c in enumerate(commands) if c.mode == DRIVE)
         self.assertGreater(errors[first_drive], 10.0)    # left TURN while still > 10 deg away
-        self.assertLessEqual(errors[first_drive], 40.0)  # but never earlier than the cap
+        self.assertLessEqual(errors[first_drive], self.NO_SETTLE.turn_coast_deg)
 
     def test_a_slow_spin_still_waits_for_the_exit_threshold(self):
-        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
-        commands = spin(path, -60.0, 10.0, 60)
+        path = follower([(1.0, 0.0)], self.NO_SETTLE)
+        commands = spin(path, -60.0, 5.0, 120)          # below turn_coast_rate_deg_s
         first_drive = next(c for c in commands if c.mode == DRIVE)
         self.assertLess(abs(math.degrees(first_drive.heading_error_rad)), 10.0)
 
-    def test_no_lead_before_the_car_is_spinning(self):
-        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
-        self.assertEqual(path.step(0, 0, math.radians(-30), 0.1).mode, TURN)
-        self.assertEqual(path.step(0, 0, math.radians(-30), 0.2).mode, TURN)   # standing still
+    def test_no_early_exit_before_the_car_is_spinning(self):
+        path = follower([(1.0, 0.0)], self.NO_SETTLE)
+        self.assertEqual(path.step(0, 0, math.radians(-20), 0.1).mode, TURN)
+        self.assertEqual(path.step(0, 0, math.radians(-20), 0.2).mode, TURN)   # standing still
 
-    def test_turning_the_other_way_leads_too(self):
-        path = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_settle_s=0))
+    def test_turning_the_other_way_exits_early_too(self):
+        path = follower([(1.0, 0.0)], self.NO_SETTLE)
         commands = spin(path, 60.0, -100.0, 8)           # clockwise, error -60 -> +10
         first_drive = next(c for c in commands if c.mode == DRIVE)
         self.assertGreater(abs(math.degrees(first_drive.heading_error_rad)), 10.0)
 
-    def test_the_lead_is_capped(self):
-        config = FollowerConfig(enabled=True, turn_settle_s=0, turn_lead_s=2.0,
-                                turn_lead_max_deg=30.0)
-        path = follower([(1.0, 0.0)], config)
-        commands = spin(path, -120.0, 150.0, 10)
+    def test_the_early_exit_can_be_switched_off(self):
+        config = FollowerConfig(enabled=True, turn_settle_s=0, turn_coast_deg=0)
+        commands = spin(follower([(1.0, 0.0)], config), -60.0, 100.0, 8)
         first_drive = next(c for c in commands if c.mode == DRIVE)
-        self.assertLessEqual(abs(math.degrees(first_drive.heading_error_rad)), 30.0 + 15.0)
-        self.assertEqual(commands[0].mode, TURN)
+        self.assertLess(abs(math.degrees(first_drive.heading_error_rad)), 10.0)
 
     def test_a_single_pose_glitch_cannot_end_a_turn_far_from_the_target(self):
         path = follower([(1.0, 0.0)])
@@ -216,8 +213,93 @@ class TurnLeadTest(unittest.TestCase):
         self.assertEqual(glitch.mode, TURN)
 
 
+class CoastLearningTest(unittest.TestCase):
+    """Each turn measures how far the car coasted and corrects the exit angle of the next one."""
+
+    CONFIG = FollowerConfig(enabled=True, turn_settle_s=0.4, turn_coast_deg=25.0)
+
+    def one_turn(self, path, start_deg, coast_deg, t0=0.0):
+        """Spin counter-clockwise at 100 deg/s toward a target at 0 deg, then coast `coast_deg`
+        after the exit, then stand still until the car settles. Returns the time after it."""
+        now, heading = t0, float(start_deg)
+        while True:
+            command = path.step(0.0, 0.0, math.radians(heading), now)
+            if command.mode == SETTLE:
+                break
+            heading += 10.0
+            now += 0.1
+        exit_heading = heading
+        final = exit_heading + coast_deg
+        for i in range(1, 8):
+            now += 0.1
+            path.step(0.0, 0.0, math.radians(exit_heading + (final - exit_heading) * min(1, i / 3)), now)
+            if i >= 5 and path.step(0.0, 0.0, math.radians(final), now + 0.05).mode != SETTLE:
+                break
+        return now + 0.2
+
+    def learned(self, path, direction=1):
+        return math.degrees(path._coast[direction])
+
+    def test_a_bigger_coast_than_guessed_raises_the_exit_angle(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.one_turn(path, -90.0, 40.0)       # went 40 deg after leaving, the guess was 25
+        self.assertGreater(self.learned(path), 25.0)
+
+    def test_a_smaller_coast_lowers_it(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.one_turn(path, -90.0, 10.0)
+        self.assertLess(self.learned(path), 25.0)
+
+    def test_it_converges_to_a_steady_coast(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        t = 0.0
+        for _ in range(6):
+            t = self.one_turn(path, -90.0, 32.0, t)
+            path.step(0.0, 0.0, 0.0, t)       # keep the follower in the same waypoint
+            path._mode = TURN                 # next turn starts from TURN again
+            path._rate = 0.0
+        self.assertAlmostEqual(self.learned(path), 32.0 + 5.0, delta=6.0)
+
+    def test_the_command_reports_the_learned_angle(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.assertAlmostEqual(path.step(0, 0, math.radians(-60), 0.1).coast_deg, 25.0)
+        self.one_turn(path, -90.0, 40.0)
+        self.assertGreater(path.step(0, 0, math.radians(-60), 9.0).coast_deg, 25.0)
+        off = follower([(1.0, 0.0)], FollowerConfig(enabled=True, turn_coast_deg=0))
+        self.assertIsNone(off.step(0, 0, math.radians(-60), 0.1).coast_deg)
+
+    def test_directions_are_learned_separately(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        self.one_turn(path, -90.0, 40.0)
+        self.assertAlmostEqual(self.learned(path, -1), 25.0)
+
+    def test_the_estimate_stays_inside_its_limits(self):
+        config = FollowerConfig(enabled=True, turn_coast_deg=25.0, turn_coast_max_deg=30.0)
+        path = follower([(1.0, 0.0)], config)
+        t = 0.0
+        for _ in range(5):
+            t = self.one_turn(path, -90.0, 80.0, t)
+            path._mode = TURN
+            path._rate = 0.0
+        self.assertLessEqual(self.learned(path), 30.0 + 1e-6)
+
+    def test_learning_can_be_switched_off(self):
+        config = FollowerConfig(enabled=True, turn_coast_deg=25.0, turn_coast_gain=0.0)
+        path = follower([(1.0, 0.0)], config)
+        self.one_turn(path, -90.0, 40.0)
+        self.assertAlmostEqual(self.learned(path), 25.0)
+
+    def test_a_turn_ended_by_the_plain_threshold_teaches_nothing(self):
+        path = follower([(1.0, 0.0)], self.CONFIG)
+        commands = spin(path, -18.0, 5.0, 40)        # 5 deg/s: too slow for the early exit
+        self.assertIn(SETTLE, [c.mode for c in commands])
+        for now in (4.3, 4.4, 4.5, 4.6, 4.7, 4.8):
+            path.step(0, 0, math.radians(30), now)   # then a wild pose
+        self.assertAlmostEqual(self.learned(path), 25.0)
+
+
 class SettleTest(unittest.TestCase):
-    CONFIG = FollowerConfig(enabled=True, turn_lead_s=0)      # settle on (0.4 s), no lead
+    CONFIG = FollowerConfig(enabled=True, turn_coast_deg=0)      # settle on (0.4 s), no early exit
 
     def leave_turn(self, path):
         path.step(0, 0, math.radians(-60), 0.1)
@@ -283,7 +365,7 @@ class SettleTest(unittest.TestCase):
                 self.assertEqual(command.mode, DRIVE)
 
     def test_the_accept_window_is_set_by_the_config(self):
-        tight = FollowerConfig(enabled=True, turn_lead_s=0, turn_accept_deg=10.0)
+        tight = FollowerConfig(enabled=True, turn_coast_deg=0, turn_accept_deg=10.0)
         path = follower([(1.0, 0.0)], tight)
         self.leave_turn(path)
         for now in (0.3, 0.4, 0.5, 0.6):
@@ -291,7 +373,7 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(path.step(0, 0, math.radians(-14), 0.7).mode, TURN)
 
     def test_the_accept_window_never_exceeds_the_enter_threshold(self):
-        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_enter_deg=20.0,
+        config = FollowerConfig(enabled=True, turn_coast_deg=0, turn_enter_deg=20.0,
                                 turn_accept_deg=25.0)
         path = follower([(1.0, 0.0)], config)
         self.leave_turn(path)
@@ -300,7 +382,7 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(path.step(0, 0, math.radians(-22), 0.7).mode, TURN)
 
     def test_waiting_does_not_count_as_no_progress(self):
-        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=1.0,
+        config = FollowerConfig(enabled=True, turn_coast_deg=0, turn_settle_s=1.0,
                                 turn_settle_max_s=2.0, progress_window_s=0.5)
         path = follower([(1.0, 0.0)], config)
         self.leave_turn(path)
@@ -362,7 +444,7 @@ class OvershootModelTest(unittest.TestCase):
         return modes, peak, error
 
     def test_without_the_remedies_the_car_overshoots_far(self):
-        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=0, turn_enter_deg=180,
+        config = FollowerConfig(enabled=True, turn_coast_deg=0, turn_settle_s=0, turn_enter_deg=180,
                                 steer_max_percent=1)
         _, peak, error = self.drive(config, seconds=4.0)
         self.assertGreater(peak - 128.3, 30.0)       # past the bearing of 128 deg by 30+ deg
@@ -372,27 +454,34 @@ class OvershootModelTest(unittest.TestCase):
         config = FollowerConfig(enabled=True, turn_enter_deg=180, steer_max_percent=1)
         modes, peak, error = self.drive(config, seconds=4.0)
         self.assertIn(SETTLE, modes)
-        self.assertLess(peak - 128.3, 12.0)
-        self.assertLess(abs(error), 12.0)
+        self.assertLess(peak - 128.3, 20.0)          # the first guess of 25 deg is a bit long here
+        self.assertLess(abs(error), config.turn_accept_deg)     # and the drive takes out the rest
+
+    def test_a_coast_matching_the_car_stops_close_to_the_bearing(self):
+        config = FollowerConfig(enabled=True, turn_enter_deg=180, steer_max_percent=1,
+                                turn_coast_deg=15.0)           # this model coasts about 15 deg
+        modes, peak, error = self.drive(config, seconds=4.0)
+        self.assertLess(peak - 128.3, 8.0)
+        self.assertLess(abs(error), 8.0)
 
 
 class ConfigTest(unittest.TestCase):
     def test_the_new_settings_default_to_on(self):
         config = FollowerConfig()
-        self.assertGreater(config.turn_lead_s, 0)
+        self.assertGreater(config.turn_coast_deg, 0)
         self.assertGreater(config.turn_settle_s, 0)
 
     def test_they_come_from_the_environment(self):
-        config = load_follower_config({"PI_FOLLOWER_TURN_LEAD_S": "0",
+        config = load_follower_config({"PI_FOLLOWER_TURN_COAST_DEG": "0",
                                        "PI_FOLLOWER_TURN_SETTLE_S": "0.6",
                                        "PI_FOLLOWER_TURN_SETTLE_MAX_S": "1.5"})
-        self.assertEqual((config.turn_lead_s, config.turn_settle_s, config.turn_settle_max_s),
+        self.assertEqual((config.turn_coast_deg, config.turn_settle_s, config.turn_settle_max_s),
                          (0.0, 0.6, 1.5))
 
     def test_bad_values_are_refused(self):
-        for text in ({"turn_settle_s": -0.1}, {"turn_lead_s": 5.0},
+        for text in ({"turn_settle_s": -0.1}, {"turn_coast_gain": 1.5},
                      {"turn_settle_s": 1.5, "turn_settle_max_s": 1.0},
-                     {"settle_rate_deg_s": 0.0}, {"turn_lead_max_deg": 120.0},
+                     {"settle_rate_deg_s": 0.0}, {"turn_coast_max_deg": 120.0}, {"turn_coast_deg": 50.0},
                      {"turn_accept_deg": 5.0}, {"turn_accept_deg": 0.0}):
             with self.subTest(text), self.assertRaises(ValueError):
                 FollowerConfig(**text)
