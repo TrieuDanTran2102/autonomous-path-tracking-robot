@@ -51,6 +51,7 @@ from serial.tools import list_ports
 
 from motion_model import DEFAULT_P_GAIN, PI_PERIOD_RE, RobotState
 from motion_widget import MotionPanel
+from stop_timer import StopResult, StopTimer, summary as stop_summary
 
 # --------------------------------------------------------------------------- #
 # Constants
@@ -76,6 +77,9 @@ CONSOLE_FLUSH_MS = 100
 STALE_AFTER_S = 3.0               # no encoder line for this long -> "Waiting"
 MAX_LINE_BYTES = 65_536
 SERIAL_EMIT_INTERVAL_S = 0.02
+
+STOP_TEST_HINT = ("Stop time: run the wheels, then press Stop, Ramp stop or Brake "
+                  "to measure it (rear encoders)")
 
 MISMATCH_OK_PCT = 5.0
 MISMATCH_WARN_PCT = 10.0
@@ -1124,6 +1128,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # data state
         self._builder = SampleBuilder()
+        self._stop_timer = StopTimer(COUNTS_PER_WHEEL_REV)
+        self._stop_results: list[StopResult] = []
         self.robot = RobotState()
         self._samples: deque[EncoderSample] = deque()
         self._latest: EncoderSample | None = None
@@ -1339,6 +1345,8 @@ class MainWindow(QtWidgets.QMainWindow):
             ("Turn right", "turn right"),
             ("Rotate left", "rotate left"),
             ("Rotate right", "rotate right"),
+            ("Ramp stop", "ramp stop"),
+            ("Brake", "brake"),
         ):
             button = QtWidgets.QPushButton(label)
             button.setToolTip(f"Send: {command}")
@@ -1399,6 +1407,15 @@ class MainWindow(QtWidgets.QMainWindow):
         maneuver_row.addWidget(self.send_all_duties_button)
         maneuver_row.addWidget(self.read_duties_button)
         controls_layout.addLayout(maneuver_row)
+
+        self.stop_label = QtWidgets.QLabel(STOP_TEST_HINT)
+        self.stop_label.setObjectName("muted")
+        self.stop_label.setWordWrap(True)
+        self.stop_label.setToolTip(
+            "Rear wheels only, mean of RL and RR, measured on the STM32 clock.\n"
+            "The encoder log comes every 100 ms, so the time is a range; "
+            "compare the rolled angle.")
+        controls_layout.addWidget(self.stop_label)
         row4.addStretch(1)
         controls_layout.addLayout(row4)
 
@@ -2011,6 +2028,9 @@ class MainWindow(QtWidgets.QMainWindow):
         got_sample = False
         for line in lines:
             self._enqueue_console(line)
+            dropped = self._stop_timer.line(line)
+            if dropped is not None:
+                self._log_system(dropped)
             reboot = self.robot.ingest(line)
             if reboot:
                 self._log_system("Firmware timestamp reset; motion state UNKNOWN")
@@ -2036,6 +2056,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             if sample is None:
                 continue
+            if LOG_RE.search(line) is not None:    # one line with both rear wheels
+                self._on_stop_test(self._stop_timer.sample(
+                    sample.timestamp_ms, sample.rl_total, sample.rr_total))
             sample = sample_with_robot_state(sample, self.robot)
             self._append_sample(sample)
             self.robot.encoder(
@@ -2068,6 +2091,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.ts_label.setText(f"FW timestamp: {sample.timestamp_ms:,} ms")
             self._dirty = True
 
+    def _on_stop_test(self, outcome: StopResult | str | None) -> None:
+        if outcome is None:
+            return
+        if isinstance(outcome, str):
+            self._log_system(outcome)
+            return
+        self._stop_results.append(outcome)
+        self._log_system(f"Stop test #{len(self._stop_results)} {outcome.text()}")
+        self.stop_label.setText("Stop time   " + stop_summary(self._stop_results))
+
     def _append_sample(self, sample: EncoderSample) -> None:
         self._samples.append(sample)
         self._latest = sample
@@ -2085,6 +2118,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._dirty = False
         self._pause_t_end = None
         self._builder.reset()
+        self._stop_timer.reset()
+        self._stop_results.clear()
+        self.stop_label.setText(STOP_TEST_HINT)
         self._vis_samples = []
         self._vis_times = np.empty(0)
         self._follow_target_end = None

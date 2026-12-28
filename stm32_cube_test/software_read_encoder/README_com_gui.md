@@ -128,6 +128,12 @@ Bên cạnh có số mẫu đã nhận (**Samples**) và timestamp firmware gầ
   `0x73` (ô Kp trên `motor_web`). Khi P đang bật, dòng telemetry cập nhật PWM P thực tế theo
   từng bên và các cột
   `*_target_pct` trong CSV phản ánh ngõ ra P sau khi đã xét `limit`.
+- **Stop time** (dòng dưới hàng Maneuvers): cho bánh chạy rồi bấm **Stop**, **Ramp stop** hoặc
+  **Brake** (hay gõ `coast`), GUI tự đo hai bánh sau dừng sau bao lâu và còn lăn thêm bao nhiêu độ,
+  tính trung bình theo từng lệnh. Mốc đầu là giờ STM32 của dòng `command accepted`, nên không lẫn
+  thời gian bấm chuột. Log encoder 100 ms một lần nên thời gian là một **khoảng**; góc lăn thêm
+  chính xác hơn. Kết quả từng lần nằm trong Raw UART log (`Stop test #...`); **Clear** xóa kết quả.
+  Bánh trước không có encoder nên không đo được. Mã: `stop_timer.py`.
 - **Raw UART log**: bật hoặc tắt khung console dưới cùng; khung giữ **1000 dòng gần nhất**
   và tự cuộn xuống dữ liệu mới.
 - Màu log: **INFO** xanh dương, **WARN** vàng, **ERROR/FAULT** đỏ, lệnh gửi **TX** xanh
