@@ -261,14 +261,43 @@ class SettleTest(unittest.TestCase):
     def test_a_large_leftover_error_turns_again_and_a_small_one_drives(self):
         crooked = follower([(1.0, 0.0)], self.CONFIG)
         self.leave_turn(crooked)
-        for now in (0.3, 0.4, 0.5, 0.6):                       # the car settles 25 deg short
-            crooked.step(0, 0, math.radians(-25), now)
-        self.assertEqual(crooked.step(0, 0, math.radians(-25), 0.7).mode, TURN)
+        for now in (0.3, 0.4, 0.5, 0.6):                       # the car settles 30 deg short
+            crooked.step(0, 0, math.radians(-30), now)
+        self.assertEqual(crooked.step(0, 0, math.radians(-30), 0.7).mode, TURN)
         straight = follower([(1.0, 0.0)], self.CONFIG)
         self.leave_turn(straight)
         for now in (0.3, 0.4, 0.5, 0.6):
             straight.step(0, 0, math.radians(-3), now)
         self.assertEqual(straight.step(0, 0, math.radians(-3), 0.7).mode, DRIVE)
+
+    def test_a_moderate_leftover_error_is_driven_out_not_turned_again(self):
+        # 28/12 run 164223: the spin ended 14-27 deg off every time, and a 10 deg window made it
+        # turn back and forth for 27 s without ever driving.
+        for leftover in (-14, 21, -24):
+            with self.subTest(leftover=leftover):
+                path = follower([(1.0, 0.0)], self.CONFIG)
+                self.leave_turn(path)
+                for now in (0.3, 0.4, 0.5, 0.6):
+                    path.step(0, 0, math.radians(leftover), now)
+                command = path.step(0, 0, math.radians(leftover), 0.7)
+                self.assertEqual(command.mode, DRIVE)
+
+    def test_the_accept_window_is_set_by_the_config(self):
+        tight = FollowerConfig(enabled=True, turn_lead_s=0, turn_accept_deg=10.0)
+        path = follower([(1.0, 0.0)], tight)
+        self.leave_turn(path)
+        for now in (0.3, 0.4, 0.5, 0.6):
+            path.step(0, 0, math.radians(-14), now)
+        self.assertEqual(path.step(0, 0, math.radians(-14), 0.7).mode, TURN)
+
+    def test_the_accept_window_never_exceeds_the_enter_threshold(self):
+        config = FollowerConfig(enabled=True, turn_lead_s=0, turn_enter_deg=20.0,
+                                turn_accept_deg=25.0)
+        path = follower([(1.0, 0.0)], config)
+        self.leave_turn(path)
+        for now in (0.3, 0.4, 0.5, 0.6):
+            path.step(0, 0, math.radians(-22), now)
+        self.assertEqual(path.step(0, 0, math.radians(-22), 0.7).mode, TURN)
 
     def test_waiting_does_not_count_as_no_progress(self):
         config = FollowerConfig(enabled=True, turn_lead_s=0, turn_settle_s=1.0,
@@ -363,7 +392,8 @@ class ConfigTest(unittest.TestCase):
     def test_bad_values_are_refused(self):
         for text in ({"turn_settle_s": -0.1}, {"turn_lead_s": 5.0},
                      {"turn_settle_s": 1.5, "turn_settle_max_s": 1.0},
-                     {"settle_rate_deg_s": 0.0}, {"turn_lead_max_deg": 120.0}):
+                     {"settle_rate_deg_s": 0.0}, {"turn_lead_max_deg": 120.0},
+                     {"turn_accept_deg": 5.0}, {"turn_accept_deg": 0.0}):
             with self.subTest(text), self.assertRaises(ValueError):
                 FollowerConfig(**text)
 

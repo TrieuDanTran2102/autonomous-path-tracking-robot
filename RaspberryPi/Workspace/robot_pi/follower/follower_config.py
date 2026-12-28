@@ -48,6 +48,9 @@ class FollowerConfig:
     turn_settle_s: float = 0.4         # after TURN, command 0/0 at least this long and re-measure
     turn_settle_max_s: float = 1.0     # stop waiting for the spin to die after this long
     settle_rate_deg_s: float = 8.0     # the spin counts as stopped below this rate
+    # After SETTLE the car is driven on when the error is below this (never above turn_enter_deg);
+    # the steering takes out the rest. 28/12: a spin lands within +-27 deg, so 10 deg hunted.
+    turn_accept_deg: float = 25.0
     left_sign: int = 1                 # -1 when a positive percent turns the left side backward
     right_sign: int = 1
     swap_sides: bool = False           # 1 when the left and right commands are wired swapped
@@ -70,7 +73,7 @@ class FollowerConfig:
         require(self.drive_percent >= 1 and self.turn_percent >= 1,
                 "drive_percent and turn_percent must be at least 1")
         for name in ("steer_gain", "goal_tolerance_m", "slow_radius_m", "turn_enter_deg",
-                     "turn_exit_deg", "period_s", "mission_timeout_s", "progress_window_s",
+                     "turn_exit_deg", "turn_accept_deg", "period_s", "mission_timeout_s", "progress_window_s",
                      "min_progress_m", "min_turn_progress_deg"):
             value = getattr(self, name)
             require(math.isfinite(value) and value > 0, f"{name} must be a positive number")
@@ -85,6 +88,8 @@ class FollowerConfig:
                 "turn_lead_max_deg must be at most 90")
         require(self.turn_settle_max_s >= self.turn_settle_s,
                 "need turn_settle_max_s >= turn_settle_s")
+        require(self.turn_exit_deg <= self.turn_accept_deg,
+                "need turn_exit_deg <= turn_accept_deg")
         require(self.turn_exit_deg < self.turn_enter_deg <= 180,
                 "need turn_exit_deg < turn_enter_deg <= 180")
         require(0.02 <= self.period_s <= 0.5, "period_s must be 0.02..0.5")

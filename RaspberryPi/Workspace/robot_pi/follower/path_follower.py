@@ -102,7 +102,11 @@ class PathFollower:
             self._settle_since = now
         elif self._mode == SETTLE and self._settled(now):
             # The car stands still: aim again from a fresh pose instead of driving off crooked.
-            self._mode = TURN if magnitude > leave else DRIVE
+            # A bang-bang spin lands only within about +-30 deg of the aim (dead time, coast), so
+            # asking for +-10 deg here makes it hunt forever. Accept the wider window and let the
+            # steering in DRIVE take out what is left.
+            accept = max(leave, min(math.radians(cfg.turn_accept_deg), enter))
+            self._mode = TURN if magnitude > accept else DRIVE
         if self._mode != previous:
             self._reset_progress(now)
 

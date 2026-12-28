@@ -57,7 +57,7 @@ e   = wrap(atan2(yt - y, xt - x) - θ)         # góc lệch, trong (-180°, 180
    ```
    `ω_về_đích` là phần tốc độ xoay đang làm `|e|` giảm; khi xe đứng yên thì ngưỡng vẫn là 10°. `TURN_LEAD_S=0` tắt bước này.
 
-   **2b. Chế độ SETTLE (dừng rồi đo lại).** Hết quay thì gửi `L=R=0` ít nhất `TURN_SETTLE_S` (0,4 s) và cho tới khi `|ω| ≤ SETTLE_RATE_DEG_S` (8°/giây), tối đa `TURN_SETTLE_MAX_S` (1 s). Sau đó đo lại `e` từ pose mới: còn `|e| > TURN_EXIT_DEG` thì quay lại (TURN), ngược lại thì DRIVE. Trong SETTLE không tính "không tiến triển". `TURN_SETTLE_S=0` tắt bước này. CSV ghi `mode=SETTLE`, và cột `turns` của báo cáo chỉ đếm số lần vào TURN.
+   **2b. Chế độ SETTLE (dừng rồi đo lại).** Hết quay thì gửi `L=R=0` ít nhất `TURN_SETTLE_S` (0,4 s) và cho tới khi `|ω| ≤ SETTLE_RATE_DEG_S` (8°/giây), tối đa `TURN_SETTLE_MAX_S` (1 s). Sau đó đo lại `e` từ pose mới: còn `|e| > TURN_ACCEPT_DEG` (25°, không vượt `TURN_ENTER_DEG`) thì quay lại (TURN), ngược lại thì DRIVE và để lái (steering) bù phần lệch còn lại. Không dùng 10° ở bước này vì một lần quay bang-bang chỉ dừng được trong khoảng ±30° quanh hướng đích, ngưỡng 10° làm xe quay qua lại mãi (run 164223: 23 lần quay, 27 s, không lần nào DRIVE). Trong SETTLE không tính "không tiến triển". `TURN_SETTLE_S=0` tắt bước này. CSV ghi `mode=SETTLE`, và cột `turns` của báo cáo chỉ đếm số lần vào TURN.
 3. **TURN, quay tại chỗ:**
    ```
    k = clamp(|e| / 45°, 0.5, 1)
