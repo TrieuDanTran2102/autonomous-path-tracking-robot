@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 import logging
+from pathlib import Path
 import queue
 from secrets import token_urlsafe
 import threading
@@ -13,7 +14,14 @@ import time
 from RaspberryPi.Workspace.test.motor_sequence_test import (
     FakeSerial, HEARTBEAT_FRESH_MS, HEARTBEAT_WAIT_S, POLL_S, wait_command,
 )
-from robot_pi.uart.uart_protocol import Command, MOTOR_COMMANDS, Status, UartProtocol, encode
+from robot_pi.app.paths import DRIVE_CONFIG, DRIVE_LOG_DIR
+from robot_pi.drive.drive_config import DriveConfig, action_for, signed_targets
+from robot_pi.drive.run_log import RunLog
+from robot_pi.drive.runner import PwmCheck, send_duties
+from robot_pi.uart.uart_frame import WHEELS
+from robot_pi.uart.uart_protocol import (
+    MAX_SPEED_KP_X10000, MOTOR_COMMANDS, SPEED_KP_SCALE, Command, Status, UartProtocol, encode,
+)
 
 
 WHEEL_COMMANDS = (
@@ -29,6 +37,15 @@ HALT_COMMANDS = (Command.RAMP_STOP, Command.COAST, Command.BRAKE)
 COMMAND_GROUPS = {"wheels": WHEEL_COMMANDS, "drive": DRIVE_COMMANDS, "halt": HALT_COMMANDS}
 assert set(WHEEL_COMMANDS + DRIVE_COMMANDS + HALT_COMMANDS) == MOTOR_COMMANDS
 TARGET_WAIT_S = 5.0
+# Firmware cuts the motors when no 0x70 arrives for 500 ms while rear speed control is on
+# (rear_speed_watchdog.c), so an active speed hold repeats the confirmed target.
+TARGET_REFRESH_S = 0.2
+# One-click speed-controlled driving: the sign of (RL, RR) for each direction.
+DRIVE_DIRECTIONS = {
+    "forward": (1, 1), "reverse": (-1, -1), "rotate_left": (-1, 1), "rotate_right": (1, -1),
+}
+MIN_DRIVE_HOLD_S = 0.5
+MAX_DRIVE_HOLD_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -38,6 +55,7 @@ class BenchAction:
     hold: float | None = None
     left: int | None = None
     right: int | None = None
+    kp: int | None = None          # Kp x 10000, for kind "kp"
     generation: int = 0
 
     @property
@@ -45,7 +63,8 @@ class BenchAction:
         if self.command is not None:
             return self.command.name
         return {"set_speed": "SET_REAR_SPEED_PERCENT", "enable": "ENABLE_REAR_SPEED",
-                "disable": "DISABLE_REAR_SPEED", "stop": "STOP"}[self.kind]
+                "disable": "DISABLE_REAR_SPEED", "stop": "STOP", "drive": "DRIVE",
+                "kp": "SET_SPEED_KP"}[self.kind]
 
 
 @dataclass
@@ -77,10 +96,19 @@ class BenchFakeSerial(FakeSerial):
                 self.target = (left, right)
                 self.target_fresh = True
                 yield encode(Status.ACK_MOTOR, message.data, message.seq)
+        elif command == Command.SET_WHEEL_DUTY:
+            yield encode(Status.ACK_UART, message.data, message.seq)
+            yield encode(Status.ACK_MOTOR, message.data, message.seq)
         elif command == Command.ENABLE_REAR_SPEED:
             yield encode(Status.ACK_UART, message.data, message.seq)
             reply = (Status.ACK_MOTOR if self.target_fresh and self.target != (0, 0)
                      else Status.ERR_MOTOR_SPEED_NOT_READY)
+            yield encode(reply, message.data, message.seq)
+        elif command == Command.SET_SPEED_KP:
+            # Like the firmware: tuning only, the target and its freshness stay as they are.
+            yield encode(Status.ACK_UART, message.data, message.seq)
+            reply = (Status.ACK_MOTOR if 1 <= message.data <= MAX_SPEED_KP_X10000
+                     else Status.ERR_MOTOR_SPEED_RANGE)
             yield encode(reply, message.data, message.seq)
         elif command == Command.DISABLE_REAR_SPEED:
             self.target_fresh = False
@@ -93,8 +121,14 @@ class BenchFakeSerial(FakeSerial):
 
 
 class Bench(logging.Handler):
-    def __init__(self, uart: UartProtocol, *, real_uart: bool) -> None:
+    def __init__(self, uart: UartProtocol, *, real_uart: bool,
+                 config: DriveConfig | None = None, log_dir: Path | None = None) -> None:
         super().__init__()
+        # The simulated bench never touches the PWM or CSV files of the real robot.
+        self.config = config or DriveConfig(
+            DRIVE_CONFIG if real_uart else DRIVE_CONFIG.with_name("drive_sim.json"))
+        self.log_dir = log_dir or (DRIVE_LOG_DIR if real_uart else DRIVE_LOG_DIR / "simulated")
+        self.last_csv: str | None = None
         self.uart = uart
         self.real_uart = real_uart
         self.mode = "/dev/serial0" if real_uart else "Mô phỏng"
@@ -108,7 +142,9 @@ class Bench(logging.Handler):
         self.job: str | None = None
         self.result: dict | None = None
         self.session = SpeedSession()
+        self.kp_x10000: int | None = None  # last Kp the STM32 confirmed
         self.generation = 0
+        self.refreshed_at = 0.0
         self.stop_id: str | None = None
         self.stop_guard = threading.Lock()
         self.worker = threading.Thread(target=self.work, name="motor-bench")
@@ -135,10 +171,15 @@ class Bench(logging.Handler):
                 "result": self.result, "phase": session.phase,
                 "target": None if session.left is None else {"RL": session.left, "RR": session.right},
                 "remaining_ms": remaining_ms,
+                "kp": None if self.kp_x10000 is None else self.kp_x10000 / SPEED_KP_SCALE,
                 "command_groups": {key: [command.name for command in values]
                                    for key, values in COMMAND_GROUPS.items()},
-                "events": list(self.events),
+                "events": list(self.events), "csv": self.last_csv,
             }
+        try:
+            state["drive_pwm"], state["drive_pwm_error"] = self.config.load(), None
+        except ValueError as exc:
+            state["drive_pwm"], state["drive_pwm_error"] = None, str(exc)
         state["heartbeat_age_ms"] = self.uart.heartbeat_ack_age_ms()
         return state
 
@@ -158,10 +199,8 @@ class Bench(logging.Handler):
                 return "speed_session_inactive"
             if action.kind == "set_speed" and phase != "idle" and (self.session.deadline or 0) <= time.monotonic():
                 return "session_expired"
-            if action.kind == "stop" and phase == "idle":
-                self.stop_id = None
-            if action.kind in ("run", "set_speed") and phase == "idle":
-                self.stop_id = None
+            if phase == "idle":
+                self.stop_id = None   # a new run must send its own STOP
             self.cancelled.clear()
             self.job = action.name
             self.result = None
@@ -262,28 +301,64 @@ class Bench(logging.Handler):
 
     def _run_motor(self, action: BenchAction) -> bool:
         motor_confirmed = hold_complete = False
+        halting = action.command in HALT_COMMANDS
+        try:
+            duty = self.config.load()[action_for(action.command)]
+            run_log = RunLog(self.log_dir, "web_" + action.name.lower())
+        except (OSError, ValueError) as exc:
+            logging.error("Motor sequence not started: %s", exc)
+            return False
+        with self.guard:
+            self.last_csv = str(run_log.path)
+        logging.info("CSV %s", run_log.path)
+        check = PwmCheck(dict.fromkeys(WHEELS, 0) if halting
+                         else signed_targets(action.command, duty))
+        error = None
+
+        def confirm(command_id: str, label: str) -> None:
+            logging.info("%s command_id=%s", label, command_id)
+            run_log.reply(self._confirmed(command_id), label)
+
         try:
             self._prepare()
+            run_log.event("command", "STOP+SYNC+START", "executed")
+            if not halting:
+                send_duties(self.uart, duty, confirm)
+                run_log.targets = check.targets
             command_id = self.uart.request_bench_command(action.command)
             logging.info("Motor command=%s opcode=0x%02X command_id=%s",
                          action.command.name, action.command, command_id)
-            self._confirmed(command_id)
+            run_log.reply(self._confirmed(command_id))
             motor_confirmed = True
-            if action.command in HALT_COMMANDS:
+            if halting:
                 hold_complete = True
             else:
-                deadline = time.monotonic() + action.hold
+                started = time.monotonic()
+                deadline = started + action.hold
                 logging.info("Hold started duration_s=%.3f", action.hold)
                 while time.monotonic() < deadline:
                     self.uart.alive()
                     self._require_link()
+                    check.update(run_log.sample(self.uart, action.name),
+                                 time.monotonic() - started)
                     time.sleep(min(POLL_S, max(0, deadline - time.monotonic())))
                 hold_complete = True
                 logging.info("Hold ended")
         except (OSError, RuntimeError) as exc:
+            error = str(exc)
             logging.error("Motor sequence interrupted: %s", exc)
+        run_log.targets = dict.fromkeys(WHEELS, 0)
         stop_confirmed = self._stop_and_reset()
+        run_log.event("command", "STOP", "executed" if stop_confirmed else "failed")
         complete = motor_confirmed and hold_complete and stop_confirmed and not self.cancelled.is_set()
+        run_log.event("pwm_check", result="not_checked" if halting else check.result(), **{
+            f"applied_pwm_{wheel.lower()}_pct": value
+            for wheel, value in (check.settled or {}).items()})
+        run_log.event("summary", action.name, "complete" if complete else "incomplete", error)
+        run_log.close()
+        if not halting:
+            logging.info("PWM target=%s applied=%s check=%s",
+                         check.targets, check.settled, check.result())
         logging.info("Summary outcome=%s motor_confirmed=%s stop_confirmed=%s",
                      "complete" if complete else "incomplete", motor_confirmed, stop_confirmed)
         return complete
@@ -324,10 +399,66 @@ class Bench(logging.Handler):
             with self.guard:
                 self.session.phase = "active"
                 self.session.deadline = time.monotonic() + action.hold
+                self.refreshed_at = time.monotonic()
             logging.info("Speed hold started duration_s=%.3f", action.hold)
             return True
         except (OSError, RuntimeError) as exc:
             logging.error("Enable rear speed interrupted: %s", exc)
+            self._stop_and_reset()
+            return False
+
+    def _drive(self, action: BenchAction) -> bool:
+        """Set the target, enable speed control if needed, and (re)start the hold.
+
+        From idle this prepares STOP -> SYNC -> START first. While a hold is active it only
+        sends the new 0x70 target, so the direction changes without stopping.
+        """
+        with self.guard:
+            phase, deadline = self.session.phase, self.session.deadline
+        try:
+            if phase == "idle":
+                self._prepare()
+                deadline = None
+            else:
+                self._require_link(deadline=deadline)
+            command_id = self.uart.request_rear_speed_percent(action.left, action.right)
+            logging.info("Drive RL=%d%% RR=%d%% hold_s=%.1f command_id=%s",
+                         action.left, action.right, action.hold, command_id)
+            self._confirmed(command_id, deadline=deadline)
+            if phase != "active":
+                command_id = self.uart.request_rear_speed_control(True)
+                logging.info("Enable rear speed control command_id=%s", command_id)
+                self._confirmed(command_id)
+            with self.guard:
+                self.session = SpeedSession(phase="active", left=action.left, right=action.right,
+                                            deadline=time.monotonic() + action.hold)
+                self.refreshed_at = time.monotonic()
+            logging.info("Drive hold started duration_s=%.1f", action.hold)
+            return True
+        except (OSError, RuntimeError) as exc:
+            logging.error("Drive interrupted: %s", exc)
+            self._stop_and_reset()
+            return False
+
+    def _set_kp(self, action: BenchAction) -> bool:
+        """Send 0x73. Allowed while driving, so the effect shows at once; kept until reset."""
+        with self.guard:
+            phase, deadline = self.session.phase, self.session.deadline
+        try:
+            if phase == "idle":
+                self._prepare()
+                deadline = None
+            else:
+                self._require_link(deadline=deadline)
+            command_id = self.uart.request_speed_kp(action.kp)
+            logging.info("Set speed Kp=%.4f command_id=%s", action.kp / SPEED_KP_SCALE, command_id)
+            self._confirmed(command_id, deadline=deadline)
+            with self.guard:
+                self.kp_x10000 = action.kp
+            logging.info("Speed Kp confirmed; the STM32 keeps it until it resets")
+            return True
+        except (OSError, RuntimeError) as exc:
+            logging.error("Set Kp interrupted: %s", exc)
             self._stop_and_reset()
             return False
 
@@ -370,10 +501,29 @@ class Bench(logging.Handler):
                 self.job = None
         return True
 
+    def _refresh_target(self) -> None:
+        """Repeat the active target so the firmware's 500 ms target watchdog stays fed."""
+        with self.guard:
+            session = self.session
+            if (session.phase != "active" or self.cancelled.is_set()
+                    or time.monotonic() - self.refreshed_at < TARGET_REFRESH_S):
+                return
+            left, right, deadline = session.left, session.right, session.deadline
+            self.refreshed_at = time.monotonic()
+        try:
+            self._require_link(deadline=deadline)
+            self._confirmed(self.uart.request_rear_speed_percent(left, right), deadline=deadline)
+        except (OSError, RuntimeError) as exc:
+            if self._expired():
+                return
+            logging.error("Speed target refresh failed: %s", exc)
+            self._stop_and_reset()
+
     def work(self) -> None:
         while True:
             self.uart.alive()
-            self._expired()
+            if not self._expired():
+                self._refresh_target()
             try:
                 action = self.jobs.get(timeout=0.025)
             except queue.Empty:
@@ -394,6 +544,10 @@ class Bench(logging.Handler):
                     confirmed = self._enable_speed(action)
                 elif action.kind == "disable":
                     confirmed = self._disable_speed()
+                elif action.kind == "drive":
+                    confirmed = self._drive(action)
+                elif action.kind == "kp":
+                    confirmed = self._set_kp(action)
             except Exception:
                 logging.exception("Bench request failed")
                 self._stop_and_reset()

@@ -7,15 +7,18 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import math
 from pathlib import Path
 from secrets import randbelow
 import signal
 
 from RaspberryPi.Workspace.test.motor_bench import (
-    Bench, BenchAction, BenchFakeSerial, COMMAND_GROUPS, HALT_COMMANDS,
+    Bench, BenchAction, COMMAND_GROUPS, DRIVE_DIRECTIONS, HALT_COMMANDS,
+    MAX_DRIVE_HOLD_S, MIN_DRIVE_HOLD_S,
 )
 from RaspberryPi.Workspace.test.motor_sequence_test import MIN_HOLD_S, MAX_HOLD_S, PORT
-from robot_pi.uart.uart_protocol import UartProtocol
+from robot_pi.drive.sim_serial import SimulatedStm32Serial
+from robot_pi.uart.uart_protocol import MAX_SPEED_KP_X10000, SPEED_KP_SCALE, UartProtocol
 
 COMMANDS = {command.name: command for commands in COMMAND_GROUPS.values() for command in commands}
 MAX_BODY = 256
@@ -71,6 +74,29 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("invalid_percent")
         return value
 
+    @staticmethod
+    def drive_action(payload):
+        direction, speed, hold = payload["direction"], payload["percent"], payload["hold"]
+        if type(direction) is not str or direction not in DRIVE_DIRECTIONS:
+            raise ValueError("invalid_direction")
+        if type(speed) is not int or not 1 <= speed <= 100:
+            raise ValueError("invalid_percent")
+        if type(hold) not in (int, float) or not MIN_DRIVE_HOLD_S <= hold <= MAX_DRIVE_HOLD_S:
+            raise ValueError("invalid_hold")
+        left_sign, right_sign = DRIVE_DIRECTIONS[direction]
+        return BenchAction("drive", left=left_sign * speed, right=right_sign * speed,
+                           hold=float(hold))
+
+    @staticmethod
+    def kp_action(payload):
+        kp = payload["kp"]
+        if type(kp) not in (int, float) or not math.isfinite(kp):
+            raise ValueError("invalid_kp")
+        scaled = round(kp * SPEED_KP_SCALE)
+        if not 1 <= scaled <= MAX_SPEED_KP_X10000:
+            raise ValueError("invalid_kp")
+        return BenchAction("kp", kp=scaled)
+
     def do_GET(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
@@ -85,12 +111,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid_host():
             return self.reply(403, error="invalid_host")
-        if self.path not in ("/run", "/rear-speed", "/rear-control", "/stop"):
+        if self.path not in ("/run", "/rear-speed", "/rear-control", "/drive", "/kp", "/duty",
+                             "/stop"):
             return self.reply(404, error="not_found")
         supplied = self.headers.get("X-Bench-Token", "").encode()
         if not hmac.compare_digest(supplied, self.bench.token.encode()):
             return self.reply(403, error="invalid_session")
         try:
+            if self.path == "/duty":
+                payload = self.read_payload()
+                try:
+                    saved = self.bench.config.update(payload["movement"], payload["duty"])
+                except OSError as exc:
+                    return self.reply(500, error=f"config_not_saved: {exc}")
+                return self.reply(200, state="saved", drive_pwm=saved)
             if self.path == "/stop":
                 state = self.bench.stop()
             else:
@@ -104,6 +138,10 @@ class Handler(BaseHTTPRequestHandler):
                         "run", command=command,
                         hold=None if command in HALT_COMMANDS else self.hold_seconds(payload["hold"]),
                     )
+                elif self.path == "/drive":
+                    action = self.drive_action(payload)
+                elif self.path == "/kp":
+                    action = self.kp_action(payload)
                 elif self.path == "/rear-speed":
                     action = BenchAction("set_speed", left=self.percent(payload["left"]),
                                          right=self.percent(payload["right"]))
@@ -134,7 +172,7 @@ def main():
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             uart = (UartProtocol(PORT, initial_sequence=randbelow(255) + 1)
-                    if args.real_uart else UartProtocol("fake-uart", serial_factory=BenchFakeSerial))
+                    if args.real_uart else UartProtocol("fake-uart", serial_factory=SimulatedStm32Serial))
             with uart:
                 bench = Bench(uart, real_uart=args.real_uart)
                 server.bench, server.page = bench, page

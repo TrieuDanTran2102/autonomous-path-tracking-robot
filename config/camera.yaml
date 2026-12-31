@@ -5,8 +5,8 @@ aruco:
   marker_size_m: 0.095   # cạnh ngoài hình vuông đen (không tính viền trắng); chưa được mã nào đọc ở đường homography
   # From marker centre to robot centre; marker's top edge points forward.
   marker_to_robot_center:
-    forward_m: 0.0 # TODO: measure on the assembled robot
-    left_m: 0.0    # positive is toward the robot's left
+    forward_m: -0.05   # turning centre, fitted from 19 real turns on 2026-12-28
+    left_m: -0.03    # positive is toward the robot's left
 calibration:
   intrinsics_file: null   # chưa hiệu chuẩn nội tại; hoãn cùng stage0/stage1 (.scratch/overhead-camera-pc/decisions.md)
   pi_homography_file: camera_homography_pi.npy   # hiệu chuẩn sân của camera trên cao nối PC (bốn góc); tên "pi" là di sản, đừng đổi khi chưa di chuyển file
@@ -26,3 +26,7 @@ local_camera:
   max_frame_gap_s: 0.5   # hai khung liên tiếp cách nhau quá lâu thì coi là LOST (DirectShow sau khi rút dây ra khung đen mỗi 1 s)
   reopen_interval_s: 1.0 # chờ giữa hai lần thử mở lại; mỗi lần mở là một Phiên camera mới
   lock_exposure_gain: true
+  # Phơi sáng càng ngắn thì marker càng ít nhòe khi xe chạy, nhưng ảnh tối hơn (cần thêm đèn).
+  # DirectShow: -5 = 31 ms, -6 = 16 ms, -7 = 8 ms. null: giữ giá trị camera tự chọn lúc mở.
+  exposure: -7
+  gain: null             # tăng nếu ảnh quá tối; null: giữ giá trị camera tự chọn

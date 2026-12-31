@@ -11,3 +11,8 @@ CAMERA_USB,Overhead USB camera,USB,Raspberry Pi 4,USB,5V,proposed,Confirm camera
 TOF_I2C_SCL,STM32,TBD,ToF bus,SCL,3.3V,unassigned,Shared bus with pull-ups
 TOF_I2C_SDA,STM32,TBD,ToF bus,SDA,3.3V,unassigned,Use XSHUT to assign unique addresses
 COMMON_GND,System,GND,All modules,GND,0V,required,Common reference for all logic
+IMU_I2C_SCL,STM32F407,PB8_I2C1_SCL,MPU6050 (GY-521),SCL,3.3V,proposed,Tested on a bench STM32F407 board; not yet on the robot. The GY-521 module has pull-ups. The ToF bus rows above are still TBD and may share this bus (ToF 0x29 vs MPU 0x68)
+IMU_I2C_SDA,STM32F407,PB9_I2C1_SDA,MPU6050 (GY-521),SDA,3.3V,proposed,Same bench test; keep SCL/SDA wires short and away from motor wiring
+IMU_VCC,3.3V rail,3V3,MPU6050 (GY-521),VCC,3.3V,proposed,Power the module from 3.3 V so the I2C lines stay at logic level
+IMU_AD0,MPU6050 (GY-521),AD0,GND,GND,0V,proposed,AD0 low gives address 0x68; firmware retries only 0x68 after boot
+IMU_INT,MPU6050 (GY-521),INT,none,none,none,unassigned,Not connected; firmware polls at 50 Hz

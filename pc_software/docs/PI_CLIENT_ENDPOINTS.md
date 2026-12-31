@@ -8,6 +8,8 @@
 | `read_status` | GET | `/v1/status` | `gui.py` `_poll_motor_status`: MOTOR LINK | Có token. Chỉ đọc `motor_link`. |
 | `read_motor_telemetry` | GET | `/v1/telemetry/motors` | `gui.py` `_poll_motor_telemetry` | 204 là chưa có mẫu. |
 | `send_mission` | POST | `/v1/mission` | `gui.py` **Send mission** | Kèm `X-Mission-SHA256`. |
+| `list_mission_runs` | GET | `/v1/mission/runs` | `mission_reports.sync_mission_reports`: lệnh `python -m autonomous_robot_pc.mission_reports` và bộ đồng bộ nền của `gui.py` | Danh sách lượt chạy đã có báo cáo trên Pi, mới nhất trước. |
+| `read_mission_run`, `download_mission_file` | GET | `/v1/mission/runs/<run_id>` | `mission_reports.sync_mission_reports`, cho từng lượt chưa lưu | Không query: danh sách file kèm kích thước và SHA-256. Có `?file=<tên>`: tải một file (CSV, waypoint, SVG, JSON). File được kiểm kích thước và SHA-256 rồi mới đổi tên thư mục vào `mission_reports/<run_id>/`. |
 | `send_command` | POST | `/v1/commands` | `gui.py` các nút ARM, START, STOP | Với Pi thật chỉ STOP được nhận. |
 | `_wait_for_stop` | GET | `/v1/commands/<command_id>` | `send_command`, chỉ sau khi STOP được nhận | Hỏi lại kết quả STOP trong giới hạn thời gian ngắn. |
 | `post_pose_raw` | POST | `/v1/pose` | `PoseSender` (qua `post_pose`), mỗi mẫu một request; `pose_simulator` gọi thẳng để tiêm lỗi | Hợp đồng tạm. `post_pose` đổi mẫu thành JSON rồi gọi hàm này. |

@@ -41,6 +41,11 @@ robot_result_t robot_turn_right(void);
 robot_result_t robot_rotate_left(void);
 robot_result_t robot_rotate_right(void);
 
+/* Temporary duty for one wheel (motor_id_t order, 0..100 %), set by the Pi.
+ * It replaces the console duty until STOP, a console motion/duty command or an
+ * onboard route, so a Pi run never changes the duties saved for the console. */
+robot_result_t robot_set_wheel_duty_percent(uint8_t wheel, uint8_t percent);
+
 /* Stop modes. */
 robot_result_t robot_stop(void);
 robot_result_t robot_ramp_stop(void);
@@ -72,6 +77,8 @@ typedef struct
  * -500..500 RPM and are validated before either side is changed. */
 robot_result_t robot_set_rear_speed_targets(float left_rpm, float right_rpm);
 robot_result_t robot_enable_rear_speed_control(void);
+/* Same Kp on both sides, 0 < kp <= SPEED_CONTROLLER_MAX_KP; works while running. */
+robot_result_t robot_set_rear_speed_kp(float kp);
 robot_result_t robot_disable_rear_speed_control(void);
 robot_result_t robot_get_rear_speed_status(robot_rear_speed_status_t *status);
 

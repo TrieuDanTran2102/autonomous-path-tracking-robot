@@ -455,6 +455,10 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
     __HAL_LINKDMA(huart,hdmatx,hdma_usart1_tx);
 
     /* USER CODE BEGIN USART1_MspInit 1 */
+    /* Hold RX (PA10) at the idle level when its cable is unplugged. */
+    GPIO_InitStruct.Pin = GPIO_PIN_10;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
     /* USER CODE END USART1_MspInit 1 */
   }

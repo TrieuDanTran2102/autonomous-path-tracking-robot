@@ -8,7 +8,7 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/TrieuDanTran2102/autonomous-path-tracking-robot",
-      "revision": "52788c5a40a8831b218697b98f2ac25f69e9c462"
+      "revision": "e6cf553bd42b9366ea56a0424459c90507c5b438"
     }
   },
   "layout": {
@@ -36,8 +36,8 @@
       "sources": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 156,
-          "end_line": 277
+          "line": 307,
+          "end_line": 428
         }
       ]
     },
@@ -177,8 +177,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1039,
-          "end_line": 1072
+          "line": 1177,
+          "end_line": 1210
         }
       ]
     },
@@ -189,8 +189,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1046,
-          "end_line": 1055
+          "line": 1184,
+          "end_line": 1193
         },
         {
           "path": "pc_software/src/autonomous_robot_pc/camera/pose_processor.py",
@@ -206,8 +206,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1239,
-          "end_line": 1275
+          "line": 1377,
+          "end_line": 1413
         }
       ]
     },
@@ -218,8 +218,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1054,
-          "end_line": 1055
+          "line": 1192,
+          "end_line": 1193
         },
         {
           "path": "pc_software/src/autonomous_robot_pc/communication/pose_uplink.py",
@@ -236,8 +236,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 700,
-          "end_line": 713
+          "line": 837,
+          "end_line": 850
         }
       ]
     },
@@ -261,8 +261,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 227,
-          "end_line": 247
+          "line": 378,
+          "end_line": 398
         }
       ]
     },
@@ -285,13 +285,13 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1583,
-          "end_line": 1583
+          "line": 1721,
+          "end_line": 1721
         },
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1607,
-          "end_line": 1607
+          "line": 1745,
+          "end_line": 1745
         }
       ]
     },
@@ -302,8 +302,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1078,
-          "end_line": 1090
+          "line": 1216,
+          "end_line": 1228
         }
       ]
     },
@@ -314,8 +314,8 @@
       "citations": [
         {
           "path": "pc_software/src/autonomous_robot_pc/gui.py",
-          "line": 1383,
-          "end_line": 1395
+          "line": 1521,
+          "end_line": 1533
         }
       ]
     }

@@ -34,9 +34,16 @@ class UartLink:
             return time.monotonic() - self.last_alive < self.alive_timeout()
 
     def heartbeat_due(self, now: float) -> bool:
+        """Due after one quiet period, or two periods when liveness commands keep flowing.
+
+        Only heartbeats renew the ACK age behind `motor_link`, so steady 0x70 commands
+        may delay them but never replace them.
+        """
         with self.lock:
+            period = self.heartbeat_period()
             return (now - self.last_alive < self.alive_timeout() and
-                    now - max(self.last_tx, self.last_heartbeat) >= self.heartbeat_period())
+                    (now - max(self.last_tx, self.last_heartbeat) >= period or
+                     now - self.last_heartbeat >= 2 * period))
 
     def heartbeat_queued(self, now: float) -> None:
         with self.lock:

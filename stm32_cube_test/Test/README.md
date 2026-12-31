@@ -24,6 +24,28 @@ gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/motor_contro
 
 Đây là kiểm tra logic, chưa thay cho thử trên xe thật. Khi thử phần cứng, ghi lại PWM, dòng, nhiệt driver, thời gian tăng/giảm và hành vi coast/brake cho từng bánh.
 
+## Gyro MPU6050 (gz)
+
+`Test/mpu6050_test.c` kiểm tra driver thật `App/Src/mpu6050.c` với I2C và đồng hồ giả: cấu hình thanh ghi, hiệu chuẩn bias 100 mẫu, đổi sang mrad/s, tích phân yaw, nhịp 50 Hz, khởi động lại hiệu chuẩn khi xe chuyển động hoặc motor bật, mất/cắm muộn cảm biến và luồng `imu on` 5 Hz. Lệnh `imu`/`imu on`/`imu off` của console được kiểm tra trong `motor_console_open_loop_test.c`.
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/mpu6050.c Test/mpu6050_test.c -lm -o mpu6050_test.exe
+.\mpu6050_test.exe
+```
+
+Hai test host cho phần gửi IMU lên Pi (status `0x42` gz, `0x43` trạng thái):
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -I Test/mocks -I App/Inc App/Src/imu_telemetry.c Test/imu_telemetry_test.c -o imu_telemetry_test.exe
+.\imu_telemetry_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -I Test/uart_mocks -I App/Inc Test/imu_wire_test.c -o imu_wire_test.exe
+.\imu_wire_test.exe
+```
+
+`imu_telemetry_test` kiểm tra khi nào gửi trạng thái (đổi trạng thái và mỗi 1 giây), chỉ gửi gz khi sẵn sàng, mỗi mẫu một khung, seq 1..255 bỏ qua 0. `imu_wire_test` đưa `status.c` thật qua `taskWireStatus` với RTOS giả: thứ tự ACK, cặp bánh, trạng thái IMU, gz; mẫu mới thay mẫu chưa gửi; seq 0 bị từ chối.
+
+Test này không thay cho thử trên xe thật: dấu của gz, góc xoay 360° và độ ồn khi đứng yên phải đo trên phần cứng.
+
 ## Cấu trúc điều khiển tốc độ trái/phải
 
 `speed_controller_pair_t` giữ hai trạng thái riêng. Mỗi phía liên kết encoder bánh sau

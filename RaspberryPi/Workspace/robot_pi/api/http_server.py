@@ -5,6 +5,7 @@ import os
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from robot_pi.mission.mission_store import MAX_MISSION_BODY, InvalidMission
 from robot_pi.pose.pose_intake import PoseRejected
@@ -17,6 +18,12 @@ COMMANDS = frozenset(("ARM", "START", "STOP"))
 COMMAND_RESULT_PREFIX = "/v1/commands/"
 POSE_ROUTE = "/v1/pose"
 POSE_END_ROUTE = "/v1/pose/end"
+MISSION_STATUS_ROUTE = "/v1/mission/status"
+MISSION_RUNS_ROUTE = "/v1/mission/runs"
+MISSION_RUNS_PREFIX = "/v1/mission/runs/"
+DRIVE_ROUTE = "/v1/drive"
+LOOPBACK = frozenset(("127.0.0.1", "::1"))
+POSE_ESTIMATE_ROUTE = "/v1/pose/estimate"
 
 
 class _NonFiniteConstant(ValueError):
@@ -39,6 +46,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if no_store:
             self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -83,6 +98,25 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.pose_intake is None:
                 return self._send(503, {"error": "pose_unavailable"})
             self._send(200, self.server.pose_intake.snapshot(), no_store=True)
+        elif self.path == MISSION_STATUS_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            if self.server.mission_status is None:
+                return self._send(503, {"error": "mission_runner_unavailable"})
+            self._send(200, self.server.mission_status(), no_store=True)
+        elif self.path.split("?", 1)[0] == MISSION_RUNS_ROUTE or self.path.startswith(MISSION_RUNS_PREFIX):
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            self._mission_runs()
+        elif self.path == POSE_ESTIMATE_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            estimate = self.server.read_pose_estimate()
+            if estimate is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send(200, estimate, no_store=True)
         elif self.path == "/v1/telemetry/motors":
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -92,6 +126,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             else:
                 self._send(200, sample)
+        elif self.path == DRIVE_ROUTE:
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            if (drive := self._local_drive()) is not None:
+                self._send(200, drive.status(), no_store=True)
+        elif self.path == "/v1/telemetry/imu":
+            if not self._auth_ok():
+                return self._send(401, {"error": "unauthorized"})
+            sample = self.server.read_imu_telemetry()
+            if sample is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self._send(200, sample, no_store=True)
         elif self.path.startswith(COMMAND_RESULT_PREFIX):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
@@ -105,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path not in ("/v1/echo", "/v1/mission", "/v1/commands",
-                             POSE_ROUTE, POSE_END_ROUTE):
+                             POSE_ROUTE, POSE_END_ROUTE, DRIVE_ROUTE):
             return self._send(404, {"error": "not_found"})
         if not self._auth_ok():
             return self._send(401, {"error": "unauthorized"})
@@ -133,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mission(raw)
         if self.path == "/v1/commands":
             return self._command(raw)
+        if self.path == DRIVE_ROUTE:
+            return self._drive(raw)
         if self.path in (POSE_ROUTE, POSE_END_ROUTE):
             return self._pose(raw, ending=self.path == POSE_END_ROUTE)
         try:
@@ -141,6 +191,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad_request", "detail": "body phải là JSON có trường text"})
         print(f"[echo] {text!r}")
         self._send(200, {"echo": text, "len": len(text)})
+
+    def _mission_runs(self):
+        """Reports of finished runs: the list, one run's file list, or one file (`?file=`)."""
+        archive = self.server.mission_runs
+        if archive is None:
+            return self._send(503, {"error": "mission_runs_unavailable"})
+        url = urlsplit(self.path)
+        parts = url.path[len(MISSION_RUNS_ROUTE):].split("/")      # "" or "/<run_id>"
+        if parts == [""]:
+            return self._send(200, {"runs": archive.list_runs()}, no_store=True)
+        if len(parts) != 2:
+            return self._send(404, {"error": "not_found"})
+        names = parse_qs(url.query, keep_blank_values=True).get("file")
+        if names is None:
+            manifest = archive.manifest(parts[1])
+            if manifest is None:
+                return self._send(404, {"error": "run_not_found"})
+            return self._send(200, manifest, no_store=True)
+        found = archive.read(parts[1], names[0]) if len(names) == 1 else None
+        if found is None:
+            return self._send(404, {"error": "run_file_not_found"})
+        self._send_bytes(*found)
 
     def _pose(self, raw, *, ending=False):
         intake = self.server.pose_intake
@@ -163,6 +235,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(exc.status, {"error": exc.code})
         self._send(200, {"accepted": True, **({"duplicate": True} if result["duplicate"] else {})})
 
+    def _local_drive(self):
+        """Direct motion is for scripts on the Pi itself, never for the network."""
+        if self.client_address[0] not in LOOPBACK:
+            self._send(403, {"error": "local_only"})
+        elif self.server.drive is None:
+            self._send(503, {"error": "uart_unavailable"})
+        else:
+            return self.server.drive
+        return None
+
+    def _drive(self, raw):
+        if (drive := self._local_drive()) is None:
+            return
+        try:
+            payload = json.loads(raw, parse_constant=_reject_constant)
+            action = payload["action"]
+            if not isinstance(action, str):
+                raise ValueError("invalid_action")
+            run_id = drive.stop() if action == "stop" else drive.start(action, payload["duration_s"])
+        except (KeyError, TypeError, RecursionError):
+            return self._send(400, {"error": "invalid_body"})
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc) or "invalid_json"})
+        except OSError as exc:
+            return self._send(500, {"error": f"drive_log_failed: {exc}"})
+        except RuntimeError as exc:
+            return self._send(503 if str(exc) == "uart_unavailable" else 409, {"error": str(exc)})
+        self._send(202, {"accepted": True, "run_id": run_id})
+
     def _mission(self, raw):
         if self.server.mission_store is None:
             return self._send(503, {"error": "mission_store_unavailable"})
@@ -172,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": str(exc)})
         except OSError:
             return self._send(500, {"error": "mission_storage_failed"})
+        if self.server.on_mission_accepted is not None:
+            self.server.on_mission_accepted(json.loads(raw), digest)   # already validated
         self._send(200, {"accepted": True, "sha256": digest})
 
     def _command(self, raw):
@@ -192,8 +295,8 @@ class Handler(BaseHTTPRequestHandler):
                 payload["simulated"] = True
             if result == "mission_start_unavailable":
                 payload["detail"] = (
-                    "Mission selection, live pose, map requirements, mission execution "
-                    "and STM32 setpoints are not verified."
+                    "The path follower is off. Set PI_FOLLOWER_ENABLED=1 on the Pi "
+                    "after the wheels-off-the-ground checks."
                 )
             return self._send(code, payload)
         payload = {"accepted": True}
@@ -212,14 +315,21 @@ def heartbeat_online(age_ms):
 class PiHttpServer(ThreadingHTTPServer):
     def __init__(self, address, token, heartbeat_ack_age_ms=lambda: None, *,
                  mission_store=None, command_backend=None, read_motor_telemetry=lambda: None,
-                 read_command_result=None, simulated=False,
-                 pose_intake=None):
+                 read_imu_telemetry=lambda: None, read_command_result=None, simulated=False,
+                 pose_intake=None, read_pose_estimate=lambda: None,
+                 mission_status=None, on_mission_accepted=None, drive=None, mission_runs=None):
         self.token = token
+        self.mission_status = mission_status
+        self.mission_runs = mission_runs
+        self.on_mission_accepted = on_mission_accepted
         self.pose_intake = pose_intake
+        self.drive = drive
+        self.read_pose_estimate = read_pose_estimate
         self.heartbeat_ack_age_ms = heartbeat_ack_age_ms
         self.mission_store = mission_store
         self.command_backend = command_backend
         self.read_motor_telemetry = read_motor_telemetry
+        self.read_imu_telemetry = read_imu_telemetry
         self.read_command_result = read_command_result
         self.simulated = simulated
         super().__init__(address, Handler)

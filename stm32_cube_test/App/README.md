@@ -7,9 +7,11 @@ Phần code trong `App/` dùng cấu hình thực tế của `stm32_cube_test.io
 | Vị trí | Driver | IN1 (TIM1) | IN2 (TIM3) | Encoder |
 |---|---|---|---|---|
 | Trước trái TT thường | DRV8833 trái, A | PE9/CH1 | PA6/CH1 | Không có |
-| Sau trái IC20773 | DRV8833 trái, B | PE11/CH2 | PA7/CH2 | PA0/PA1, TIM2 |
+| Sau trái IC20773 | DRV8833 trái, B | PE11/CH2 | PA7/CH2 | PD12/PD13, TIM4 (thực tế, xem ghi chú dưới bảng) |
 | Trước phải TT thường | DRV8833 phải, A | PE13/CH3 | PB0/CH3 | Không có |
-| Sau phải IC20773 | DRV8833 phải, B | PE14/CH4 | PB1/CH4 | PD12/PD13, TIM4 |
+| Sau phải IC20773 | DRV8833 phải, B | PE14/CH4 | PB1/CH4 | PA0/PA1, TIM2 (thực tế, xem ghi chú dưới bảng) |
+
+Ghi chú (đo trên xe 2026-12-28): dây encoder hai bánh sau đang cắm chéo so với thiết kế ban đầu (encoder bánh trái ở PD12/PD13, bánh phải ở PA0/PA1). Firmware bù bằng cách đổi timer trong `encoder.c`, nên `REAR_LEFT` đọc TIM4 và `REAR_RIGHT` đọc TIM2. Nếu sau này cắm lại dây theo thiết kế, phải bỏ phần đổi này và đảo lại hai cờ `encoder_set_inverted` trong `app_main.c`.
 
 Nối **PD5 tới `nSLEEP` của cả hai module** và thêm điện trở kéo xuống GND để driver giữ trạng thái tắt trong lúc STM32 khởi động. Nối GND chung. Cấp nguồn motor phù hợp vào VM riêng, không lấy từ chân STM32. Nếu module đã kéo `nSLEEP` lên sẵn, xác nhận sơ đồ module trước khi nối PD5.
 
@@ -86,6 +88,18 @@ UART giữ song song raw và EMA; `total` và `period` không bị lọc. Các t
 
 UART console để thử motor đã hoạt động; PID tốc độ, giao thức UART đóng khung và cảm biến vật cản chưa được nối vào lớp này. Không dùng bản build này để chạy tự hành ngoài thử nghiệm có giám sát.
 
+## Gyro MPU6050 (gz)
+
+MPU6050 (module GY-521) nối I2C1: PB8 = SCL, PB9 = SDA, VCC 3,3 V, GND chung, AD0 nối GND (địa chỉ 0x68), chân INT để trống. Đặt module nằm phẳng, trục Z hướng lên: gz dương khi xe quay trái. Chiều lắp hiện tại: trục module trùng trục xe (+X tiến, +Y trái), nên `ax/ay` nếu dùng sau này không cần đảo dấu; hướng X/Y không ảnh hưởng gz. Nếu lắp khác, đổi `MPU6050_GZ_SIGN` trong `mpu6050.h`, không sửa logic. Quyết định kiến trúc: [ADR 0005](../../docs/adr/0005-imu-on-stm32-gz-over-uart3-ekf-on-pi.md).
+
+`mpu6050_update()` chạy trong `app_step()` và đọc gz ở 50 Hz (±500 dps, DLPF 21 Hz, đơn vị mrad/s). **Sau mỗi lần cấp nguồn hoặc reset, để xe đứng yên và motor tắt khoảng 2 giây**: firmware lấy trung bình 100 mẫu làm **Bias gyro**. Quay xe, hoặc bật motor trong lúc đó, làm việc đo bắt đầu lại. Chưa đo xong thì chưa có gz (trạng thái 1); đo xong là trạng thái 2 và bật motor sau đó không làm mất dữ liệu.
+
+MPU6050 vắng mặt chỉ cảnh báo một lần, đặt `SYSTEM_ERROR_IMU_INIT` và thử lại 0x68 mỗi 2 giây; xe vẫn chạy.
+
+Lệnh USART1: `imu` in một dòng `imu: state=… gz_mrad_s=… bias_mdps=… yaw_x10=…` (khi chưa thấy MPU, dòng có `hal`, `i2c_err`, `who_am_i` để chẩn đoán dây); `imu on` in dòng đó 5 lần mỗi giây, `imu off` tắt. Log encoder 10 Hz có thể che các dòng này, dùng `enc off` để tắt (`enc on` để bật lại; mặc định bật vì `software_read_encoder` đọc dòng đó).
+
+Gửi lên Pi qua USART3: status `0x42` (gz, `int16` mrad/s, `seq` riêng 1..255, 0 để dành, chỉ gửi khi sẵn sàng) và `0x43` (trạng thái 0/1/2, gửi khi đổi và mỗi 1 giây). `imu_telemetry_step()` chạy ngay sau `mpu6050_update()`; `status.c` chỉ giữ một mẫu gz và một trạng thái chưa gửi, mẫu mới thay mẫu cũ.
+
 ## Bộ điều khiển P và chu kỳ cố định
 
 Khung điều khiển tốc độ độc lập trái/phải dùng chu kỳ cố định **10 ms** mặc định. Chu kỳ này
@@ -116,8 +130,11 @@ p on                               # bật P; bắt đầu PWM từ 0 qua ramp
 p off                              # tắt P và stop driver ngay
 ```
 
-`Kp` khởi tạo là `0.0080` PWM/RPM nhưng chỉ là giá trị thử an toàn, không phải giá trị đã hiệu
-chuẩn. Ví dụ `p target 100 100`, `p gain 0.008 0.008`, `p on`. Lệnh chạy vòng hở (`forward`,
+`Kp` khởi tạo là `0.0200` PWM/RPM (`SPEED_CONTROLLER_DEFAULT_KP`). Giá trị cũ `0.0080` không
+đủ lực cho xe 4 bánh xoay tại chỗ trên sàn (thử ngày 27/12); 0.02 vẫn chưa phải giá trị đã hiệu
+chuẩn. Ví dụ `p target 100 100`, `p gain 0.02 0.02`, `p on`. Pi đổi Kp qua lệnh UART `0x73`
+(`data` = Kp × 10000, 1..500, áp cho cả hai bên, giữ tới khi reset; xem
+`RaspberryPi/Workspace/docs/MOTOR_SEQUENCE.md`). Lệnh chạy vòng hở (`forward`,
 `start`, rẽ, `stop`, `coast`, `brake`, `ramp stop`) tự tắt P để không có hai nguồn cùng điều
 khiển PWM.
 
@@ -185,6 +202,18 @@ Queue debug giữ 16 mục và bỏ sự kiện mới khi đầy. Quan sát `deb
 tăng nhưng `heartbeat_ack_sent` không tăng, kiểm tra lỗi khởi tạo queue/task,
 `drops` và `last_tx_status` của đường phát. Console và status dùng post
 không chờ. Tải debug không chiếm chỗ trong queue UART3.
+
+### Duty từng bánh và PWM đang xuất
+
+`CMD_SET_WHEEL_DUTY=0x74` đặt duty tạm cho một bánh: byte thấp là phần trăm
+0–100, byte cao là bánh (1=FL, 2=FR, 3=RL, 4=RR). `ACK_MOTOR` trả lại đúng data;
+giá trị sai nhận `ERR_MOTOR_SPEED_RANGE`. Lệnh này không làm bánh quay. Duty của Pi
+thay duty console cho tới khi có STOP, lệnh chạy hoặc `duty` từ USART1, hay route
+cục bộ; các giá trị `duty` của console không bị đổi. Ramp, `limit` và watchdog vẫn áp dụng.
+
+Mỗi 200 ms firmware gửi bốn frame telemetry cùng `seq`: `0x44` (FL byte thấp, RL
+byte cao), `0x45` (FR, RR) là PWM có dấu sau ramp và `limit`, rồi `0x40`/`0x41` là
+tốc độ RL/RR, mm/s. PWM là giá trị ghi ra timer, không phải số đo tốc độ.
 
 ## 6. Sequence và STOP
 

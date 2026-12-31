@@ -34,6 +34,11 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18765:127.0.0.1:8765 pi@IP_CUA_P
 Khi đó mở `http://127.0.0.1:18765` trên PC. Dừng web bằng Ctrl+C trong
 Terminal 1; dừng đường hầm bằng Ctrl+C trong Terminal 2.
 
+Mục **PWM từng bánh** lưu duty FL/FR/RL/RR (0.00–1.00) cho từng kiểu chạy. Bấm
+**Set** chỉ lưu cấu hình; giá trị áp dụng từ lượt chạy kế tiếp. Web dùng UART giả
+lưu ở `drive_sim.json`, web `--real-uart` dùng chung `drive.json` với
+[drive.py](DRIVE.md). Mỗi lượt chạy motor cố định ghi một CSV.
+
 ## CLI bàn thử với UART giả
 
 **Terminal trên Pi** — mỗi lệnh sau là một lượt
@@ -126,6 +131,13 @@ Trong `taskMotor`, firmware đổi từng phần trăm sang RPM theo
 `robot_set_rear_speed_targets()`. `0x71` bật bộ điều tốc qua
 `request_rear_speed_control(True)`; `0x72` tắt qua `False`.
 
+`0x73 SET_SPEED_KP` đặt Kp của bộ P cho **cả hai bên**: `data` = Kp × 10000, từ 1 đến 500
+(0,0001..0,0500), ví dụ `200` = 0,02. Pi dùng `pack_speed_kp()` và
+`UartProtocol.request_speed_kp()`; cũng phải sau STOP → SYNC → START. Lệnh gửi được cả lúc
+đang chạy: nó không đụng tới mục tiêu tốc độ, cũng không nạp hay tắt watchdog 500 ms của `0x70`.
+Ngoài khoảng trả `ERR_MOTOR_SPEED_RANGE`. Kp giữ tới khi STM32 reset, sau đó về mặc định
+`SPEED_CONTROLLER_DEFAULT_KP` (0,02). Trên `motor_web` là ô **Kp** và nút **Gửi Kp**.
+
 Phiên UART thật phải hoàn tất STOP → SYNC → CMD_START và xác nhận từng bước
 trước khi đặt mục tiêu rồi bật điều tốc. Sau STOP hoặc tắt điều tốc, phải đặt
 mục tiêu mới trước lần bật tiếp theo. `ACK_UART` chỉ xác nhận frame hợp lệ;
@@ -135,6 +147,12 @@ chỉ `ACK_MOTOR` đúng sequence và đúng data mới xác nhận API firmware
 Payload của `0x70` dùng cả hai byte nên không có nonce độc lập; Pi ghép ACK
 bằng sequence và payload,
 không được coi ACK đến muộn sau khi sequence quay vòng là bằng chứng tuyệt đối.
+Khi điều tốc đang bật qua `0x71`, firmware cắt motor nếu quá 500 ms
+(`REAR_SPEED_TARGET_TIMEOUT_MS`, [rear_speed_watchdog.c](../../../stm32_cube_test/App/Src/rear_speed_watchdog.c))
+không có `0x70` nào được thực thi; Pi phải STOP → SYNC → START lại mới chạy tiếp.
+Heartbeat vẫn đến khi bộ bám đường trên Pi bị treo, nên watchdog liên kết 400 ms không thay được
+watchdog này. `motor_bench` gửi lại mục tiêu mỗi 0,2 s trong lúc giữ tốc độ; Bộ bám đường gửi mỗi 0,1 s.
+Bộ STM32 giả lập `simulate_stm32.py` chưa mô phỏng watchdog này.
 Chức năng này chưa được thử trên robot thật và chưa được mở trên dashboard.
 Các lệnh CLI và web ở trên hiện chỉ chạy lệnh motor cố định; chưa có ô hoặc
 lệnh dòng lệnh để đặt phần trăm tốc độ qua opcode `0x70`.

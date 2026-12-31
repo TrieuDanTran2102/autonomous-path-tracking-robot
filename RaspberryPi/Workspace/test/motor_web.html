@@ -10,27 +10,60 @@
   .controls { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .65rem; }
   label { display: grid; gap: .3rem; }
-  input, button { font: inherit; border-radius: .35rem; padding: .55rem .7rem; }
+  input, button, select { font: inherit; border-radius: .35rem; padding: .55rem .7rem; }
   input { width: 8rem; box-sizing: border-box; }
   button { background: #275b86; color: white; border: 1px solid #6da4ce; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  #stop { background: #931d32; border-color: #e5788b; }
+  #stop, #drive-stop { background: #931d32; border-color: #e5788b; }
+  .drive-pad { display: grid; grid-template-columns: repeat(3, 9rem); gap: .6rem; margin: 1rem 0; }
+  .drive-pad button { padding: .9rem .7rem; font-weight: 600; }
   .note { color: #b7c5d2; }
+  #duty-saved { overflow-wrap: anywhere; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8rem; max-height: 24rem;
     overflow: auto; background: #1b2834; padding: 1rem; border-radius: .4rem; }
 </style>
 <h1>STM32 Motor Bench</h1>
 <p id="link" aria-live="polite">Đang kết nối…</p>
 <div class="controls">
-  <label>Thời gian giữ lệnh (giây)
-    <input id="hold" type="number" value="1" min="1" max="5" step="0.01" required>
-  </label>
   <button id="stop" type="button">STOP ưu tiên</button>
 </div>
-<p class="note">Lệnh chạy dùng thời gian đã nhập tại lúc bấm. Mỗi lượt chuẩn bị STOP → SYNC → START, rồi tự STOP khi hết hạn.</p>
+<h2>Lái bằng điều tốc</h2>
+<div class="controls">
+  <label>Tốc độ (%) <input id="drive-percent" type="number" value="30" min="1" max="100" step="1" required></label>
+  <label>Thời gian chạy (giây) <input id="drive-hold" type="number" value="3" min="0.5" max="30" step="0.5" required></label>
+  <label>Kp <input id="kp" type="number" value="0.02" min="0.0001" max="0.05" step="0.0001" required></label>
+  <button id="send-kp" type="button">Gửi Kp</button>
+</div>
+<p id="kp-state" class="note" aria-live="polite"></p>
+<div class="drive-pad">
+  <span></span><button class="drive" data-direction="forward" type="button">▲ Tiến</button><span></span>
+  <button class="drive" data-direction="rotate_left" type="button">⟲ Xoay trái</button>
+  <button id="drive-stop" type="button">■ Dừng</button>
+  <button class="drive" data-direction="rotate_right" type="button">⟳ Xoay phải</button>
+  <span></span><button class="drive" data-direction="reverse" type="button">▼ Lùi</button><span></span>
+</div>
+<p class="note">Bấm một hướng là chạy ngay (STOP → SYNC → START, đặt tốc độ, bật điều tốc). Đang chạy mà bấm hướng khác thì đổi hướng luôn và đếm lại thời gian chạy. Hết thời gian hoặc bấm Dừng sẽ gửi STOP. 100 % = 500 RPM.</p>
+<p class="note">Kp: PWM = Kp × (RPM đặt − RPM đo). Lớn hơn thì bánh khỏe hơn (dễ xoay tại chỗ), quá lớn thì bánh rung giật. Gửi được cả lúc đang chạy. Firmware mặc định 0,02; STM32 reset thì Kp quay về mặc định.</p>
+<h2>PWM từng bánh (Wheel duty)</h2>
+<div class="controls">
+  <label>Kiểu chạy
+    <select id="movement">
+      <option value="forward">Tiến</option>
+      <option value="reverse">Lùi</option>
+      <option value="rotate-left">Xoay trái</option>
+      <option value="rotate-right">Xoay phải</option>
+    </select>
+  </label>
+  <span id="duty-wheels" class="controls"></span>
+  <button id="set-all-duty" type="button">Set all duties</button>
+  <button id="read-duty" type="button">Read duties</button>
+</div>
+<p id="duty-saved" aria-live="polite"></p>
+<p class="note">Nhập 0.00–1.00 rồi bấm Set. Giá trị được lưu trên Pi và áp dụng từ lượt chạy vòng hở kế tiếp, dùng chung với drive.py. "Lái bằng điều tốc" không dùng các giá trị này. Rẽ trái/phải và chạy từng bánh dùng bộ PWM của Tiến.</p>
 <h2>Bánh và nhóm bánh</h2>
 <div id="wheels" class="grid"></div>
-<h2>Di chuyển</h2>
+<p class="note">Các nút bên dưới (vòng hở, Bật điều tốc) dùng cùng "Thời gian chạy" nhưng firmware bench chỉ cho 1–5 giây: giá trị ngoài khoảng đó được kẹp về 1 hoặc 5.</p>
+<h2>Di chuyển vòng hở (duty cố định, không điều tốc)</h2>
 <div id="drive" class="grid"></div>
 <h2>Kiểu dừng</h2>
 <div id="halt" class="grid"></div>
@@ -59,14 +92,17 @@
     ROTATE_RIGHT: "Xoay phải", RAMP_STOP: "Dừng giảm tốc", COAST: "Thả trôi",
     BRAKE: "Phanh"
   };
+  const wheels = ["FL", "FR", "RL", "RR"];
+  let dutyLoaded = false;
   let submitting = false;
   let latest = null;
 
+  // Open-loop runs and the manual enable accept only 1-5 s on the Pi side.
   function hold() {
-    const input = $("hold");
+    const input = $("drive-hold");
     if (!input.reportValidity()) return null;
     const value = Number(input.value);
-    return Number.isFinite(value) && value >= 1 && value <= 5 ? value : null;
+    return Number.isFinite(value) ? Math.min(5, Math.max(1, value)) : null;
   }
 
   function percent(id) {
@@ -74,6 +110,22 @@
     if (!input.reportValidity()) return null;
     const value = Number(input.value);
     return Number.isInteger(value) && value >= -100 && value <= 100 ? value : null;
+  }
+
+  function driveSettings() {
+    const speed = $("drive-percent"), time = $("drive-hold");
+    if (!speed.reportValidity() || !time.reportValidity()) return null;
+    const percent = Number(speed.value), hold = Number(time.value);
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) return null;
+    if (!Number.isFinite(hold) || hold < 0.5 || hold > 30) return null;
+    return {percent, hold};
+  }
+
+  function kpValue() {
+    const input = $("kp");
+    if (!input.reportValidity()) return null;
+    const value = Number(input.value);
+    return Number.isFinite(value) && value >= 0.0001 && value <= 0.05 ? value : null;
   }
 
   function addButtons(groups) {
@@ -96,8 +148,53 @@
     }
   }
 
+  for (const wheel of wheels) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    Object.assign(input, {id: "duty-" + wheel, type: "number", min: "0", max: "1",
+      step: "0.01", required: true});
+    label.append(wheel, input);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Set " + wheel;
+    button.addEventListener("click", () => setDuty([wheel]));
+    $("duty-wheels").append(label, button);
+  }
+
+  function setDuty(names) {
+    const duty = {};
+    for (const wheel of names) {
+      const input = $("duty-" + wheel);
+      if (!input.reportValidity()) return;
+      duty[wheel] = Math.round(Number(input.value) * 100);
+    }
+    post("/duty", {movement: $("movement").value, duty});
+  }
+
+  function readDuty() {
+    if (!latest || !latest.drive_pwm) return;
+    const saved = latest.drive_pwm[$("movement").value];
+    for (const wheel of wheels) $("duty-" + wheel).value = (saved[wheel] / 100).toFixed(2);
+    dutyLoaded = true;
+  }
+
+  function renderDuty(state) {
+    if (!state.drive_pwm) {
+      $("duty-saved").textContent = "Không đọc được cấu hình PWM: " + state.drive_pwm_error;
+      return;
+    }
+    if (!dutyLoaded) readDuty();
+    const saved = state.drive_pwm[$("movement").value];
+    $("duty-saved").textContent = "Đang lưu: " +
+      wheels.map((wheel) => wheel + " " + (saved[wheel] / 100).toFixed(2)).join(" · ") +
+      (state.csv ? " | CSV gần nhất: " + state.csv : "");
+  }
+
   function render(state) {
     latest = state;
+    renderDuty(state);
+    // Recover the buttons that a lost connection disabled.
+    for (const button of document.querySelectorAll("button")) button.disabled = false;
     addButtons(state.command_groups);
     const online = state.heartbeat_age_ms !== null && state.heartbeat_age_ms < 300;
     $("link").textContent = state.mode + " · Heartbeat " +
@@ -106,6 +203,12 @@
     for (const button of document.querySelectorAll(".motor-command")) {
       button.disabled = !ready || state.phase !== "idle";
     }
+    for (const button of document.querySelectorAll(".drive")) button.disabled = !ready;
+    $("drive-stop").disabled = false;
+    $("send-kp").disabled = !ready;
+    $("kp-state").textContent = state.kp === null
+      ? "Kp: chưa gửi từ trang này (firmware đang dùng mặc định 0,02 nếu đã nạp bản mới)"
+      : `Kp đã được firmware xác nhận: ${state.kp.toFixed(4)}`;
     $("set-speed").disabled = !ready;
     $("enable-speed").disabled = !ready || state.phase !== "target_set" ||
       !state.target || (state.target.RL === 0 && state.target.RR === 0);
@@ -144,7 +247,8 @@
         headers: {"X-Bench-Token": token, "Content-Type": "application/json"},
         body: JSON.stringify(data)});
       const result = await reply.json();
-      $("status").textContent = reply.ok ? "Pi đã xếp yêu cầu" : "Pi từ chối: " + result.error;
+      $("status").textContent = reply.ok ?
+        (path === "/duty" ? "Đã lưu PWM, áp dụng từ lượt chạy kế tiếp" : "Pi đã xếp yêu cầu") : "Pi từ chối: " + result.error;
     } catch {
       $("status").textContent = "Chưa xác nhận được yêu cầu; kiểm tra trạng thái trước khi bấm lại";
     } finally {
@@ -153,6 +257,9 @@
     }
   }
 
+  $("movement").addEventListener("change", () => { readDuty(); if (latest) renderDuty(latest); });
+  $("set-all-duty").addEventListener("click", () => setDuty(wheels));
+  $("read-duty").addEventListener("click", async () => { await refresh(); readDuty(); });
   $("set-speed").addEventListener("click", () => {
     const left = percent("rl"), right = percent("rr");
     if (left !== null && right !== null) post("/rear-speed", {left, right});
@@ -162,7 +269,18 @@
     if (seconds !== null) post("/rear-control", {enabled: true, hold: seconds});
   });
   $("disable-speed").addEventListener("click", () => post("/rear-control", {enabled: false}));
+  $("send-kp").addEventListener("click", () => {
+    const kp = kpValue();
+    if (kp !== null) post("/kp", {kp});
+  });
   $("stop").addEventListener("click", () => post("/stop", {}));
+  $("drive-stop").addEventListener("click", () => post("/stop", {}));
+  for (const button of document.querySelectorAll(".drive")) {
+    button.addEventListener("click", () => {
+      const settings = driveSettings();
+      if (settings) post("/drive", {direction: button.dataset.direction, ...settings});
+    });
+  }
   (async function poll() {
     await refresh();
     setTimeout(poll, 350);

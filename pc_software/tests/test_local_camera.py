@@ -237,6 +237,15 @@ def test_exposure_and_gain_are_locked_when_the_driver_supports_it():
     assert capture.props[15] == -6.0 and capture.props[14] == 4.0   # kept at their values
 
 
+def test_the_worker_sets_the_configured_exposure_and_gain(workers):
+    capture = FakeCapture()
+    worker = workers(Factory(capture), exposure=-7, gain=10)
+    worker.start()
+    assert wait_for(lambda: worker.state is CameraState.LIVE)
+    assert capture.props[15] == -7.0 and capture.props[14] == 10.0
+    assert "exposure locked at -7" in worker.detail and "gain locked at 10" in worker.detail
+
+
 def test_an_unsupported_driver_is_reported_not_pretended():
     result = lock_exposure_and_gain(FakeCapture(supports_lock=False))
     assert not result.exposure_locked and not result.gain_locked

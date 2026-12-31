@@ -20,6 +20,8 @@ python -m pip install -e ./pc_software
 pythonw -m autonomous_robot_pc.main --config ./config
 ```
 
+Báo cáo mission: khi PI LINK đang CONNECTED, dashboard tự tải báo cáo của các lượt mission Pi đã kết thúc về `mission_reports/<run_id>/` ở gốc repository (CSV, waypoint, hình SVG, JSON). Bảng MISSION HISTORY ở cuối cột giữa liệt kê các lượt đã tải về (trạng thái, nguồn lỗi, sai số điểm cuối, CTE, Hausdorff) và hiện hình đường đi của lượt đang chọn. Muốn tải tay hoặc không mở dashboard: `python -m autonomous_robot_pc.mission_reports --host <ip-pi> --token <token>` (thêm `--watch 5` để hỏi lặp lại).
+
 Nếu prompt đã có `(.venv)`, chỉ cần chạy hai lệnh cuối. `pyproject.toml` nằm trong `pc_software`, còn thư mục cấu hình nằm tại `config` ở gốc repository.
 
 ### Camera USB nối PC
@@ -32,7 +34,7 @@ Nối camera USB với PC, nhập IP Pi và token trong **PI LINK**, bấm **Tes
 - Pi không còn nhận ảnh hay dò marker. Các route `/v1/camera/*` đã bị gỡ; dashboard chỉ gọi `POST /v1/pose` và `POST /v1/pose/end` cho pose.
 - Windows (DirectShow): sau khi rút camera, driver vẫn trả khung đen mỗi giây thay vì báo lỗi, nên dashboard coi hai khung liên tiếp cách nhau quá `max_frame_gap_s` là mất camera.
 
-Các tham số khác của camera cục bộ (`frame_timeout_s`, `max_frame_gap_s`, `reopen_interval_s`, `lock_exposure_gain`) nằm trong mục `local_camera` của `config/camera.yaml`.
+Các tham số khác của camera cục bộ (`frame_timeout_s`, `max_frame_gap_s`, `reopen_interval_s`, `lock_exposure_gain`, `exposure`, `gain`) nằm trong mục `local_camera` của `config/camera.yaml`.
 
 ### Thử đường gửi pose không cần camera
 

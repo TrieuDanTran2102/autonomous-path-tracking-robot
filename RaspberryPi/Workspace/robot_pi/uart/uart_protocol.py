@@ -20,9 +20,11 @@ from robot_pi.uart.uart_commands import COMMAND_TIMEOUT_S, QUEUE_LEN, CommandEng
 from robot_pi.uart.uart_frame import (
     ACK_TEXT, COMMAND_ERRORS, CRC8_INIT, CRC8_POLY, CRC8_XOROUT,
     DATA_LEN, FOOTER, HEADER, MOTOR_COMMANDS, PACKET_SIZE, SEQ_NONE,
-    STATUS_ERRORS, STATUS_EVENTS, Command, PacketParser, Status, StatusMsg, crc8, encode,
-    pack_rear_speed_percent, seq_str, status_to_str,
+    STATUS_ERRORS, STATUS_EVENTS, TELEMETRY_IDS, Command, PacketParser, Status, StatusMsg, crc8, encode,
+    MAX_SPEED_KP_X10000, SPEED_KP_SCALE, pack_rear_speed_percent, pack_speed_kp,
+    seq_str, status_to_str,
 )
+from robot_pi.uart.uart_imu import ImuSample, ImuTelemetry
 from robot_pi.uart.uart_link import LIVENESS_COMMANDS, UartLink
 from robot_pi.uart.uart_telemetry import TELEMETRY_MAX_AGE_S, TELEMETRY_PAIR_TIMEOUT_S, TelemetryAssembler
 
@@ -83,6 +85,7 @@ class UartProtocol:
             timeout=lambda: COMMAND_TIMEOUT_S,
         )
         self._telemetry = TelemetryAssembler()
+        self._imu = ImuTelemetry()
         self._parser = PacketParser()
         self._status_q: queue.Queue[StatusMsg] = queue.Queue(QUEUE_LEN)
         self._handlers: dict[int, StatusHandler] = {
@@ -147,8 +150,14 @@ class UartProtocol:
     def request_rear_speed_percent(self, left: int, right: int) -> str:
         return self._commands.request_rear_speed_percent(left, right)
 
+    def request_speed_kp(self, kp_x10000: int) -> str:
+        return self._commands.request_speed_kp(kp_x10000)
+
     def request_rear_speed_control(self, enabled: bool) -> str:
         return self._commands.request_rear_speed_control(enabled)
+
+    def request_wheel_duty(self, wheel: str, percent: int) -> str:
+        return self._commands.request_wheel_duty(wheel, percent)
 
     def command_deadline(self, command_id: str) -> float | None:
         return self._commands.deadline(command_id)
@@ -165,8 +174,21 @@ class UartProtocol:
     def read_motor_telemetry(self) -> dict | None:
         return self._telemetry.read()
 
+    def read_wheel_pwm(self) -> dict | None:
+        """Newest RPM sample plus the PWM the firmware reports it is applying."""
+        return self._telemetry.read_with_pwm()
+
     def clear_motor_telemetry(self) -> None:
         self._telemetry.clear()
+
+    def read_imu_telemetry(self) -> dict | None:
+        return self._imu.read()
+
+    def imu_samples_since(self, sample_id: int) -> list[ImuSample]:
+        return self._imu.samples_since(sample_id)
+
+    def clear_imu_telemetry(self) -> None:
+        self._imu.clear()
 
     def on_status(self, status_id: int) -> Callable[[StatusHandler], StatusHandler]:
         def register(fn: StatusHandler) -> StatusHandler:
@@ -218,8 +240,14 @@ class UartProtocol:
                 log.error("UART read failed: %s", exc)
                 return
             for msg in self._parser.feed(chunk):
-                if msg.id in (Status.TELEMETRY_REAR_LEFT_RPM, Status.TELEMETRY_REAR_RIGHT_RPM):
+                if msg.id in TELEMETRY_IDS:
                     self._telemetry.accept(msg)
+                    continue
+                if msg.id == Status.TELEMETRY_IMU_GZ_MRAD_S:
+                    self._imu.accept_gz(msg)
+                    continue
+                if msg.id == Status.TELEMETRY_IMU_STATE:
+                    self._imu.accept_state(msg)
                     continue
                 if msg.id == Status.ACK_HEARTBEAT and msg.seq == SEQ_NONE:
                     self._link.record_ack()
@@ -299,7 +327,7 @@ class UartProtocol:
         with self._link.lock:
             self._link.tx_fault = value
 
-    def _record_rear_rpm(self, msg: StatusMsg) -> None:
+    def _record_rear_speed(self, msg: StatusMsg) -> None:
         self._telemetry.accept(msg)
 
     def _command_status(self, msg: StatusMsg) -> None:

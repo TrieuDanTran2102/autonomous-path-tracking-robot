@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sys
 import time
@@ -50,6 +51,9 @@ from autonomous_robot_pc.communication.http_client import (
 from autonomous_robot_pc.communication.pose_uplink import PoseUplink
 from autonomous_robot_pc.connection_panel import ConnectionPanel
 from autonomous_robot_pc.models import MotorTelemetrySample, Waypoint, WheelCode
+from autonomous_robot_pc.mission_history_panel import MissionHistoryPanel
+from autonomous_robot_pc.mission_reports import SyncResult, sync_mission_reports
+from autonomous_robot_pc.monitoring.mission_history import summary_line
 from autonomous_robot_pc.monitoring.logger import PoseCsvLogger, summarize_pose_csv
 from autonomous_robot_pc.path.csv_io import load_waypoints, save_waypoints
 from autonomous_robot_pc.path.path_validation import validate_waypoints
@@ -62,6 +66,8 @@ POSE_CREDENTIALS_DEBOUNCE_MS = 400   # chờ ô IP/token ngừng đổi rồi m�
 MOTOR_TELEMETRY_POLL_MS = 500
 MOTOR_TELEMETRY_MAX_AGE_MS = 2000
 MOTOR_STATUS_POLL_MS = 500
+MISSION_REPORT_POLL_MS = 3000   # ask the Pi for newly finished mission runs
+MISSION_HISTORY_SCAN_MS = 1500  # look for new report folders on disk; needs no Pi link
 MOTOR_STATUS_MAX_AGE_MS = 2000
 
 COLOR_BG = "#0b0d10"
@@ -102,6 +108,14 @@ QDoubleSpinBox, QListWidget {{
 QDoubleSpinBox:focus, QListWidget:focus {{ border-color: #1f6feb; }}
 QListWidget::item:selected {{ background: #1f6feb; color: white; }}
 QSplitter::handle {{ background: #151a21; }}
+QTableWidget {{
+    background: #07090b; border: 1px solid #2b3440; gridline-color: #1a2029;
+    selection-background-color: #1f3a5f; selection-color: {COLOR_TEXT};
+}}
+QHeaderView::section {{
+    background: #11161c; color: {COLOR_MUTED}; border: 0; border-right: 1px solid #1a2029;
+    border-bottom: 1px solid #2b3440; padding: 4px 8px; font-size: 11px; font-weight: 700;
+}}
 """
 
 class MotorCanvas(QtWidgets.QWidget):
@@ -304,6 +318,34 @@ class MarkerChipRow(QtWidgets.QWidget):
         return sorted(picked)
 
 
+class PageScrollArea(QtWidgets.QScrollArea):
+    """`top` fills the visible height; `below` sits under it, reached by scrolling down."""
+
+    TOP_MIN_HEIGHT = 520
+
+    def __init__(self, top: QtWidgets.QWidget, below: QtWidgets.QWidget) -> None:
+        super().__init__()
+        self.top = top
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        column.addWidget(top)
+        column.addWidget(below)
+        self.setWidget(page)
+        self._fit_top()
+
+    def _fit_top(self) -> None:
+        self.top.setMinimumHeight(max(self.viewport().height(), self.TOP_MIN_HEIGHT))
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_top()
+
+
 class RobotApp(QtWidgets.QMainWindow):
     motor_telemetry_received = QtCore.Signal(object, object)
     CAMERA_OPEN_TIMEOUT_S = 5.0
@@ -353,6 +395,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self.local_reopen_interval_s = float(local_config.get("reopen_interval_s", 1.0))
         self.local_max_frame_gap_s = float(local_config.get("max_frame_gap_s", 0.5))
         self.local_lock_exposure_gain = bool(local_config.get("lock_exposure_gain", True))
+        self.local_exposure = local_config.get("exposure")   # None: giữ giá trị camera tự chọn
+        self.local_gain = local_config.get("gain")
         self.local_capture_factory = default_capture_factory   # tests thay bằng capture giả
         self.local_worker: LocalCameraWorker | None = None
         self.local_processor: PoseProcessor | None = None
@@ -409,7 +453,19 @@ class RobotApp(QtWidgets.QMainWindow):
         self.telemetry_expiry_timer.setSingleShot(True)
         self.telemetry_expiry_timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.telemetry_expiry_timer.timeout.connect(self._expire_motor_telemetry)
+        self.mission_report_dir = config_dir.parent / "mission_reports"
+        self.mission_report_service = ConnectionService(self)
+        self.mission_report_service.finished.connect(self._on_mission_reports_finished)
+        self.mission_report_timer = QtCore.QTimer(self)
+        self.mission_report_timer.setInterval(MISSION_REPORT_POLL_MS)
+        self.mission_report_timer.timeout.connect(self._poll_mission_reports)
         self._build_ui()
+        # The table reads the folder, so it must not depend on the Pi link: a link that drops
+        # for a moment, or a report saved by the command-line tool, still shows up.
+        self.mission_history_timer = QtCore.QTimer(self)
+        self.mission_history_timer.setInterval(MISSION_HISTORY_SCAN_MS)
+        self.mission_history_timer.timeout.connect(self._scan_mission_history)
+        self.mission_history_timer.start()
         self.pi_link.host_edit.textChanged.connect(self._remember_pose_credentials)
         self.pi_link.token_edit.textChanged.connect(self._remember_pose_credentials)
         self._remember_pose_credentials()
@@ -470,7 +526,17 @@ class RobotApp(QtWidgets.QMainWindow):
             + 2 * self.setup_scroll.frameWidth()
         )
         body.addWidget(self.setup_scroll)
-        body.addWidget(self._build_camera_panel())
+        camera_panel = self._build_camera_panel()
+        # Cột giữa cuộn dọc khi cửa sổ thấp: khung camera (>= 340 px) cộng bảng lịch sử (>= 380 px)
+        # cao hơn một màn hình nhỏ, và ảnh đường đi không được bị cắt.
+        self.camera_scroll = QtWidgets.QScrollArea()
+        self.camera_scroll.setWidgetResizable(True)
+        self.camera_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.camera_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.camera_scroll.setWidget(camera_panel)
+        self.camera_scroll.setMinimumWidth(
+            camera_panel.minimumWidth() + self.camera_scroll.verticalScrollBar().sizeHint().width())
+        body.addWidget(self.camera_scroll)
         motor_panel = self._build_motor_panel()
         self.motor_scroll = QtWidgets.QScrollArea()
         self.motor_scroll.setWidgetResizable(True)
@@ -491,7 +557,11 @@ class RobotApp(QtWidgets.QMainWindow):
         body.setStretchFactor(1, 1)
         body.setStretchFactor(2, 0)
         body.setSizes([315, 850, 315])
-        root.addWidget(body, 1)
+        # Lịch sử mission nằm dưới cả ba cột (rộng hết cửa sổ) và mặc định nằm ngoài màn hình:
+        # ba cột chiếm vừa đúng cửa sổ, kéo xuống mới thấy lịch sử.
+        self.mission_history = MissionHistoryPanel(self.mission_report_dir)
+        self.page_scroll = PageScrollArea(body, self.mission_history)
+        root.addWidget(self.page_scroll, 1)
 
         self.status_label = QtWidgets.QLabel("Ready. Connect to Pi or start demo.")
         self.status_label.setObjectName("muted")
@@ -730,7 +800,7 @@ class RobotApp(QtWidgets.QMainWindow):
         layout.addWidget(self.motor_pose)
 
         cards = QtWidgets.QGridLayout()
-        rear_speed_title = QtWidgets.QLabel("REAR ENCODER RPM")
+        rear_speed_title = QtWidgets.QLabel("REAR WHEEL SPEED (m/s)")
         rear_speed_title.setObjectName("sectionTitle")
         layout.addWidget(rear_speed_title)
         wheel_codes: tuple[WheelCode, ...] = ("RL", "RR")
@@ -803,7 +873,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.demo_telemetry_scenario = QtWidgets.QComboBox()
         telemetry_label.setBuddy(self.demo_telemetry_scenario)
         for label, scenario in (
-            ("RPM có dấu", "normal"), ("RR đứng yên (0 rpm)", "zero"),
+            ("Tốc độ có dấu (m/s)", "normal"), ("RR đứng yên (0 m/s)", "zero"),
             ("Chỉ có số đo RL/RR", "rear_only"),
             ("Chưa có mẫu (204)", "empty"), ("Mẫu quá hạn", "stale"),
             ("Chưa hỗ trợ (404)", "unsupported"),
@@ -877,6 +947,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self._update_mission_button()
         if was_connected and not self._pi_connected:
             self._stop_motor_status()
+            self.mission_report_timer.stop()
             if self._command_busy:
                 self._command_unconfirmed = True
                 self.command_status.setText("Chưa xác nhận")
@@ -892,6 +963,9 @@ class RobotApp(QtWidgets.QMainWindow):
                 self.motor_status_service.transport.motor_online = False
         if self._pi_connected and not was_connected:
             self.motor_status_timer.start()
+            if not self.demo_mode:
+                self.mission_report_timer.start()
+                self._poll_mission_reports()
         self._update_robot_commands()
         self._sync_motor_telemetry_polling()
 
@@ -917,6 +991,32 @@ class RobotApp(QtWidgets.QMainWindow):
             lambda client: client.read_status(timeout=(0.35, 0.65)),
         ):
             self._motor_status_started_at = time.monotonic()
+
+    def _poll_mission_reports(self) -> None:
+        """Save the reports of missions the Pi has finished; no widget shows them yet."""
+        host, token = self.pi_link.credentials()
+        if self._closing or not self._pi_connected or self.demo_mode or not (host and token.strip()):
+            return
+        directory = self.mission_report_dir
+        self.mission_report_service.submit(
+            "mission-reports", host, token, lambda client: sync_mission_reports(client, directory)
+        )
+
+    def _scan_mission_history(self) -> None:
+        """Show report folders that appeared on disk (any source), whatever the Pi link says."""
+        if not self._closing:
+            self.mission_history.refresh()
+
+    @QtCore.Slot(str, str, object, object)
+    def _on_mission_reports_finished(self, _operation, _host, reply, error) -> None:
+        if self._closing or error is not None or not isinstance(reply, SyncResult):
+            return      # a Pi without the route, a wrong token or no network: try again later
+        for run_id, reason in reply.failed.items():
+            logging.getLogger(__name__).warning("Mission report %s not saved: %s", run_id, reason)
+        if reply.saved:
+            new = self.mission_history.refresh()
+            self._set_status(summary_line(new[0]) if new
+                             else f"Mission report saved: {', '.join(reply.saved)}")
 
     def _stop_motor_status(self) -> None:
         self._motor_status_generation += 1
@@ -980,16 +1080,17 @@ class RobotApp(QtWidgets.QMainWindow):
     def _display_motor_telemetry(self, sample: Mapping[WheelCode, object]) -> None:
         for code, label in self.motor_value_labels.items():
             value = sample.get(code)
-            rpm = None
+            text = None
             if type(value) in (int, float):
                 try:
                     number = float(value)
                 except OverflowError:
                     number = math.inf
                 if math.isfinite(number):
-                    rpm = f"{number or 0:.4g} rpm"
-            label.setText(rpm if rpm is not None else "—")
-            self.motor_note_labels[code].setText("" if rpm is not None else "No telemetry")
+                    # Wire resolution is 1 mm/s; "+ 0.0" turns -0.0 into 0.0.
+                    text = f"{round(number, 3) + 0.0:.3f} m/s"
+            label.setText(text if text is not None else "—")
+            self.motor_note_labels[code].setText("" if text is not None else "No telemetry")
 
     def _motor_telemetry_can_poll(self) -> bool:
         host, token = self.pi_link.credentials()
@@ -1059,7 +1160,7 @@ class RobotApp(QtWidgets.QMainWindow):
             self._clear_motor_telemetry("Telemetry quá hạn")
             return
         self.motor_telemetry_status.clear()
-        self._on_motor_telemetry_received(reading.rpm, self._pi_link_generation)
+        self._on_motor_telemetry_received(reading.speed_mps, self._pi_link_generation)
         self._expire_motor_telemetry()
 
     def _update_robot_commands(self) -> None:
@@ -1187,6 +1288,8 @@ class RobotApp(QtWidgets.QMainWindow):
             reopen_interval_s=self.local_reopen_interval_s,
             max_frame_gap_s=self.local_max_frame_gap_s,
             lock_exposure_gain=self.local_lock_exposure_gain,
+            exposure=self.local_exposure,
+            gain=self.local_gain,
         )
         processor = PoseProcessor(worker, self.pose_estimator)
         processor.add_listener(self.pose_uplink.submit)   # luồng xử lý gửi thẳng, không qua GUI
@@ -1823,6 +1926,8 @@ class RobotApp(QtWidgets.QMainWindow):
         self._closing = True
         self.pi_link.shutdown()
         self._stop_motor_status()
+        self.mission_report_timer.stop()
+        self.mission_history_timer.stop()
         self.telemetry_timer.stop()
         self._reset_motor_telemetry()
         self.frame_timer.stop()
@@ -1833,6 +1938,7 @@ class RobotApp(QtWidgets.QMainWindow):
         self.command_service.shutdown()
         self.telemetry_service.shutdown()
         self.motor_status_service.shutdown()
+        self.mission_report_service.shutdown()
         super().closeEvent(event)
 
 

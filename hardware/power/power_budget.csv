@@ -4,3 +4,4 @@ logic_5v,STM32 board,5.0,TBD,TBD,5v_buck,measure
 logic_5v,Raspberry Pi 4 Model B,5.0,TBD,TBD,5v_buck,measure_wifi_usb_inference_peak
 logic_5v,ToF sensors x3,5.0,TBD,TBD,5v_buck,check_module_regulator
 usb,overhead camera,5.0,TBD,TBD,RaspberryPi4_or_powered_hub,measure_usb_peak
+logic_3v3,MPU6050 module,3.3,TBD,TBD,stm32_3v3_rail,check_module_regulator_and_3v3_budget

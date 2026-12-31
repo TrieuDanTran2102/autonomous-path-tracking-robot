@@ -47,6 +47,10 @@ test_data/runs/*
 !test_data/processed/.gitkeep
 !test_data/runs/.gitkeep
 
+# Mission reports downloaded from the Pi: one folder per run
+mission_reports/*
+!mission_reports/.gitkeep
+
 # Project test directories (new tests must be committable; only local artefacts stay ignored)
 /RaspberryPi/tests/
 /RaspberryPi/Workspace/test/picture/

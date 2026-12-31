@@ -22,6 +22,17 @@ typedef struct
 
 static encoder_state_t rear_left;
 static encoder_state_t rear_right;
+
+/* Bench 2026-12-28: the encoder cables are crossed. The left wheel's encoder is on PD12/PD13
+ * (TIM4, 16-bit) and the right wheel's is on PA0/PA1 (TIM2, 32-bit); the PWM and the motors are
+ * on the correct sides. Without this swap the left/right speed loops read each other's wheel,
+ * which is positive feedback and runs one side to 100%. Remove the swap (and flip the
+ * encoder_set_inverted flags in app_main.c back) if the cables are ever moved to match the
+ * table in App/README.md. */
+#define REAR_LEFT_TIMER   (&htim4)
+#define REAR_LEFT_IS_16_BIT   1U
+#define REAR_RIGHT_TIMER  (&htim2)
+#define REAR_RIGHT_IS_16_BIT  0U
 static float wheel_diameter_m;
 static uint8_t initialized;
 
@@ -35,8 +46,8 @@ static encoder_state_t *state_for(motor_id_t motor)
 int encoder_init(void)
 {
     initialized = 0U;
-    rear_left.timer = &htim2;
-    rear_right.timer = &htim4;
+    rear_left.timer = REAR_LEFT_TIMER;
+    rear_right.timer = REAR_RIGHT_TIMER;
     __HAL_TIM_SET_COUNTER(&htim2, 0U);
     __HAL_TIM_SET_COUNTER(&htim4, 0U);
     rear_left.previous = 0U;
@@ -87,8 +98,8 @@ static void update_one(encoder_state_t *state, float dt_s, uint8_t is_16_bit)
 void encoder_update(float dt_s)
 {
     if (initialized == 0U || !isfinite(dt_s) || dt_s <= 0.0F) return;
-    update_one(&rear_left, dt_s, 0U);  /* TIM2: 32-bit counter */
-    update_one(&rear_right, dt_s, 1U); /* TIM4: 16-bit counter */
+    update_one(&rear_left, dt_s, REAR_LEFT_IS_16_BIT);
+    update_one(&rear_right, dt_s, REAR_RIGHT_IS_16_BIT);
 }
 
 int encoder_set_counts_per_wheel_rev(motor_id_t motor, float counts)

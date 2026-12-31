@@ -34,10 +34,16 @@ typedef struct {
 static osMessageQueueId_t debug_queue;
 static osThreadId_t wire_task;
 static volatile uint32_t debug_drops;
-static status_event_t telemetry_pending[2];
-static status_event_t telemetry_active[2]; /* owned by taskWireStatus */
+#define TELEMETRY_FRAMES 4U
+static status_event_t telemetry_pending[TELEMETRY_FRAMES];
+static status_event_t telemetry_active[TELEMETRY_FRAMES]; /* owned by taskWireStatus */
 static uint8_t telemetry_pending_valid;
 static volatile uint32_t telemetry_replaced;
+static status_event_t imu_gz_pending;      /* newest sample only */
+static status_event_t imu_state_pending;
+static uint8_t imu_gz_valid;
+static uint8_t imu_state_valid;
+static volatile uint32_t imu_gz_replaced;
 static volatile struct {
     uint32_t queue_init_failures;
     uint32_t task_init_failures;
@@ -116,28 +122,47 @@ static void render_debug(const debug_event_t *event)
     debug_log_printf(event->level, "%s", message);
 }
 
+/* State goes before gz so the Pi learns about a recalibration first. */
+static int take_imu_event(status_event_t *event)
+{
+    int taken = 0;
+    int32_t lock = osKernelLock();
+    if (imu_state_valid) {
+        *event = imu_state_pending;
+        imu_state_valid = 0U;
+        taken = 1;
+    } else if (imu_gz_valid) {
+        *event = imu_gz_pending;
+        imu_gz_valid = 0U;
+        taken = 1;
+    }
+    if (lock == 0) osKernelRestoreLock(lock);
+    return taken;
+}
+
 static void taskWireStatus(void *argument)
 {
     (void)argument;
     status_event_t event;
-    uint8_t active_next = 2U;
+    uint8_t active_next = TELEMETRY_FRAMES;
     for (;;) {
         /* ACK/errors have their own queue and always go first. A replaceable
-         * telemetry pair cannot fill that queue or block heartbeat replies. */
+         * telemetry sample cannot fill that queue or block heartbeat replies. */
         osStatus_t queued = osMessageQueueGet(statusQueueHandle, &event, NULL, 5U);
         if (queued != osOK) {
-            if (active_next == 2U) {
+            if (active_next == TELEMETRY_FRAMES) {
                 int32_t lock = osKernelLock();
                 if (telemetry_pending_valid) {
-                    telemetry_active[0] = telemetry_pending[0];
-                    telemetry_active[1] = telemetry_pending[1];
+                    memcpy(telemetry_active, telemetry_pending, sizeof(telemetry_active));
                     telemetry_pending_valid = 0U;
                     active_next = 0U;
                 }
                 if (lock == 0) osKernelRestoreLock(lock);
             }
-            if (active_next < 2U) {
+            if (active_next < TELEMETRY_FRAMES) {
                 event = telemetry_active[active_next++];
+                queued = osOK;
+            } else if (take_imu_event(&event)) {
                 queued = osOK;
             }
         }
@@ -159,16 +184,43 @@ static void taskWireStatus(void *argument)
     }
 }
 
-void status_post_rear_rpm(int16_t left_x10, int16_t right_x10, uint8_t sample_seq)
+/* PWM goes first: the Pi closes a sample when both speed frames have arrived. */
+void status_post_motor_sample(int16_t left_mm_s, int16_t right_mm_s,
+                              uint16_t left_pwm, uint16_t right_pwm, uint8_t sample_seq)
 {
     if (wire_task == NULL || sample_seq == 0U) return;
     int32_t lock = osKernelLock();
     if (telemetry_pending_valid) ++telemetry_replaced;
     telemetry_pending[0] = (status_event_t){ .src = SRC_MOTOR,
-        .code = TELEMETRY_REAR_LEFT_RPM, .arg0 = (uint16_t)left_x10, .seq = sample_seq };
+        .code = TELEMETRY_LEFT_PWM, .arg0 = left_pwm, .seq = sample_seq };
     telemetry_pending[1] = (status_event_t){ .src = SRC_MOTOR,
-        .code = TELEMETRY_REAR_RIGHT_RPM, .arg0 = (uint16_t)right_x10, .seq = sample_seq };
+        .code = TELEMETRY_RIGHT_PWM, .arg0 = right_pwm, .seq = sample_seq };
+    telemetry_pending[2] = (status_event_t){ .src = SRC_MOTOR,
+        .code = TELEMETRY_REAR_LEFT_SPEED_MMPS, .arg0 = (uint16_t)left_mm_s, .seq = sample_seq };
+    telemetry_pending[3] = (status_event_t){ .src = SRC_MOTOR,
+        .code = TELEMETRY_REAR_RIGHT_SPEED_MMPS, .arg0 = (uint16_t)right_mm_s, .seq = sample_seq };
     telemetry_pending_valid = 1U;
+    if (lock == 0) osKernelRestoreLock(lock);
+}
+
+void status_post_imu_gz(int16_t gz_mrad_s, uint8_t sample_seq)
+{
+    if (wire_task == NULL || sample_seq == 0U) return;
+    int32_t lock = osKernelLock();
+    if (imu_gz_valid) ++imu_gz_replaced;
+    imu_gz_pending = (status_event_t){ .src = SRC_SYSTEM, .code = TELEMETRY_IMU_GZ_MRAD_S,
+        .arg0 = (uint16_t)gz_mrad_s, .seq = sample_seq };
+    imu_gz_valid = 1U;
+    if (lock == 0) osKernelRestoreLock(lock);
+}
+
+void status_post_imu_state(uint8_t state)
+{
+    if (wire_task == NULL) return;
+    int32_t lock = osKernelLock();
+    imu_state_pending = (status_event_t){ .src = SRC_SYSTEM, .code = TELEMETRY_IMU_STATE,
+        .arg0 = state, .seq = 0U };
+    imu_state_valid = 1U;
     if (lock == 0) osKernelRestoreLock(lock);
 }
 

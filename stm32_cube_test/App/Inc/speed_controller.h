@@ -7,8 +7,11 @@
 #define SPEED_CONTROLLER_DEFAULT_PERIOD_MS 10U
 #define SPEED_CONTROLLER_MIN_PERIOD_MS     10U
 #define SPEED_CONTROLLER_MAX_PERIOD_MS    100U
-#define SPEED_CONTROLLER_DEFAULT_KP         0.008F
+/* 0.008 could not rotate the 4-wheel car in place on the floor (bench 27/12). */
+#define SPEED_CONTROLLER_DEFAULT_KP         0.020F
 #define SPEED_CONTROLLER_MAX_KP             0.050F
+/* UART 0x73 carries Kp x 10000, e.g. 200 = 0.0200. */
+#define SPEED_CONTROLLER_KP_UART_SCALE  10000.0F
 #define SPEED_CONTROLLER_MAX_TARGET_RPM   500.0F
 
 typedef enum
